@@ -6,11 +6,11 @@ body:
     attributes:
       value: |
         > 💡 **Tip (English): Unsure where to find version numbers or diagnostic logs, or don't want to fill out this form manually?**
-        > Simply paste **`https://github.com/onekb/OpenUU/blob/main/docs/ISSUE_ASSISTANT.md`** into **ChatGPT, Claude, WorkBuddy, Doubao, or DeepSeek** (you can even send just the bare link with no extra words!). Your AI will walk you through troubleshooting in your language and draft a ready-to-paste report for **[Paste AI-Generated Report](https://github.com/onekb/OpenUU/issues/new?template=2_ai_report.md)**.
+        > Simply paste **`https://github.com/onekb/OpenUU/issues/68`** into **ChatGPT, Claude, WorkBuddy, Doubao, or DeepSeek** (you can even send just the bare link with no extra words!). Your AI will walk you through troubleshooting in your language and draft a ready-to-paste report for **[Paste AI-Generated Report](https://github.com/onekb/OpenUU/issues/new?template=2_ai_report.md)**.
         >
         > 💡 **提示（简体中文）：嫌填表麻烦，或不知道去哪里查版本号和诊断日志？**
         > 直接复制这条链接丢给 **豆包、WorkBuddy、ChatGPT、Claude、DeepSeek**（甚至一句话都不用多打）：
-        > 👉 **`https://github.com/onekb/OpenUU/blob/main/docs/ISSUE_ASSISTANT.md`**
+        > 👉 **`https://github.com/onekb/OpenUU/issues/68`**
         > AI 会自动用你的语言一步步带你排查（若已有现成解法可当场解决），并生成可直接粘贴到 **[粘贴 AI 报告模板](https://github.com/onekb/OpenUU/issues/new?template=2_ai_report.md)** 的完整内容！
 
   - type: dropdown
