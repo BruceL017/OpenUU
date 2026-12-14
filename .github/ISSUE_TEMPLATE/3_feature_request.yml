@@ -1,0 +1,37 @@
+name: "✨ Feature Request / 功能建议与平台适配"
+description: "Suggest a new feature, UX improvement, or OS/distro adaptation / 提出新功能想法、交互改进或新系统适配诉求"
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > 💡 **English**: Please search [existing Issues](https://github.com/onekb/OpenUU/issues?q=is%3Aissue) first—if a matching request already exists, add a 👍 or comment with your use case there instead of opening a duplicate. You can also send `https://github.com/onekb/OpenUU/blob/main/docs/ISSUE_ASSISTANT.md` to any AI assistant to check duplicates and structure your proposal. *(Per [#5](https://github.com/onekb/OpenUU/issues/5), external Pull Requests are not accepted for security reasons, but detailed design notes and local experiment write-ups in Issues are very welcome!)*
+        >
+        > 💡 **简体中文**：提交前请先搜索 [现有 Issues](https://github.com/onekb/OpenUU/issues?q=is%3Aissue)，若已有相同提议请直接点 👍 或在原帖跟帖补充场景，避免重复开帖。你也可以把 `https://github.com/onekb/OpenUU/blob/main/docs/ISSUE_ASSISTANT.md` 发给 AI 助手帮你查重并整理需求。*（根据 [#5](https://github.com/onekb/OpenUU/issues/5)，出于安全原因本仓库不接受外部 PR，但非常欢迎在 Issue 中分享设计思路与本地实验结论！）*
+
+  - type: input
+    id: platforms
+    attributes:
+      label: "Target Platforms / 涉及平台"
+      description: "Which OS or client platforms does this apply to? / 这项建议涉及哪些系统或客户端平台？"
+      placeholder: "e.g. / 例如: macOS / Windows / Linux (Wayland) / Android / iOS / HarmonyOS NEXT / Web / All Platforms (全平台)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: use_case
+    attributes:
+      label: "Use Case & Problem to Solve / 使用场景与痛点"
+      description: "Describe the real workflow or limitation you encountered. / 描述你在什么实际使用场景下遇到了什么不便？"
+      placeholder: "When controlling ... I need ... / 在远程控制 ... 的场景下，目前 ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "Proposed Behavior / 期望的功能或交互表现"
+      description: "How would you like OpenUU to work? / 你希望 OpenUU 提供怎样的功能或交互方式？"
+      placeholder: "Describe the expected UI, shortcut, or behavior... / 请描述你期望的界面、开关或行为..."
+    validations:
+      required: true

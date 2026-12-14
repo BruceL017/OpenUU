@@ -4,6 +4,8 @@
  * 256-bit `endpoint_id` Trusted-Peer Lookup, and D1 Per-IP Brute-Force Rate Limiting.
  */
 
+import { handleIssueReportRoute } from "./issue-report.js";
+
 const MAX_TICKET_LEN = 8192;
 const MAX_CLOCK_SKEW_MS = 10 * 60 * 1000; // 10 minutes
 const HEARTBEAT_WRITE_MIN_INTERVAL_MS = 14 * 60 * 1000; // 14 minutes (throttle unchanged 5m heartbeats -> write every ~15m)
@@ -1741,12 +1743,16 @@ async function handleLatestRelease(request, reqUrl, env, ctx) {
 
 export default {
   async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+
+    if (path === "/v1/issue-report" || path.startsWith("/v1/issue-report/")) {
+      return handleIssueReportRoute(request, url, path, env);
+    }
+
     if (request.method === "OPTIONS") {
       return jsonResponse({}, 204);
     }
-
-    const url = new URL(request.url);
-    const path = url.pathname.replace(/\/+$/, "") || "/";
 
     if (request.method === "GET" && path === "/health") {
       return handleHealth(env);

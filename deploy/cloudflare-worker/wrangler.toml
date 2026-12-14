@@ -8,7 +8,8 @@ routes = [
   { pattern = "openuu.1kb.ren/v1/download/*", zone_name = "1kb.ren" },
   { pattern = "openuu.1kb.ren/v1/r2/*", zone_name = "1kb.ren" },
   { pattern = "openuu.1kb.ren/v1/community*", zone_name = "1kb.ren" },
-  { pattern = "openuu.1kb.ren/v1/assets/*", zone_name = "1kb.ren" }
+  { pattern = "openuu.1kb.ren/v1/assets/*", zone_name = "1kb.ren" },
+  { pattern = "openuu.1kb.ren/v1/issue-report*", zone_name = "1kb.ren" }
 ]
 
 [assets]

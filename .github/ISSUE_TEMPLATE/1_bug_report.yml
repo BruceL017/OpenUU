@@ -1,0 +1,100 @@
+name: "🐛 Bug Report / Bug 故障报告"
+description: "Report connection, black screen, blur/lag, input, or crash issues / 反馈连接失败、黑屏、模糊卡顿、键鼠失灵、闪退等问题"
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > 💡 **Tip (English): Unsure where to find version numbers or diagnostic logs, or don't want to fill out this form manually?**
+        > Simply paste **`https://github.com/onekb/OpenUU/blob/main/docs/ISSUE_ASSISTANT.md`** into **ChatGPT, Claude, WorkBuddy, Doubao, or DeepSeek** (you can even send just the bare link with no extra words!). Your AI will walk you through troubleshooting in your language and draft a ready-to-paste report for **[Paste AI-Generated Report](https://github.com/onekb/OpenUU/issues/new?template=2_ai_report.md)**.
+        >
+        > 💡 **提示（简体中文）：嫌填表麻烦，或不知道去哪里查版本号和诊断日志？**
+        > 直接复制这条链接丢给 **豆包、WorkBuddy、ChatGPT、Claude、DeepSeek**（甚至一句话都不用多打）：
+        > 👉 **`https://github.com/onekb/OpenUU/blob/main/docs/ISSUE_ASSISTANT.md`**
+        > AI 会自动用你的语言一步步带你排查（若已有现成解法可当场解决），并生成可直接粘贴到 **[粘贴 AI 报告模板](https://github.com/onekb/OpenUU/issues/new?template=2_ai_report.md)** 的完整内容！
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: "Issue Category / 问题分类"
+      options:
+        - "1. Connection fails / disconnects / stuck syncing (连接不上 / 频繁断线 / 卡在同步画面)"
+        - "2. Black screen / missing window / lock or sleep issue (黑屏 / 远程窗口拉不起来 / 锁屏或合盖熄屏异常)"
+        - "3. Blurry video / lag / high CPU or battery usage (画面模糊 / 掉帧卡顿 / 延迟高 / 功耗偏高)"
+        - "4. Keyboard / shortcuts / clipboard or file transfer (键盘打字 / 快捷键 / 剪贴板或传文件异常)"
+        - "5. Mouse offset / scroll wheel / touch or Snug layout (鼠标点击偏移 / 滚轮 / 手机触控或 Snug 布局异常)"
+        - "6. Install failure / antivirus false positive / crash (安装或启动失败 / 杀毒软件误报 / 闪退崩溃)"
+        - "7. Self-hosted server (Coord/Relay) / ports / proxy (自建私有服务器 / 端口配置 / 网络代理问题)"
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: "OpenUU Versions (Controller & Host) / 双端 OpenUU 版本号"
+      description: "Check Settings on desktop or Settings & Logs on mobile. Please verify against the latest Release first. / 桌面端在「设置」页查看，手机端在右上角「设置与日志」查看；提交前请确认是否已升级至最新版本。"
+      placeholder: "Controller v0.11.0 / Host v0.11.0 (控制端 v0.11.0 / 被控端 v0.11.0)"
+    validations:
+      required: true
+
+  - type: input
+    id: controller_os
+    attributes:
+      label: "Controller Device & OS / 控制端设备与系统版本"
+      description: "The device you are operating from. / 你手头用来发起控制的这台设备。"
+      placeholder: "e.g. / 例如: Windows 11 24H2 x64 / macOS 15.4 Apple Silicon / Android 15 / Web Chrome 135"
+    validations:
+      required: true
+
+  - type: input
+    id: host_os
+    attributes:
+      label: "Host OS, Resolution & Display Scaling / 被控端系统版本、分辨率与屏幕缩放"
+      description: "The remote device being controlled (include resolution & DPI scaling, and whether Windows SYSTEM service is enabled). / 远端被连接的那台设备（请注明屏幕分辨率、缩放比例，Windows 请注明是否开启 SYSTEM 服务）。"
+      placeholder: "e.g. / 例如: Windows 11 26H2 (2880x1800 @ 225%, SYSTEM service ON) / Ubuntu 24.04 GNOME Wayland"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: remote_mode
+    attributes:
+      label: "Remote Mode & Network Path / 远控模式与网络环境"
+      options:
+        - "Single-App Window — LAN Direct (单应用独立窗口 — 同局域网直连)"
+        - "Single-App Window — WAN P2P Direct (单应用独立窗口 — 跨网 P2P 直连)"
+        - "Single-App Window — Public Relay (单应用独立窗口 — 公网中继)"
+        - "Full Desktop — LAN Direct (整屏桌面 — 同局域网直连)"
+        - "Full Desktop — WAN P2P Direct (整屏桌面 — 跨网 P2P 直连)"
+        - "Full Desktop — Public Relay (整屏桌面 — 公网中继)"
+        - "Virtual LAN: Tailscale / ZeroTier / EasyTier (虚拟局域网组网)"
+        - "Self-Hosted Coord / Relay (自建私有服务器)"
+        - "Pre-connection / Local Startup or Install (尚未连上 / 本地安装与启动阶段)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Steps to Reproduce, Actual vs. Expected Behavior / 复现步骤与实际表现"
+      description: "If using Single-App Window mode, name the target app (e.g. Chrome, WeChat) and note whether any VPN/proxy (Clash, Surge, v2rayN, etc.) is active. / 如果是单应用窗口模式，请注明被控的具体软件名称，以及两边是否开启了 Clash/Surge/v2rayN 等代理软件。"
+      placeholder: |
+        1. Open / 打开 ...
+        2. Connect and click / 连接并点击 ...
+        3. Actual vs. Expected / 实际表现与预期表现 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Diagnostic Logs or Link Check Output (Redacted) / 诊断日志或链路检测结果（已脱敏）"
+      description: "Desktop: 'Network & Logs -> Copy Logs' or 'Link Check'; Mobile: 'Settings & Logs -> Copy Live Logs'. REMOVE 9-digit device codes, PINs, openuu:// tickets, tokens, and public IPs! / 桌面端在「网络与日志 → 复制诊断日志」或「链路检测」复制；手机端在「设置与日志 → 复制实时日志」复制。请务必删去 9 位设备码、访问密码、openuu:// 连接串和公网 IP！"
+      render: text
+
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: "Pre-submission Checklist / 提交前确认"
+      options:
+        - label: "I searched existing Open/Closed Issues to avoid duplicates and removed all device codes, PINs, openuu:// tickets, and public IPs. / 我已检索过现有 Issue（含已关闭）确认非重复问题，并已删去设备码、密码、openuu:// 连接串与公网 IP。"
+          required: true

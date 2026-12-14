@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "🤖 Troubleshoot & Draft Report with AI (Recommended) / 用 AI 助手自动排查并生成报告（推荐）"
+    url: https://github.com/onekb/OpenUU/blob/main/docs/ISSUE_ASSISTANT.md
+    about: "Paste this link into ChatGPT, Claude, WorkBuddy, or Doubao (no extra typing needed)—AI guides troubleshooting and drafts your report. / 复制该链接直接发给 豆包、WorkBuddy、ChatGPT 或 Claude（甚至不用打字），AI 会自动引导排查并帮你生成完整报告。"
+  - name: "🕵️ Submit Anonymously (No GitHub Account) / 免 GitHub 账号匿名反馈"
+    url: https://openuu.1kb.ren/v1/issue-report
+    about: "Submit a redacted troubleshooting report anonymously via our official Cloudflare collector. / 不想公开使用个人 GitHub 账号发帖？可在此通过官方通道匿名提交已脱敏的排查报告。"
+  - name: "⚠️ Official Channels & Anti-Fraud Notice / 官方渠道与防骗声明（从未上架 Apple App Store）"
+    url: https://github.com/onekb/OpenUU/issues/66
+    about: "OpenUU has NEVER been published on the Apple App Store. Beware of paid lookalike apps. / OpenUU 从未在苹果 App Store 上架过任何应用，任何同名收费应用均为假冒。"
