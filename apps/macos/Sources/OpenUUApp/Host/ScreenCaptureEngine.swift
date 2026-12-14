@@ -64,6 +64,87 @@ struct ClientStreamQualityConfig: Sendable, Equatable {
     static let `default` = ClientStreamQualityConfig()
 }
 
+/// The transport supplies a ceiling, independently of the viewer's quality preset.
+struct RelayStreamBudget: Equatable, Sendable {
+    let maxLongEdge: Int
+    let maxFPS: Int
+    let maxBitrateKbps: Int
+
+    init?(maxLongEdge: Int, maxFPS: Int, maxBitrateKbps: Int) {
+        guard maxLongEdge >= 2, maxFPS > 0, maxBitrateKbps > 0 else { return nil }
+        self.maxLongEdge = maxLongEdge
+        self.maxFPS = maxFPS
+        self.maxBitrateKbps = maxBitrateKbps
+    }
+}
+
+/// Keep all relay thresholds together so a change in any limit triggers a live update.
+struct RelayRTTProfile: Equatable, Sendable {
+    private let thresholdMs: UInt32
+    let maxLongEdge: Int
+    let maxFPS: Int
+    let maxAutoBitrate: Int
+
+    private static let profiles = [
+        Self(thresholdMs: 260, maxLongEdge: 1280, maxFPS: 18, maxAutoBitrate: 1_200_000),
+        Self(thresholdMs: 250, maxLongEdge: 1600, maxFPS: 18, maxAutoBitrate: 2_500_000),
+        Self(thresholdMs: 180, maxLongEdge: 1600, maxFPS: 22, maxAutoBitrate: 2_500_000),
+        Self(thresholdMs: 160, maxLongEdge: 1600, maxFPS: 22, maxAutoBitrate: 5_000_000),
+        Self(thresholdMs: 120, maxLongEdge: 1920, maxFPS: 26, maxAutoBitrate: 5_000_000),
+        Self(thresholdMs: 110, maxLongEdge: 1920, maxFPS: 26, maxAutoBitrate: 9_500_000)
+    ]
+    private static let healthy = Self(thresholdMs: 0, maxLongEdge: 1920, maxFPS: 30, maxAutoBitrate: 9_500_000)
+
+    static func resolve(_ rttMs: UInt32, previous: Self? = nil) -> Self {
+        // Back off immediately, but require a 12 ms margin before raising quality.
+        // Small RTT oscillations near a resize boundary otherwise force repeated IDRs.
+        profiles.first { profile in
+            let wasAbove = (previous?.thresholdMs ?? 0) >= profile.thresholdMs
+            return rttMs >= profile.thresholdMs - (wasAbove ? 12 : 0)
+        } ?? healthy
+    }
+}
+
+/// One timer drives both congestion recovery and relay startup. New pressure
+/// supersedes the pending step, including the last step of a running ramp.
+struct CaptureRateControl: Sendable {
+    enum Ramp: Int, Sendable {
+        case initial = 2_000_000
+        case intermediate = 5_000_000
+    }
+
+    private let isRelay: Bool
+    private(set) var level = 0
+    private(set) var ramp: Ramp?
+
+    init(isRelay: Bool) {
+        self.isRelay = isRelay
+        ramp = isRelay ? .initial : nil
+    }
+
+    var nextDelayMs: Int? {
+        if level > 0 { return isRelay ? 10_000 : 8_000 }
+        switch ramp {
+        case .initial: return 1_500
+        case .intermediate: return 2_000
+        case nil: return nil
+        }
+    }
+
+    mutating func recordCongestion() {
+        level = min(level + 1, isRelay ? 3 : 2)
+        if ramp != nil { ramp = .initial }
+    }
+
+    mutating func advance() {
+        if level > 0 {
+            level -= 1
+        } else {
+            ramp = ramp == .initial ? .intermediate : nil
+        }
+    }
+}
+
 /// Captures a single macOS window via ScreenCaptureKit and hardware-encodes frames via VideoToolbox (H.264 / HEVC Annex-B).
 final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private struct SendableSampleBuffer: @unchecked Sendable {
@@ -94,13 +175,21 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     var networkTier: StreamNetworkTier = .lan
     var linkRTTMs: UInt32 = 0
     var clientQuality: ClientStreamQualityConfig = .default
-    private var congestionLevel: Int = 0
-    private var congestionDecayWorkItem: DispatchWorkItem?
-    private var relayRampCapBps: Int?
-    private var relayRampWorkItem: DispatchWorkItem?
+    var relayBudget: RelayStreamBudget?
+    private var activeRelayBudget: RelayStreamBudget? { networkTier == .wanRelay ? relayBudget : nil }
+    private var relayProfile = RelayRTTProfile.resolve(0)
+    private var rateControl = CaptureRateControl(isRelay: false)
+    private var congestionLevel: Int { rateControl.level }
+    private var rateUpdate: DispatchWorkItem?
     private var lastCongestionKeyframeTime: CFTimeInterval = 0
     private var deferredCongestionKeyframeWorkItem: DispatchWorkItem?
-    private var activeEncoderUsingHEVC: Bool = false
+    private var activeEncoderRequestedHEVC: Bool = false
+    private var prefersHEVC: Bool {
+        !clientQuality.hevcUnsupported && !isFloatingPopover && (
+            networkTier.prefersHEVC || clientQuality.preferHEVC ||
+            clientQuality.mode == .smooth || clientQuality.mode == .low
+        )
+    }
     private var pixelCropRect: (x: Int, y: Int, w: Int, h: Int)?
     private var croppedPixelBuffer: CVPixelBuffer?
     private var lastEncodedPixelBuffer: CVPixelBuffer?
@@ -116,7 +205,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     var onStreamStopped: ((_ windowID: UInt32, _ errorDescription: String) -> Void)?
 
     /// Ensures small floating popovers/context menus meet hardware H.264/HEVC encoder & decoder minimum dimensions.
-    private static func ensureMinimumEncodeDimensions(width: Int, height: Int, isPopover: Bool) -> (w: Int, h: Int) {
+    private func normalizedEncodeDimensions(width: Int, height: Int, isPopover: Bool) -> (w: Int, h: Int) {
         var w = max(2, width & ~1)
         var h = max(2, height & ~1)
         if isPopover && (w < 128 || h < 128) {
@@ -124,12 +213,18 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             w = max(128, Int(ceil(CGFloat(w) * scale)) & ~1)
             h = max(128, Int(ceil(CGFloat(h) * scale)) & ~1)
         }
+        if let cap = activeRelayBudget?.maxLongEdge, max(w, h) > cap {
+            let scale = CGFloat(cap) / CGFloat(max(w, h))
+            let minimum = isPopover ? min(128, cap & ~1) : 2
+            w = max(minimum, Int((CGFloat(w) * scale).rounded()) & ~1)
+            h = max(minimum, Int((CGFloat(h) * scale).rounded()) & ~1)
+        }
         return (w, h)
     }
 
     /// Computes steady, non-oscillating pixel dimensions for capture & H.264/HEVC encoding.
     /// Preserves native 2x Retina / 1x physical backing resolution up to clean tier & client-quality budgets.
-    private func effectiveEncodeDimensions(for logicalSize: CGSize) -> (w: Int, h: Int) {
+    func effectiveEncodeDimensions(for logicalSize: CGSize) -> (w: Int, h: Int) {
         let baseScale = max(1.0, captureScaleFactor)
         let nativeW = max(2.0, logicalSize.width * baseScale)
         let nativeH = max(2.0, logicalSize.height * baseScale)
@@ -154,15 +249,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                         targetMaxPx = 2560.0
                     }
                 case .wanRelay:
-                    // Crisp desktop/mobile text clarity under 10 Mbps relay cap (9.5 Mbps video budget):
-                    // 1080p (1920px) normally, 1600px on mild congestion/RTT, 1280px on heavy congestion.
-                    if linkRTTMs >= 260 || congestionLevel >= 2 {
-                        targetMaxPx = 1280.0
-                    } else if linkRTTMs >= 160 || congestionLevel >= 1 {
-                        targetMaxPx = 1600.0
-                    } else {
-                        targetMaxPx = 1920.0
-                    }
+                    let congestionCap = congestionLevel >= 2 ? 1280 : (congestionLevel == 1 ? 1600 : 1920)
+                    targetMaxPx = CGFloat(activeRelayBudget?.maxLongEdge ?? min(relayProfile.maxLongEdge, congestionCap))
                 }
             } else {
                 targetMaxPx = switch networkTier {
@@ -202,10 +290,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 rawH = max(2, Int(nativeH.rounded()) & ~1)
             }
         }
-        return Self.ensureMinimumEncodeDimensions(width: rawW, height: rawH, isPopover: isFloatingPopover)
+        return normalizedEncodeDimensions(width: rawW, height: rawH, isPopover: isFloatingPopover)
     }
 
-    private func effectiveTargetFPS(baseFPS: Int) -> Int {
+    func effectiveTargetFPS(baseFPS: Int) -> Int {
         var tierCap: Int
         switch networkTier {
         case .lan:
@@ -214,17 +302,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             let cap = (linkRTTMs >= 95 || congestionLevel >= 1) ? 30 : 45
             tierCap = max(20, min(cap, baseFPS))
         case .wanRelay:
-            let cap: Int
-            if linkRTTMs >= 250 || congestionLevel >= 2 {
-                cap = 18
-            } else if linkRTTMs >= 160 || congestionLevel >= 1 {
-                cap = 22
-            } else if linkRTTMs >= 110 {
-                cap = 26
-            } else {
-                cap = 30
-            }
-            tierCap = min(cap, max(15, baseFPS))
+            let congestionCap = congestionLevel >= 2 ? 18 : (congestionLevel == 1 ? 22 : 30)
+            tierCap = min(activeRelayBudget?.maxFPS ?? min(relayProfile.maxFPS, congestionCap), max(15, baseFPS))
         }
 
         switch clientQuality.mode {
@@ -245,7 +324,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         if clientQuality.maxFPS > 0 {
             tierCap = min(tierCap, max(15, clientQuality.maxFPS))
         }
-        return max(15, tierCap)
+        return min(max(15, tierCap), activeRelayBudget?.maxFPS ?? 60)
     }
 
     func startCapture(
@@ -285,10 +364,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         self.encodedHeight = UInt16(reportedH)
         self.forceNextKeyframe = true
 
+        resetRateControl()
         let (encW, encH) = effectiveEncodeDimensions(for: window.frame.size)
         self.expectedCaptureWidth = encW
         self.expectedCaptureHeight = encH
-        beginRelaySlowStartIfNeeded()
         try activateEncoder(width: Int32(encW), height: Int32(encH), fps: fps)
 
         let effFPS = effectiveTargetFPS(baseFPS: fps)
@@ -423,10 +502,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         self.encodedHeight = UInt16(reportedH)
         self.forceNextKeyframe = true
 
+        resetRateControl()
         let (encW, encH) = effectiveEncodeDimensions(for: logicalSize)
         self.expectedCaptureWidth = encW
         self.expectedCaptureHeight = encH
-        beginRelaySlowStartIfNeeded()
         try activateEncoder(width: Int32(encW), height: Int32(encH), fps: fps)
 
         let effFPS = effectiveTargetFPS(baseFPS: fps)
@@ -514,11 +593,18 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         guard encW != Int(self.activeEncoderWidth) || encH != Int(self.activeEncoderHeight) ||
               encW != self.expectedCaptureWidth || encH != self.expectedCaptureHeight || forceReconfigure else { return }
 
+        let resized = encW != expectedCaptureWidth || encH != expectedCaptureHeight
+        if resized {
+            // Old-size buffers cannot be replayed into the replacement encoder.
+            lastEncodedPixelBuffer = nil
+            idleRefineWorkItem?.cancel()
+            idleRefineWorkItem = nil
+            resizeDropBudget = 6
+        }
         if isFloatingPopover {
             self.pixelCropRect = nil
             self.croppedPixelBuffer = nil
             self.hasDetectedAlphaTrim = isNativeMenuPopover
-            self.resizeDropBudget = sizeChanged ? 6 : 0
         }
         self.expectedCaptureWidth = encW
         self.expectedCaptureHeight = encH
@@ -543,12 +629,31 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     func setNetworkTier(_ tier: StreamNetworkTier, rttMs: UInt32 = 0) {
         captureQueue.async { [weak self] in
             guard let self else { return }
-            let tierChanged = (self.networkTier != tier)
-            let prevRttBucket = self.linkRTTMs >= 140 ? 2 : (self.linkRTTMs >= 65 ? 1 : 0)
-            let nextRttBucket = rttMs >= 140 ? 2 : (rttMs >= 65 ? 1 : 0)
+            let previousTier = self.networkTier
+            let previousRTT = self.linkRTTMs
             self.networkTier = tier
             self.linkRTTMs = rttMs
-            guard tierChanged || prevRttBucket != nextRttBucket else { return }
+            if tier != .wanRelay { self.relayBudget = nil }
+            if (previousTier == .wanRelay) != (tier == .wanRelay) {
+                // A live fallback needs the same slow start as a new relay session.
+                // On a direct upgrade, retire relay timers without losing a pending IDR.
+                let needsKeyframe = self.deferredCongestionKeyframeWorkItem != nil
+                self.deferredCongestionKeyframeWorkItem?.cancel()
+                self.deferredCongestionKeyframeWorkItem = nil
+                self.lastCongestionKeyframeTime = 0
+                self.resetRateControl()
+                self.reconcileLiveStreamParameters()
+                if needsKeyframe { self.requestKeyframeOnQueue() }
+                return
+            } else if tier == .wanRelay {
+                guard self.activeRelayBudget == nil else { return }
+                let profile = RelayRTTProfile.resolve(rttMs, previous: self.relayProfile)
+                guard profile != self.relayProfile else { return }
+                self.relayProfile = profile
+            } else {
+                func bucket(_ ms: UInt32) -> Int { ms >= 140 ? 2 : (ms >= 65 ? 1 : 0) }
+                guard previousTier != tier || bucket(previousRTT) != bucket(rttMs) else { return }
+            }
             self.reconcileLiveStreamParameters()
         }
     }
@@ -558,56 +663,54 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             guard let self, self.clientQuality != quality else { return }
             self.clientQuality = quality
             self.reconcileLiveStreamParameters()
-            self.requestKeyframeOnQueue()
+            if self.activeRelayBudget == nil { self.requestKeyframeOnQueue() }
         }
     }
 
-    private func beginRelaySlowStartIfNeeded() {
-        relayRampWorkItem?.cancel()
-        relayRampWorkItem = nil
-        guard networkTier == .wanRelay && !isFloatingPopover else {
-            relayRampCapBps = nil
-            return
+    func setRelayBudget(_ budget: RelayStreamBudget?) {
+        captureQueue.async { [weak self] in
+            guard let self, self.networkTier == .wanRelay, self.relayBudget != budget else { return }
+            let switchingController = (self.relayBudget == nil) != (budget == nil)
+            self.relayBudget = budget
+            if switchingController { self.resetRateControl() }
+            self.reconcileLiveStreamParameters()
         }
-        // Gentle TCP slow-start ramp-up for relay sessions so the initial IDR + first frames
-        // do not blow up a freshly woken 5G/TCP congestion window.
-        relayRampCapBps = 2_000_000
-        let stage1 = DispatchWorkItem { [weak self] in
-            guard let self, self.networkTier == .wanRelay else { return }
-            if self.congestionLevel == 0 {
-                self.relayRampCapBps = 5_000_000
-                self.reconcileLiveStreamParameters()
-            }
-            let stage2 = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                self.relayRampCapBps = 9_500_000
-                self.relayRampWorkItem = nil
-                self.reconcileLiveStreamParameters()
-            }
-            self.relayRampWorkItem = stage2
-            self.captureQueue.asyncAfter(deadline: .now() + .milliseconds(2000), execute: stage2)
+    }
+
+    private func resetRateControl() {
+        relayProfile = RelayRTTProfile.resolve(linkRTTMs)
+        // With a transport budget, Rust owns the ramp and bitrate backoff. Keep the
+        // local controller for peers without budget events and for direct links.
+        rateControl = CaptureRateControl(isRelay: networkTier == .wanRelay && !isFloatingPopover && activeRelayBudget == nil)
+        scheduleRateUpdate()
+    }
+
+    private func scheduleRateUpdate() {
+        rateUpdate?.cancel()
+        rateUpdate = nil
+        guard let delay = rateControl.nextDelayMs else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.rateUpdate = nil
+            self.rateControl.advance()
+            self.reconcileLiveStreamParameters()
+            self.scheduleRateUpdate()
         }
-        relayRampWorkItem = stage1
-        captureQueue.asyncAfter(deadline: .now() + .milliseconds(1500), execute: stage1)
+        rateUpdate = item
+        captureQueue.asyncAfter(deadline: .now() + .milliseconds(delay), execute: item)
     }
 
     func handleCongestion() {
         captureQueue.async { [weak self] in
             guard let self else { return }
-            let maxLevel = self.networkTier == .wanRelay ? 3 : 2
-            if !self.isFloatingPopover && self.congestionLevel < maxLevel {
-                self.congestionLevel += 1
-                self.reconcileLiveStreamParameters()
+            if !self.isFloatingPopover && self.activeRelayBudget == nil {
+                let previousLevel = self.congestionLevel
+                self.rateControl.recordCongestion()
+                if self.congestionLevel != previousLevel {
+                    self.reconcileLiveStreamParameters()
+                }
+                self.scheduleRateUpdate()
             }
-            self.congestionDecayWorkItem?.cancel()
-            let decayItem = DispatchWorkItem { [weak self] in
-                guard let self, self.congestionLevel > 0 else { return }
-                self.congestionLevel = max(0, self.congestionLevel - 1)
-                self.reconcileLiveStreamParameters()
-            }
-            self.congestionDecayWorkItem = decayItem
-            let decayDelay: DispatchTimeInterval = self.networkTier == .wanRelay ? .seconds(10) : .seconds(8)
-            self.captureQueue.asyncAfter(deadline: .now() + decayDelay, execute: decayItem)
 
             if self.networkTier == .wanRelay {
                 // Coalesce recovery IDRs on TCP relay (at most 1 per 3s) to prevent IDR storms
@@ -638,20 +741,17 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
     private func reconcileLiveStreamParameters() {
         let effFPS = effectiveTargetFPS(baseFPS: currentFPS)
-        if let cfg = currentConfig {
-            cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(effFPS))
-        }
-        let wantHEVC = !clientQuality.hevcUnsupported && !isFloatingPopover && (
-            networkTier.prefersHEVC ||
-            clientQuality.preferHEVC ||
-            clientQuality.mode == .smooth ||
-            clientQuality.mode == .low
-        )
+        let interval = CMTime(value: 1, timescale: CMTimeScale(effFPS))
+        let fpsChanged = currentConfig?.minimumFrameInterval != interval
+        if fpsChanged { currentConfig?.minimumFrameInterval = interval }
         let (encW, encH) = effectiveEncodeDimensions(for: lastTrackedSize)
+        // Compare capture dimensions and requested codec. A trimmed menu or a
+        // working H.264 fallback must survive a bitrate-only update.
         let dimsOrCodecChanged =
-            encW != Int(activeEncoderWidth) ||
-            encH != Int(activeEncoderHeight) ||
-            wantHEVC != activeEncoderUsingHEVC
+            compressionSession == nil ||
+            encW != expectedCaptureWidth ||
+            encH != expectedCaptureHeight ||
+            prefersHEVC != activeEncoderRequestedHEVC
 
         if dimsOrCodecChanged {
             handleDetectedWindowLogicalSize(lastTrackedSize, fps: effFPS, forceReconfigure: true)
@@ -664,7 +764,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     fps: effFPS
                 )
             }
-            if let stream, let cfg = currentConfig {
+            if fpsChanged, let stream, let cfg = currentConfig {
                 Task {
                     try? await stream.updateConfiguration(cfg)
                 }
@@ -701,7 +801,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         } else {
             1.6
         }
-        let peakBytesPerSec = max(50_000, Int(Double(targetBitrate) / 8.0 * burstMultiplier))
+        let peakBytesPerSec = min(
+            max(50_000, Int(Double(targetBitrate) / 8.0 * burstMultiplier)),
+            activeRelayBudget.map { $0.maxBitrateKbps * 125 } ?? Int.max
+        )
         let dataRateLimits = [peakBytesPerSec as CFNumber, 1 as CFNumber] as CFArray
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: (fps * 60) as CFNumber)
@@ -709,7 +812,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits)
     }
 
-    private func computeTargetBitrate(width: Int32, height: Int32, fps: Int) -> Int {
+    func computeTargetBitrate(width: Int32, height: Int32, fps: Int) -> Int {
         let pixels = Int(width) * Int(height)
         let fpsFactor = 0.25 + 0.75 * (Double(max(20, min(60, fps))) / 60.0)
         var bps: Int
@@ -721,22 +824,16 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             let base45 = min(6_500_000, max(2_400_000, Int(Double(pixels) * 2.1)))
             bps = max(1_800_000, Int(Double(base45) * fpsFactor))
         case .wanRelay:
-            let base30 = min(9_500_000, max(1_500_000, Int(Double(pixels) * 2.1)))
-            bps = max(1_500_000, min(9_500_000, base30))
+            let perPixel = activeRelayBudget == nil ? 2.1 : 2.25
+            bps = min(9_500_000, max(1_500_000, Int(Double(pixels) * perPixel)))
         }
 
         switch clientQuality.mode {
         case .auto:
-            if networkTier == .wanRelay && linkRTTMs >= 260 {
-                bps = min(bps, 1_200_000)
-            } else if networkTier == .wanRelay && linkRTTMs >= 180 {
-                bps = min(bps, 2_500_000)
-            } else if networkTier == .wanRelay && linkRTTMs >= 120 {
-                bps = min(bps, 5_000_000)
+            if networkTier == .wanRelay {
+                if activeRelayBudget == nil { bps = min(bps, relayProfile.maxAutoBitrate) }
             } else if linkRTTMs >= 160 {
                 bps = min(bps, 1_800_000)
-            } else if networkTier == .wanRelay {
-                bps = min(bps, 9_500_000)
             }
         case .high:
             let hiTarget = Int(Double(pixels) * (networkTier == .lan ? 4.2 : 2.3) * fpsFactor)
@@ -765,14 +862,16 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             bps = Int(Double(bps) * 0.42)
         }
 
-        if let rampCap = relayRampCapBps, networkTier == .wanRelay {
-            bps = min(bps, rampCap)
+        if let ramp = rateControl.ramp, networkTier == .wanRelay {
+            bps = min(bps, ramp.rawValue)
         }
 
         if clientQuality.maxBitrateKbps > 0 {
             bps = min(bps, max(350_000, clientQuality.maxBitrateKbps * 1_000))
         }
-        return max(networkTier == .wanRelay ? 280_000 : 350_000, bps)
+        let target = max(networkTier == .wanRelay ? 280_000 : 350_000, bps)
+        if let budget = activeRelayBudget { return min(target, budget.maxBitrateKbps * 1_000) }
+        return target
     }
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: any Error) {
@@ -889,15 +988,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             try? await activeStream.stopCapture()
         }
         captureQueue.sync {
-            self.congestionDecayWorkItem?.cancel()
-            self.congestionDecayWorkItem = nil
-            self.relayRampWorkItem?.cancel()
-            self.relayRampWorkItem = nil
-            self.relayRampCapBps = nil
+            self.rateUpdate?.cancel()
+            self.rateUpdate = nil
+            self.rateControl = CaptureRateControl(isRelay: false)
             self.deferredCongestionKeyframeWorkItem?.cancel()
             self.deferredCongestionKeyframeWorkItem = nil
             self.lastCongestionKeyframeTime = 0
-            self.congestionLevel = 0
             self.idleRefineWorkItem?.cancel()
             self.idleRefineWorkItem = nil
             self.lastEncodedPixelBuffer = nil
@@ -910,19 +1006,14 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let effFPS = effectiveTargetFPS(baseFPS: fps)
         // Always prefer universally-compatible H.264 for compact floating popovers/context menus so small
         // menu dimensions never hit hardware HEVC minimum-dimension quirks on Apple Silicon or mobile decoders.
-        let wantHEVC = !forceH264 && !clientQuality.hevcUnsupported && !isFloatingPopover && (
-            networkTier.prefersHEVC ||
-            clientQuality.preferHEVC ||
-            clientQuality.mode == .smooth ||
-            clientQuality.mode == .low
-        )
+        let wantHEVC = !forceH264 && prefersHEVC
         let codecTag = wantHEVC ? "hevc" : "h264"
         let key = "\(codecTag)-\(width)x\(height)"
         if let cached = encoderCache[key] {
             self.compressionSession = cached
             self.activeEncoderWidth = width
             self.activeEncoderHeight = height
-            self.activeEncoderUsingHEVC = wantHEVC
+            self.activeEncoderRequestedHEVC = prefersHEVC
             applyDynamicBitrateProperties(session: cached, width: width, height: height, fps: effFPS)
             return
         }
@@ -987,7 +1078,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         self.compressionSession = session
         self.activeEncoderWidth = width
         self.activeEncoderHeight = height
-        self.activeEncoderUsingHEVC = usingHEVC
+        self.activeEncoderRequestedHEVC = prefersHEVC
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -1012,9 +1103,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             return
         }
 
-        // Briefly skip pre-resize frames right after a dynamic popover resize (`resizeDropBudget > 0`),
+        // Briefly skip old-size frames right after a live capture reconfiguration,
         // but NEVER drop indefinitely on 1x external monitors where SCStream delivers native 1x buffers!
-        if isFloatingPopover && resizeDropBudget > 0 && expectedCaptureWidth > 0 && expectedCaptureHeight > 0 {
+        if resizeDropBudget > 0 && expectedCaptureWidth > 0 && expectedCaptureHeight > 0 {
             let bufW = CVPixelBufferGetWidth(imageBuffer)
             let bufH = CVPixelBufferGetHeight(imageBuffer)
             if abs(bufW - expectedCaptureWidth) > 2 || abs(bufH - expectedCaptureHeight) > 2 {
@@ -1066,9 +1157,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             frameProperties: frameProps
         )
         if encodeStatus != noErr {
-            invalidateAllEncoders()
             let fallbackW = max(128, activeEncoderWidth > 0 ? activeEncoderWidth : Int32(CVPixelBufferGetWidth(bufferToEncode) & ~1))
             let fallbackH = max(128, activeEncoderHeight > 0 ? activeEncoderHeight : Int32(CVPixelBufferGetHeight(bufferToEncode) & ~1))
+            invalidateAllEncoders()
             if (try? activateEncoder(width: fallbackW, height: fallbackH, fps: currentFPS, forceH264: true)) != nil,
                let retrySession = compressionSession {
                 activeSession = retrySession
@@ -1218,7 +1309,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             CGSize(width: croppedLogicalW, height: croppedLogicalH)
         )
 
-        let (encW, encH) = Self.ensureMinimumEncodeDimensions(width: cropW, height: cropH, isPopover: true)
+        let (encW, encH) = normalizedEncodeDimensions(width: cropW, height: cropH, isPopover: true)
         invalidateAllEncoders()
         try? activateEncoder(width: Int32(encW), height: Int32(encH), fps: currentFPS)
     }

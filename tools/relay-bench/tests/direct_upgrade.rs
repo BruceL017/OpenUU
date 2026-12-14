@@ -1,0 +1,165 @@
+//! Exercise iroh's in-session path upgrade using only loopback sockets.
+//! cargo test --manifest-path tools/relay-bench/Cargo.toml --test direct_upgrade
+use iroh::{
+    endpoint::{presets, NetReportConfig, PortmapperConfig},
+    Endpoint, EndpointAddr, RelayConfig, RelayMap, RelayMode, RelayUrl,
+};
+use iroh_relay::server::{RelayConfig as ServerRelay, Server, ServerConfig};
+use openuu_core::{
+    identity::DeviceIdentity,
+    protocol::{pb, VideoCodec, VideoFrame, VIDEO_FLAG_KEYFRAME},
+    transport::{
+        accept_iroh_session, connect_via_iroh, init_crypto, IncomingChannels, PeerSession,
+        RelayBudget,
+    },
+    wan::{wan_quic_config, LinkMode, PinRateLimiter, ALPN_OPENUU},
+};
+use std::{net::Ipv4Addr, time::Duration};
+use tokio::time::timeout;
+
+async fn endpoint(id: &DeviceIdentity, url: RelayUrl) -> Endpoint {
+    // HTTP reachability of this one loopback relay is needed to select it as
+    // home relay. No QUIC address discovery, gateway or captive portal probes.
+    let mut report = NetReportConfig::minimal();
+    report.https_probes = true;
+    Endpoint::builder(presets::Minimal)
+        .clear_address_lookup()
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .portmapper_config(PortmapperConfig::Disabled)
+        .net_report_config(report)
+        .relay_mode(RelayMode::Custom(RelayMap::from_iter([RelayConfig::new(
+            url, None,
+        )])))
+        .secret_key(id.iroh_secret.clone())
+        .alpns(vec![ALPN_OPENUU.to_vec()])
+        .transport_config(wan_quic_config().unwrap())
+        .bind()
+        .await
+        .unwrap()
+}
+
+async fn exchange(
+    host: &PeerSession,
+    host_rx: &mut IncomingChannels,
+    client: &PeerSession,
+    client_rx: &mut IncomingChannels,
+    seq: u64,
+) {
+    let control = pb::ControlEnvelope {
+        seq,
+        payload: Some(pb::control_envelope::Payload::TextCommit(
+            pb::TextCommitEvent {
+                window_id: 1,
+                text: format!("input {seq}"),
+            },
+        )),
+    };
+    client.send_control(&control).await.unwrap();
+    assert_eq!(host_rx.control_rx.recv().await, Some(control));
+
+    // The second frame depends on the first one and uses the same window stream.
+    let frame = VideoFrame {
+        codec: VideoCodec::Hevc,
+        flags: if seq == 2 { VIDEO_FLAG_KEYFRAME } else { 0 },
+        window_id: 1,
+        timestamp_us: seq * 40_000,
+        width: 1280,
+        height: 720,
+        payload: vec![seq as u8; 8192].into(),
+    };
+    host.send_video_frame(&frame).await.unwrap();
+    assert_eq!(client_rx.video_rx.recv().await, Some(frame));
+}
+
+#[tokio::test]
+async fn relay_only_address_upgrades_without_reconnecting() {
+    init_crypto();
+    let mut config = ServerConfig::default();
+    config.relay = Some(ServerRelay::new((Ipv4Addr::LOCALHOST, 0)));
+    let server = Server::spawn(config).await.unwrap();
+    let url: RelayUrl = format!("http://{}/", server.http_addr().unwrap())
+        .parse()
+        .unwrap();
+    let host_id = DeviceIdentity::ephemeral("loopback-host").unwrap();
+    let client_id = DeviceIdentity::ephemeral("loopback-client").unwrap();
+    let (a, b) = tokio::join!(
+        endpoint(&host_id, url.clone()),
+        endpoint(&client_id, url.clone())
+    );
+    timeout(Duration::from_secs(10), async {
+        tokio::join!(a.online(), b.online())
+    })
+    .await
+    .expect("local relay did not become ready");
+
+    // Supply no IP hints. The peers must discover each other over the relay.
+    let target = EndpointAddr::new(a.id()).with_relay_url(url);
+    let limiter = PinRateLimiter::default();
+    let (host, client) = timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            accept_iroh_session(&a, &host_id, Some("123456"), &limiter),
+            connect_via_iroh(&b, &client_id, target, "123456")
+        )
+    })
+    .await
+    .expect("OpenUU handshake via local relay");
+    let (host, mut host_rx, ..) = host.unwrap();
+    let (client, mut client_rx, ..) = client.unwrap();
+
+    // Loopback can upgrade before HelloAck. Verify actual relay traffic even then.
+    let initial_budget = host.relay_budget();
+    let initial_mode = host.link_telemetry().mode;
+    if initial_mode == LinkMode::WanRelay {
+        assert!(initial_budget.max_bitrate_kbps > 0);
+    }
+    for ep in [&a, &b] {
+        assert!(ep.metrics().socket.send_relay.get() > 0);
+    }
+    timeout(
+        Duration::from_secs(5),
+        exchange(&host, &mut host_rx, &client, &mut client_rx, 2),
+    )
+    .await
+    .expect("initial control and video");
+
+    for peer in [&host, &client] {
+        let mut paths = peer.iroh_connection().unwrap().paths_stream();
+        timeout(
+            Duration::from_secs(10),
+            paths.wait_any(|p| p.is_ip() && p.is_selected()),
+        )
+        .await
+        .expect("no direct upgrade")
+        .expect("connection closed during upgrade");
+        assert_eq!(peer.link_telemetry().mode, LinkMode::Lan);
+    }
+    assert!(b.metrics().socket.holepunch_attempts.get() > 0);
+    assert_eq!(host.relay_budget(), RelayBudget::default());
+
+    // Shut down the only relay and exercise the original session again.
+    timeout(Duration::from_secs(5), server.shutdown())
+        .await
+        .expect("local relay shutdown")
+        .unwrap();
+    let sent = a.metrics().socket.send_ipv4.get();
+    timeout(
+        Duration::from_secs(5),
+        exchange(&host, &mut host_rx, &client, &mut client_rx, 3),
+    )
+    .await
+    .expect("direct control and video after relay shutdown");
+    assert!(a.metrics().socket.send_ipv4.get() >= sent + 8192);
+    for ep in [&a, &b] {
+        assert_eq!(ep.metrics().socket.num_conns_opened.get(), 1);
+    }
+    eprintln!(
+        "after HelloAck: {initial_mode:?} ({initial_budget:?}), after relay shutdown: {:?} ({:?})",
+        host.link_telemetry().mode,
+        host.relay_budget()
+    );
+    host.close();
+    client.close();
+    tokio::join!(a.close(), b.close());
+}

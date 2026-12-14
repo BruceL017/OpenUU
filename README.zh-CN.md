@@ -121,6 +121,10 @@ macOS、Windows 与 Linux 桌面端同时包含控制端与被控端，内置 10
    - **跨公网**：输入被控端显示的 9 位设备码和访问密码，或粘贴 `openuu://` 连接串。
 3. **打开单个软件窗口或整屏桌面。** 已信任的设备再次连接时无需输入密码。
 
+**STUN 自动选优。** 原生核心在同一个 UDP 端口并发探测五家服务，优先使用最先返回的有效公网映射，并用第二份应答辅助判断 NAT 类型。网页在连接期间并行测量 WebRTC 候选，优先选两家最快响应的服务，结果只保存在内存中，最长三分钟，换网后清除。若探测尚未完成，网页可先用完整候选列表开始协商。协商期间仍可使用中继。
+
+**中继画质自适应。** 接收端根据视频帧实际到达的速度估算可用带宽，被控端结合往返延迟和发送队列调整分辨率、帧率与码率。多窗口共享带宽，每路受编码器最低码率限制。用户设置仍是上限，恢复直连后会解除中继限制。旧版接收端没有视频速率反馈时，被控端会根据发送需求、排队和延迟逐档调整。
+
 如果连接卡顿或一直走中继，可以在桌面端打开 **「链路检测」** 查看原因。
 
 ---
@@ -233,7 +237,7 @@ APK 通过 GitHub Releases 分发而不是应用商店，系统询问时请允�
 ## 核心功能
 
 - **60 FPS 硬件视频与远端音频。** H.264 / HEVC 硬件编解码最高 **60 FPS**，没有付费档位。48 kHz 立体声音频，无需虚拟声卡。
-- **五层连接兜底。** 同一局域网内自动发现设备。跨公网时依次尝试 **局域网 QUIC → 公网 IPv6 / 端口映射 → STUN / UDP 打洞（网页端为 WebRTC P2P）→ 自建中继 → 公共中继**，保留可用路径中最快的一条。局域网地址直接从系统网卡读取，开着 Clash、Surge 等 TUN / VPN 代理也不会被遮住。
+- **直连与中继回退。** 原生客户端并发尝试局域网 QUIC、公网 IPv6 和 IPv4 直连以及 UDP 打洞。必要时先走配置的中继，连接期间仍可切换到直连。是否允许回退到公共中继取决于用户设置。浏览器仍在收集 WebRTC 候选地址时，可以先通过已有连接接收画面，后台继续协商直连。
 - **不需要自己的服务器。** 无需注册账号，默认通过公共寻址与中继节点即可跨网连接；网页版复用同一套节点，不需要额外的 TURN 或信令服务器。如果希望全部跑在自己的基础设施上，两项服务都可以[自建](#自建私有节点)。
 - **手机端触控工作台。** iOS、Android 与手机浏览器上的 Snug 风格触控工作台，被控端在原物理屏就地适配窗口。详见[手机端](#手机端snug-风格触控工作台)。
 - **跨系统快捷键。** macOS、Windows 与 Linux 之间自动映射 `Ctrl` 与 `⌘ Command`。
@@ -331,6 +335,30 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 # 将 crates/openuu-web 编译到 ./deploy/cloudflare-worker/public/web/pkg/
 # 本地预览：python3 -m http.server 8080 -d deploy/cloudflare-worker/public
 ```
+
+### 本地中继测试
+
+```bash
+cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 16 72
+cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 24 72 2000 adaptive
+cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 24 72 2000 legacy
+```
+
+测试在本机启动 Iroh 中继并禁用直连。前三个参数依次为每端上行带宽（kbit/s）、时长（秒）和附加往返延迟（毫秒）。第四个参数只改变中间三分之一时段的带宽，后两条命令模拟 5 → 2 → 5 Mbps。仅限速代理知道带宽设置。默认的 `adaptive` 使用被控端的自适应策略，`legacy` 在相同传输层上模拟此前按拥塞通知退让的编码策略。
+
+请同时比较已收帧延迟、收帧率、最长间隔、缺帧、参考帧断链和最终画质。测试使用合成视频负载，分辨率变化时会发送对应大小的关键帧。计时从视频帧提交到接收，不含采集、编解码和显示耗时。
+
+### 本地 P2P 测试
+
+```bash
+cargo test -p openuu-core --lib -- wan:: webrtc
+cargo test --release --manifest-path tools/relay-bench/Cargo.toml --test direct_upgrade
+node --test deploy/cloudflare-worker/test/browser-stun.test.mjs
+```
+
+第一条命令检查 STUN 回包校验、双栈地址选择和 WebRTC 回退。第二条命令让两个回环端点经本地中继建连，等到切换为直连后关闭中继，验证原会话还能传输控制消息和视频。第三条命令模拟 ICE 事件，检查浏览器选优、缓存和信令顺序。这些检查无法衡量真实路由器之间的打洞成功率。
+
+需要检查当前网络的公网 STUN 可用性时，可运行 `cargo test -p openuu-core --lib public_stun_health -- --ignored --nocapture`。这项可选测试向配置的服务商发送 UDP 请求，逐个输出状态和包含 DNS 的耗时，再单独并发探测并显示优胜节点，不显示本机公网映射地址。超时只说明当前路径未获得有效响应。
 
 ### 仓库结构
 - `crates/openuu-core`：Rust 跨平台核心（多路竞速传输、TLS 1.3 + Ed25519 鉴权、纯 Rust `str0m` WebRTC P2P 被控端直连升级）

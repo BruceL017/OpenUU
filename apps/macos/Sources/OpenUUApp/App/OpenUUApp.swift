@@ -535,6 +535,7 @@ final class AppState: ObservableObject {
                         self.mobileViewportCoordinator.cancelDisconnectGrace()
                         self.clientRequestedAudioEnabled = true
                         self.clientRequestedMuteHost = nil
+                        self.captureManager.setRelayBudget(nil)
                         self.captureManager.clientQuality = .default
                         self.syncHostAudioPreferences()
                         self.refreshIdentitySnapshot()
@@ -556,8 +557,7 @@ final class AppState: ObservableObject {
                         self.lastHostLinkTier = nil
                         self.lastHostLinkRTT = 0
                         self.hostLinkBadge = ""
-                        self.captureManager.networkTier = .lan
-                        self.captureManager.linkRTTMs = 0
+                        self.captureManager.setLink(.lan, rttMs: 0)
                         self.captureManager.clientQuality = .default
                         self.notificationMonitor.stop()
                         if self.connectedHostCount == 0 {
@@ -584,12 +584,19 @@ final class AppState: ObservableObject {
                         self.hasActiveHostClient = true
                         self.isHostSessionPhysicalLan = physLan
                         self.updateHostPowerAssertions()
-                        self.captureManager.networkTier = tier
-                        self.captureManager.linkRTTMs = rtt
+                        self.captureManager.setLink(tier, rttMs: rtt)
                         self.lastHostLinkTier = tier
                         self.lastHostLinkRTT = rtt
                         self.hostLinkBadge = rtt > 0 ? "\(tier.label) · \(rtt)ms" : tier.label
                         self.reconcileEffectiveCaptureScheme(reason: "link_quality")
+                    }
+                }
+            case "relay_budget":
+                guard let edge = evt.max_long_edge, let fps = evt.max_fps, let kbps = evt.max_bitrate_kbps else { return }
+                let budget = RelayStreamBudget(maxLongEdge: Int(edge), maxFPS: Int(fps), maxBitrateKbps: Int(kbps))
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self.captureManager.setRelayBudget(budget)
                     }
                 }
             case "stream_quality":
@@ -1587,7 +1594,7 @@ final class AppState: ObservableObject {
         await captureManager.stopAll()
         activeStreamCount = 0
         hostLinkBadge = ""
-        captureManager.networkTier = .lan
+        captureManager.setLink(.lan, rttMs: 0)
         sleepPreventer.releaseAll()
         hostBridge.stopHost()
         inputInjector.setMobileViewportTarget(onlyMobileWindow: false, targetWindowID: 0)

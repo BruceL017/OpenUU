@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::os::unix::io::RawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -21,7 +21,8 @@ use crate::host::platform::{
     HostWindowSnapshot, GNOME_BRIDGE_DBUS_IFACE, GNOME_BRIDGE_DBUS_NAME, GNOME_BRIDGE_DBUS_PATH,
 };
 use crate::media::video_encoder::{
-    is_annexb_keyframe, EncodedFrameCallback, PipeWireVideoEncoder, StreamEncodeParams,
+    apply_pipewire_params, is_annexb_keyframe, EncodedFrameCallback, PipeWireVideoEncoder,
+    StreamEncodeParams,
 };
 use crate::models::{VIDEO_CODEC_H264, VIDEO_FLAG_KEYFRAME};
 
@@ -326,6 +327,7 @@ pub enum GnomeWindowStreamHandle {
     PortalCropped {
         pipeline: gst::Pipeline,
         videocrop: gst::Element,
+        params: Mutex<StreamEncodeParams>,
         stopped: Arc<AtomicBool>,
     },
 }
@@ -350,25 +352,31 @@ impl GnomeWindowStreamHandle {
         let bps = params.bitrate_kbps * 1000;
 
         let enc_elem = if gst::ElementFactory::find("vah264lpenc").is_some() {
-            format!("vah264lpenc bitrate={} key-int-max={gop}", params.bitrate_kbps)
+            format!(
+                "vah264lpenc name=codec bitrate={} key-int-max={gop}",
+                params.bitrate_kbps
+            )
         } else if gst::ElementFactory::find("vah264enc").is_some() {
-            format!("vah264enc bitrate={} key-int-max={gop}", params.bitrate_kbps)
+            format!(
+                "vah264enc name=codec bitrate={} key-int-max={gop}",
+                params.bitrate_kbps
+            )
         } else if gst::ElementFactory::find("openh264enc").is_some() {
             format!(
-                "openh264enc bitrate={bps} gop-size={gop} complexity=low usage-type=screen ! video/x-h264,profile=constrained-baseline"
+                "openh264enc name=codec bitrate={bps} gop-size={gop} complexity=low usage-type=screen ! video/x-h264,profile=constrained-baseline"
             )
         } else {
             format!(
-                "x264enc bitrate={} key-int-max={gop} tune=zerolatency speed-preset=ultrafast bframes=0",
+                "x264enc name=codec bitrate={} key-int-max={gop} tune=zerolatency speed-preset=ultrafast bframes=0",
                 params.bitrate_kbps
             )
         };
 
         let desc = format!(
             "pipewiresrc fd={portal_fd} path={portal_node_id} do-timestamp=true keepalive-time=1000 ! \
-             videorate drop-only=true max-rate={} ! \
+             videorate name=pace drop-only=true max-rate={} ! \
              videocrop name=crop left={left} right={right} top={top} bottom={bottom} ! \
-             videoscale ! videoconvert ! video/x-raw,format=I420,width={},height={} ! \
+             videoscale ! videoconvert ! capsfilter name=scaled caps=\"video/x-raw,format=I420,width={},height={}\" ! \
              {enc_elem} ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au ! \
              appsink name=sink sync=false max-buffers=4 drop=true emit-signals=true",
             params.fps, params.enc_w, params.enc_h
@@ -423,6 +431,7 @@ impl GnomeWindowStreamHandle {
         Ok(Self::PortalCropped {
             pipeline,
             videocrop,
+            params: Mutex::new(params),
             stopped,
         })
     }
@@ -434,6 +443,17 @@ impl GnomeWindowStreamHandle {
             videocrop.set_property("right", right);
             videocrop.set_property("top", top);
             videocrop.set_property("bottom", bottom);
+        }
+    }
+
+    pub fn apply_params(&self, next: StreamEncodeParams) {
+        match self {
+            Self::MutterDirect { encoder, .. } => encoder.apply_params(next),
+            Self::PortalCropped {
+                pipeline, params, ..
+            } => {
+                apply_pipewire_params(pipeline, params, next);
+            }
         }
     }
 

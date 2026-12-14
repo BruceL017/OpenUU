@@ -31,6 +31,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Base64
 import android.util.DisplayMetrics
@@ -174,8 +175,8 @@ class AndroidHostService : Service(), NativeCallbackListener {
     @Volatile
     private var clientQuality: ControlEvent.StreamQuality? = null
 
-    @Volatile
-    private var currentLinkMode: String = "lan"
+    private val congestion = HostCongestion()
+    private val currentLinkMode get() = congestion.state.linkMode
 
     @Volatile
     private var currentPhysicalLan: Boolean = false
@@ -200,12 +201,6 @@ class AndroidHostService : Service(), NativeCallbackListener {
     @Volatile
     private var currentRttMs: Int = 0
 
-    @Volatile
-    private var congestionLevel: Int = 0
-
-    @Volatile
-    private var lastCongestionStepMs: Long = 0L
-
     private data class EffectiveHostStreamParams(
         val maxLongEdge: Int,
         val fps: Int,
@@ -216,16 +211,12 @@ class AndroidHostService : Service(), NativeCallbackListener {
 
     private val congestionDecayRunnable = object : Runnable {
         override fun run() {
-            val cur = congestionLevel
-            if (cur <= 0) return
-            val now = System.currentTimeMillis()
-            if (now - lastCongestionStepMs >= 7_500L) {
-                congestionLevel = (cur - 1).coerceAtLeast(0)
+            if (congestion.decay(SystemClock.elapsedRealtime())) {
                 serviceScope.launch(Dispatchers.IO) {
                     applyEffectiveStreamParams("congestion_decay")
                 }
             }
-            if (congestionLevel > 0) {
+            if (congestion.state.level > 0) {
                 mainHandler.postDelayed(this, 8_000L)
             }
         }
@@ -323,6 +314,7 @@ class AndroidHostService : Service(), NativeCallbackListener {
                 return START_NOT_STICKY
             }
             ACTION_DISCONNECT_CLIENT -> {
+                resetStreamQuality()
                 val handle = hostRuntimeHandle
                 if (handle != 0L) {
                     OpenUUNativeBridge.nativeDisconnect(handle)
@@ -348,6 +340,7 @@ class AndroidHostService : Service(), NativeCallbackListener {
                     val freshPin = OpenUUNativeBridge.nativeGenerateAccessCode(false)
                     saveHostPinPref(freshPin)
                     OpenUUNativeBridge.nativeStopHost(hostRuntimeHandle)
+                    resetStreamQuality()
                     val started = OpenUUNativeBridge.nativeStartHost(
                         hostRuntimeHandle,
                         cur.boundPort,
@@ -500,8 +493,7 @@ class AndroidHostService : Service(), NativeCallbackListener {
         activeHostMode = requestedMode
         syntheticMode = !isEnhanced && wantSynthetic && !hasValidProjection
         hostQualityPreset = loadSavedHostQualityPref()
-        clientQuality = null
-        congestionLevel = 0
+        resetStreamQuality()
 
         val (physW, physH, dpi) = queryDisplayMetrics()
         val (encW, encH, encScale) = ScreenCaptureEncoder.computeAlignedEncodeSizeWithScale(physW, physH, 1920)
@@ -783,11 +775,7 @@ class AndroidHostService : Service(), NativeCallbackListener {
                     .ifBlank { L10n.t("hsvc.remote_device") }
                 clientWantsAudio = true
                 clientWantsMuteHost = false
-                clientQuality = null
-                congestionLevel = 0
-                currentLinkMode = "lan"
-                currentPhysicalLan = false
-                currentRttMs = 0
+                resetStreamQuality()
                 val initialQualityBadge = computeEffectiveStreamParams().qualityBadge
                 _hostState.update {
                     it.copy(
@@ -806,11 +794,8 @@ class AndroidHostService : Service(), NativeCallbackListener {
                     refreshHostIdentityTicketDelayed()
                 }
             }
-            msg.contains("disconnected") -> {
-                clientQuality = null
-                congestionLevel = 0
-                currentPhysicalLan = false
-                mainHandler.removeCallbacks(congestionDecayRunnable)
+            msg == "client disconnected" -> {
+                resetStreamQuality()
                 stopActiveMediaStreams()
                 _hostState.update {
                     it.copy(
@@ -878,7 +863,7 @@ class AndroidHostService : Service(), NativeCallbackListener {
                 }
             }
             is ControlEvent.LinkQuality -> {
-                currentLinkMode = evt.linkMode
+                congestion.setLinkMode(evt.linkMode)
                 currentRttMs = evt.rttMs
                 currentPhysicalLan = evt.physicalLan
                 val verifiedLan = isVerifiedPhysicalLanSession()
@@ -910,6 +895,12 @@ class AndroidHostService : Service(), NativeCallbackListener {
                 )
                 serviceScope.launch(Dispatchers.IO) {
                     applyEffectiveStreamParams("client_stream_quality")
+                }
+            }
+            is ControlEvent.RelayBudget -> {
+                if (congestion.setBudget(evt)) {
+                    mainHandler.removeCallbacks(congestionDecayRunnable)
+                    serviceScope.launch(Dispatchers.IO) { applyEffectiveStreamParams("relay_budget") }
                 }
             }
             is ControlEvent.CongestionHint -> {
@@ -1017,8 +1008,18 @@ class AndroidHostService : Service(), NativeCallbackListener {
 
     // --- Adaptive Stream Quality & Congestion Recovery ---
 
+    private fun resetStreamQuality() {
+        mainHandler.removeCallbacks(congestionDecayRunnable)
+        clientQuality = null
+        congestion.reset()
+        currentPhysicalLan = false
+        currentRttMs = 0
+    }
+
     private fun computeEffectiveStreamParams(): EffectiveHostStreamParams {
-        val hostResolved = hostQualityPreset.resolveForLink(currentLinkMode, currentRttMs)
+        val network = congestion.state
+        val mode = network.linkMode
+        val hostResolved = hostQualityPreset.resolveForLink(mode, currentRttMs)
         var maxEdge = if (hostResolved.maxLongEdge > 0) hostResolved.maxLongEdge else 1920
         var fps = if (hostResolved.maxFps > 0) hostResolved.maxFps else 45
         var kbps = if (hostResolved.maxBitrateKbps > 0) hostResolved.maxBitrateKbps else 4500
@@ -1032,17 +1033,17 @@ class AndroidHostService : Service(), NativeCallbackListener {
             preferHevc = preferHevc || cq.preferHevc
         }
 
-        when (congestionLevel) {
+        when (network.level) {
             1 -> {
                 maxEdge = minOf(maxEdge, 1280)
                 fps = minOf(fps, 30)
-                kbps = (kbps * 0.68).toInt().coerceAtLeast(650)
+                kbps = minOf(kbps, (kbps * 0.68).toInt().coerceAtLeast(650))
                 preferHevc = true
             }
             2, 3 -> {
                 maxEdge = minOf(maxEdge, 960)
                 fps = minOf(fps, 24)
-                kbps = (kbps * 0.48).toInt().coerceAtLeast(450)
+                kbps = minOf(kbps, (kbps * 0.48).toInt().coerceAtLeast(450))
                 preferHevc = true
             }
         }
@@ -1053,9 +1054,15 @@ class AndroidHostService : Service(), NativeCallbackListener {
             preferHevc = false
         }
 
-        val clampedEdge = maxEdge.coerceIn(720, 2560)
-        val clampedFps = fps.coerceIn(20, 60)
-        val clampedBps = (kbps * 1000).coerceIn(380_000, 12_000_000)
+        val requested = hostResolved.copy(
+            maxLongEdge = maxEdge.coerceIn(720, 2560),
+            maxFps = fps.coerceIn(if (network.isRelay) 15 else 20, 60),
+            maxBitrateKbps = kbps.coerceIn(380, 12_000)
+        )
+        val limited = network.budget?.limit(mode, requested) ?: requested
+        val clampedEdge = limited.maxLongEdge
+        val clampedFps = limited.maxFps
+        val clampedBps = limited.maxBitrateKbps * 1000
 
         val resTag = when {
             clampedEdge >= 2200 -> "2K"
@@ -1082,28 +1089,29 @@ class AndroidHostService : Service(), NativeCallbackListener {
     }
 
     private fun onCongestionDetected(windowId: Int) {
-        val now = System.currentTimeMillis()
-        if (now - lastCongestionStepMs < 900L) return
-        lastCongestionStepMs = now
-
-        if (activeHostMode == AndroidHostMode.ENHANCED_MULTI_WINDOW) {
-            privClient?.requestKeyframe(windowId)
-        } else {
-            synchronized(streamLock) {
-                videoEncoder?.requestKeyframe()
+        val recovery = congestion.record(windowId, SystemClock.elapsedRealtime())
+        if (recovery.requestKeyframe) {
+            if (activeHostMode == AndroidHostMode.ENHANCED_MULTI_WINDOW) {
+                privClient?.requestKeyframe(windowId)
+            } else {
+                synchronized(streamLock) {
+                    videoEncoder?.requestKeyframe()
+                }
             }
         }
 
-        if (congestionLevel < 2) {
-            congestionLevel += 1
+        if (recovery.lowerQuality) {
             mainHandler.removeCallbacks(congestionDecayRunnable)
             mainHandler.postDelayed(congestionDecayRunnable, 8_000L)
             serviceScope.launch(Dispatchers.IO) {
-                applyEffectiveStreamParams("congestion_step_$congestionLevel")
+                applyEffectiveStreamParams("congestion_step")
             }
         }
     }
 
+    // Link and budget callbacks may arrive together on different IO workers.
+    // Re-evaluate under the same lock so only the first one restarts the encoder.
+    @Synchronized
     private fun applyEffectiveStreamParams(reason: String, forceRestartBasic: Boolean = false) {
         val params = computeEffectiveStreamParams()
         _hostState.update { it.copy(qualityBadge = params.qualityBadge) }
@@ -1165,6 +1173,7 @@ class AndroidHostService : Service(), NativeCallbackListener {
 
     // --- Streaming Pipeline ---
 
+    @Synchronized
     private fun startStreamingSession(bundleId: String) {
         val handle = hostRuntimeHandle
         if (handle == 0L) return

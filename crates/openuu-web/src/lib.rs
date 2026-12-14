@@ -7,6 +7,8 @@
 //!    `iroh` control stream and browser WebRTC P2P DataChannels (`openuu-ctrl` / `openuu-media`).
 //! 3. Binary `VideoFrame` / `AudioFrame` header parsing & `StreamType::Blob` drag-drop uploads.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -31,6 +33,8 @@ pub mod pb {
     include!(concat!(env!("OUT_DIR"), "/openuu.v1.rs"));
 }
 
+#[path = "../../openuu-core/src/transport/delivery.rs"]
+mod delivery;
 mod quic_crypto;
 
 const ALPN_OPENUU: &[u8] = b"openuu/1";
@@ -889,6 +893,25 @@ fn encode_framed_control(env: &pb::ControlEnvelope) -> Result<Vec<u8>, String> {
     Ok(buf.to_vec())
 }
 
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn performance_now_ms() -> f64;
+}
+
+fn report_relay_delivery(tx: &mpsc::WeakUnboundedSender<Vec<u8>>, estimated_kbps: u32) {
+    let Some(tx) = tx.upgrade() else { return };
+    let env = pb::ControlEnvelope {
+        seq: 0,
+        payload: Some(pb::control_envelope::Payload::RelayDelivery(
+            pb::RelayDelivery { estimated_kbps },
+        )),
+    };
+    if let Ok(framed) = encode_framed_control(&env) {
+        let _ = tx.send(framed);
+    }
+}
+
 async fn read_framed_control(
     stream: &mut iroh::endpoint::RecvStream,
 ) -> Result<pb::ControlEnvelope, String> {
@@ -1115,12 +1138,17 @@ impl OpenUUIrohSession {
         let conn_uni = conn.clone();
         let on_vid_cb = Arc::new(on_video);
         let on_aud_cb = Arc::new(on_audio);
+        // All windows share this relay. WebRTC data channels bypass this reader.
+        let meter = Rc::new(RefCell::new(delivery::DeliveryMeter::default()));
+        let feedback_tx = ctrl_tx.downgrade();
         spawn_local(async move {
             loop {
                 match conn_uni.accept_uni().await {
                     Ok(mut stream) => {
                         let vid_cb = Arc::clone(&on_vid_cb);
                         let aud_cb = Arc::clone(&on_aud_cb);
+                        let meter = Rc::clone(&meter);
+                        let feedback_tx = feedback_tx.clone();
                         spawn_local(async move {
                             let mut tag = [0u8; 1];
                             if stream.read_exact(&mut tag).await.is_err() {
@@ -1146,8 +1174,11 @@ impl OpenUUIrohSession {
                                             break;
                                         }
                                         let mut payload = vec![0u8; plen];
-                                        if stream.read_exact(&mut payload).await.is_err() {
-                                            break;
+                                        let clock = || (performance_now_ms() * 1000.0) as u64;
+                                        let Ok((start, end, bytes)) = delivery::read_payload(&mut stream, &mut payload, clock).await else { break };
+                                        let rate = meter.borrow_mut().record(start, end, bytes);
+                                        if let Some(kbps) = rate {
+                                            report_relay_delivery(&feedback_tx, kbps);
                                         }
                                         let arr = Uint8Array::from(payload.as_slice());
                                         let args = js_sys::Array::new();
@@ -1298,6 +1329,32 @@ impl OpenUUIrohSession {
 mod interop_tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn relay_delivery_uses_framed_control_without_keeping_the_writer_alive() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let weak = tx.downgrade();
+        report_relay_delivery(&weak, 3200);
+        let packet = rx.try_recv().unwrap();
+        let (prefix, payload) = packet.split_at(4);
+        assert_eq!(
+            u32::from_be_bytes(prefix.try_into().unwrap()) as usize,
+            payload.len()
+        );
+        let env = pb::ControlEnvelope::decode(payload).unwrap();
+        assert_eq!(env.seq, 0);
+        assert!(matches!(
+            env.payload,
+            Some(pb::control_envelope::Payload::RelayDelivery(
+                pb::RelayDelivery {
+                    estimated_kbps: 3200
+                }
+            ))
+        ));
+        drop(tx);
+        report_relay_delivery(&weak, 800);
+        assert!(rx.is_closed());
+    }
 
     /// Verifies that an `iroh` client configured with our pure-Rust `quic_crypto::provider()`
     /// completes a full TLS 1.3 + Raw Public Key QUIC handshake with a production `ring`-backed

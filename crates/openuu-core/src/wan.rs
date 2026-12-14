@@ -11,7 +11,6 @@ use iroh::tls::CaTlsConfig;
 use iroh::{
     Endpoint, EndpointAddr, PublicKey, RelayConfig, RelayMap, RelayMode, RelayUrl, TransportAddr,
 };
-use rand::RngCore;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
@@ -29,14 +28,16 @@ pub const DEFAULT_IROH_HOST_PORT: u16 = 39482;
 pub const UNIFIED_AUTH_OR_CODE_ERR: &str = "设备代码不存在或访问密码错误";
 pub const RATE_LIMIT_ERR: &str = "尝试次数过多，请稍后再试";
 
-/// High-availability Mainland China + Global RFC 5389 STUN servers used to discover public IPv4
-/// NAT mappings even when the active Relay runs behind Cloudflare Tunnel without UDP QAD (`7842`).
-const STUN_SERVERS: &[&str] = &[
-    "stun.miwifi.com:3478",
-    "stun.qq.com:3478",
+/// Shared by the native endpoint and the browser-facing WebRTC host.
+/// Race independent providers because DNS success doesn't imply UDP reachability.
+pub(crate) const STUN_SERVERS: &[&str] = &[
     "stun.chat.bilibili.com:3478",
     "stun.cloudflare.com:3478",
+    "stun.relay.metered.ca:80",
+    "stun.douyucdn.cn:18000",
+    "stun.sipgate.net:10000",
 ];
+pub(crate) mod stun;
 const STUN_MAGIC_COOKIE: u32 = 0x2112_A442;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +153,30 @@ impl OpenUUTicket {
             .map_err(|e| OpenUUError::Wan(format!("invalid ticket payload: {e}")))
     }
 
+    /// Two pinned, plain QUIC dials at most. A second temporary IPv6 address
+    /// shouldn't crowd out IPv4 on a client without working IPv6. Iroh still
+    /// gets the full set of mapped IP:port pairs via `to_endpoint_addr`.
+    pub(crate) fn public_quic_candidates(&self) -> Vec<SocketAddr> {
+        if self.lan_quic_port == 0 {
+            return Vec::new();
+        }
+        let ips = self
+            .direct_addrs
+            .iter()
+            .map(|a| a.ip().to_canonical())
+            .filter(|&ip| !is_lan_or_private_ip(ip) && !is_unusable_direct_ip(ip));
+        let Some(first) = ips.clone().min_by_key(|&ip| addr_priority(ip)) else {
+            return Vec::new();
+        };
+        let second = ips
+            .filter(|&ip| ip != first)
+            .min_by_key(|&ip| (ip.is_ipv4() == first.is_ipv4(), addr_priority(ip)));
+        std::iter::once(first)
+            .chain(second)
+            .map(|ip| SocketAddr::new(ip, self.lan_quic_port))
+            .collect()
+    }
+
     pub fn to_endpoint_addr(&self, extra_relays: &[RelayUrl]) -> Result<EndpointAddr> {
         let pk = PublicKey::from_str(&self.endpoint_id)
             .map_err(|e| OpenUUError::Wan(format!("invalid endpoint_id in ticket: {e}")))?;
@@ -198,7 +223,7 @@ pub fn is_unusable_direct_ip(ip: IpAddr) -> bool {
                 || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // RFC 2544 / TUN Fake-IP (198.18.0.0/15)
                 || (o[0] == 192 && o[1] == 0 && o[2] == 2) // TEST-NET-1
                 || (o[0] == 198 && o[1] == 51 && o[2] == 100) // TEST-NET-2
-                || (o[0] == 203 && o[1] == 113 && o[2] == 0) // TEST-NET-3
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113) // TEST-NET-3
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
@@ -731,20 +756,20 @@ pub struct StunProbeOutcome {
     pub bound_v4_port: u16,
     pub external_addrs: Vec<SocketAddr>,
     pub symmetric_nat: bool,
+    /// Distinct destination IPs. An alias or a predicted port is not a measurement.
+    pub servers_queried: usize,
+    pub servers_responded: usize,
 }
 
 impl StunProbeOutcome {
     pub fn nat_type_code(&self) -> &'static str {
-        if self.external_addrs.is_empty() {
-            if self.bound_v4_port == 0 {
-                "unknown"
-            } else {
-                "udp_blocked"
-            }
-        } else if self.symmetric_nat {
-            "symmetric"
-        } else {
-            "cone"
+        // A DNS failure tells us nothing about UDP. One valid mapping is
+        // useful for dialing but cannot establish whether the port varies.
+        match self.servers_responded {
+            0 if self.servers_queried >= 2 => "udp_blocked",
+            0 | 1 => "unknown",
+            _ if self.symmetric_nat => "symmetric",
+            _ => "cone",
         }
     }
 }
@@ -842,9 +867,21 @@ pub(crate) fn parse_stun_binding_response(
 
 /// Binds an IPv4 UDP socket on `preferred_v4_port` (falling back to an OS-assigned port if busy),
 /// concurrently queries multiple domestic + global STUN servers to discover the router's external
-/// `IPv4:Port` mapping and NAT symmetry in ~40-80ms, and immediately closes the socket so `iroh`
+/// `IPv4:Port` mapping and NAT symmetry, and immediately closes the socket so `iroh`
 /// can bind the exact same local UDP port and reuse the live NAT mapping.
 pub async fn probe_stun_nat_mapping(preferred_v4_port: u16) -> StunProbeOutcome {
+    probe_stun_with_grace(preferred_v4_port, stun::DIAL_GRACE).await
+}
+
+// Link Check runs alongside bandwidth probes. Allow a slower second provider
+// to confirm the mapping here without delaying interactive connection setup.
+pub(crate) async fn diagnose_nat_type() -> &'static str {
+    probe_stun_with_grace(0, Duration::from_millis(220))
+        .await
+        .nat_type_code()
+}
+
+async fn probe_stun_with_grace(preferred_v4_port: u16, grace: Duration) -> StunProbeOutcome {
     let sock = if preferred_v4_port != 0 {
         match tokio::net::UdpSocket::bind(SocketAddrV4::new(
             Ipv4Addr::UNSPECIFIED,
@@ -870,120 +907,31 @@ pub async fn probe_stun_nat_mapping(preferred_v4_port: u16) -> StunProbeOutcome 
         return StunProbeOutcome::default();
     }
 
-    // Resolve STUN servers concurrently with a tight DNS timeout so poisoned/offline DNS never stalls startup
-    let mut resolve_tasks = Vec::with_capacity(STUN_SERVERS.len());
-    for &srv in STUN_SERVERS {
-        resolve_tasks.push(tokio::spawn(async move {
-            tokio::time::timeout(Duration::from_millis(320), tokio::net::lookup_host(srv))
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .and_then(|mut iter| iter.find(|sa| sa.is_ipv4()))
-        }));
-    }
-
-    let mut targets: Vec<SocketAddr> = Vec::with_capacity(STUN_SERVERS.len());
-    for t in resolve_tasks {
-        if let Ok(Some(sa)) = t.await {
-            if !targets.iter().any(|existing| existing.ip() == sa.ip()) {
-                targets.push(sa);
-            }
-        }
-    }
-
-    if targets.is_empty() {
-        drop(sock);
-        return StunProbeOutcome {
-            bound_v4_port,
-            external_addrs: Vec::new(),
-            symmetric_nat: false,
-        };
-    }
-
-    let mut sent_tx: Vec<(SocketAddr, [u8; 12])> = Vec::with_capacity(targets.len());
-    for target in targets {
-        let mut tx_id = [0u8; 12];
-        rand::thread_rng().fill_bytes(&mut tx_id);
-        let req = build_stun_binding_request(&tx_id);
-        if sock.send_to(&req, target).await.is_ok() {
-            sent_tx.push((target, tx_id));
-        }
-    }
-
-    let mut observations: Vec<(IpAddr, SocketAddr)> = Vec::with_capacity(2);
-    let overall_deadline = tokio::time::Instant::now() + Duration::from_millis(580);
-    let mut second_reply_deadline: Option<tokio::time::Instant> = None;
-    let mut recv_buf = [0u8; 256];
-
-    loop {
-        let cur_deadline = match second_reply_deadline {
-            Some(d) if d < overall_deadline => d,
-            _ => overall_deadline,
-        };
-        let now = tokio::time::Instant::now();
-        if now >= cur_deadline {
-            break;
-        }
-        match tokio::time::timeout(cur_deadline - now, sock.recv_from(&mut recv_buf)).await {
-            Ok(Ok((n, from))) => {
-                for &(srv_addr, ref tx_id) in &sent_tx {
-                    if let Some(mapped) = parse_stun_binding_response(&recv_buf[..n], tx_id) {
-                        if !is_lan_or_private_ip(mapped.ip())
-                            && !is_unusable_direct_ip(mapped.ip())
-                        {
-                            let srv_ip = srv_addr.ip();
-                            let _ = from;
-                            if !observations.iter().any(|(ip, _)| *ip == srv_ip) {
-                                observations.push((srv_ip, mapped));
-                            }
-                            if observations.len() == 1 && second_reply_deadline.is_none() {
-                                second_reply_deadline =
-                                    Some(tokio::time::Instant::now() + Duration::from_millis(95));
-                            }
-                        }
-                        break;
-                    }
-                }
-                if observations.len() >= 2 {
-                    break;
-                }
-            }
-            _ => break,
-        }
-    }
+    let result = stun::probe(&sock, grace).await;
 
     // Release the socket BEFORE returning so `iroh` can immediately bind `0.0.0.0:bound_v4_port`.
     drop(sock);
 
+    let servers_queried = result.queried;
+    let observations = &result.samples;
     let mut external_addrs = Vec::new();
     let mut symmetric_nat = false;
-    if let Some(&(_, first)) = observations.first() {
-        external_addrs.push(first);
-        if let Some(&(_, second)) = observations.get(1) {
-            if second != first {
-                symmetric_nat = true;
-                if !external_addrs.contains(&second) {
-                    external_addrs.push(second);
+    if let Some(first) = observations.first() {
+        // The first validated binding wins, including DNS resolution time.
+        // A later response must never displace it, even if sent earlier.
+        external_addrs.push(first.addr);
+        if let Some(other) = observations.get(1).filter(|s| s.addr != first.addr) {
+            symmetric_nat = true;
+            external_addrs.push(other.addr);
+            if preferred_v4_port == bound_v4_port {
+                let static_fwd = SocketAddr::new(first.addr.ip(), bound_v4_port);
+                if !external_addrs.contains(&static_fwd) {
+                    external_addrs.push(static_fwd);
                 }
-                // Match iroh's `Qad4LocalPort`: if Host uses a fixed port and user set up router port-forwarding / DMZ
-                if preferred_v4_port != 0 {
-                    let static_fwd = SocketAddr::new(first.ip(), bound_v4_port);
-                    if !external_addrs.contains(&static_fwd) {
-                        external_addrs.push(static_fwd);
-                    }
-                }
-                // Sequential-port Symmetric NAT prediction (delta +1 / +2 allocation)
-                if first.ip() == second.ip() {
-                    let diff = second.port() as i32 - first.port() as i32;
-                    if diff.abs() >= 1 && diff.abs() <= 2 {
-                        let predicted = second.port() as i32 + diff;
-                        if (1024..=65534).contains(&predicted) {
-                            let pred_sa = SocketAddr::new(second.ip(), predicted as u16);
-                            if !external_addrs.contains(&pred_sa) {
-                                external_addrs.push(pred_sa);
-                            }
-                        }
-                    }
+            }
+            if let Some(predicted) = stun::predict_adjacent_port(first, other) {
+                if !external_addrs.contains(&predicted) {
+                    external_addrs.push(predicted);
                 }
             }
         }
@@ -991,7 +939,8 @@ pub async fn probe_stun_nat_mapping(preferred_v4_port: u16) -> StunProbeOutcome 
 
     debug!(
         bound_v4_port,
-        ?external_addrs,
+        servers_queried,
+        servers_responded = observations.len(),
         symmetric_nat,
         "STUN pre-probe completed"
     );
@@ -1000,13 +949,15 @@ pub async fn probe_stun_nat_mapping(preferred_v4_port: u16) -> StunProbeOutcome 
         bound_v4_port,
         external_addrs,
         symmetric_nat,
+        servers_queried,
+        servers_responded: observations.len(),
     }
 }
 
 /// Lightweight ephemeral STUN check used by long-running Hosts to detect ISP PPPoE public IPv4 changes
 /// without disturbing the active `iroh` UDP socket.
 pub async fn probe_public_ipv4_ephemeral() -> Option<Ipv4Addr> {
-    let res = probe_stun_nat_mapping(0).await;
+    let res = probe_stun_with_grace(0, Duration::ZERO).await;
     res.external_addrs.into_iter().find_map(|sa| match sa.ip() {
         IpAddr::V4(v4) => Some(v4),
         IpAddr::V6(_) => None,
@@ -1227,6 +1178,26 @@ pub async fn bind_iroh_endpoint_with_role(
     Ok(ep)
 }
 
+/// Shared by production endpoints and the local relay benchmark.
+pub fn wan_quic_config() -> Result<QuicTransportConfig> {
+    let idle_timeout = Duration::from_secs(12)
+        .try_into()
+        .map_err(|e| OpenUUError::Wan(format!("idle timeout invalid: {e}")))?;
+
+    Ok(QuicTransportConfig::builder()
+        .initial_mtu(1200)
+        .min_mtu(1200)
+        .initial_rtt(Duration::from_millis(40))
+        .keep_alive_interval(Duration::from_secs(3))
+        .max_idle_timeout(Some(idle_timeout))
+        // Iroh uses this window for both relay and direct paths. At high
+        // RTT it must cover the bandwidth-delay product of a healthy path.
+        .stream_receive_window(VarInt::from_u32(512 * 1024))
+        .receive_window(VarInt::from_u32(1536 * 1024))
+        .send_window(384 * 1024)
+        .build())
+}
+
 /// Build a WAN-tuned `iroh::Endpoint` with concurrent domestic STUN NAT-mapping discovery,
 /// deterministic UDP port binding (enabling `Qad4LocalPort`, clean UPnP renewals, and firewall rules),
 /// and role-aware Cloudflare/VPS relay selection.
@@ -1238,31 +1209,18 @@ pub async fn bind_iroh_endpoint_with_port(
 ) -> Result<(Endpoint, StunProbeOutcome)> {
     init_crypto();
 
-    let idle_timeout = Duration::from_secs(12)
-        .try_into()
-        .map_err(|e| OpenUUError::Wan(format!("idle timeout invalid: {e}")))?;
-
-    let quic_cfg = QuicTransportConfig::builder()
-        .initial_mtu(1200)
-        .min_mtu(1200)
-        .initial_rtt(Duration::from_millis(40))
-        .keep_alive_interval(Duration::from_secs(3))
-        .max_idle_timeout(Some(idle_timeout))
-        // Keep WAN/Relay QUIC send/receive windows bounded (384 KB send / 512 KB stream)
-        // so 10 Mbps relays sustain full throughput up to ~240ms RTT and 2K IDR bursts without
-        // accumulating multi-second TCP-over-TCP bufferbloat, while 50ms WAN direct links sustain >60 Mbps.
-        .stream_receive_window(VarInt::from_u32(512 * 1024))
-        .receive_window(VarInt::from_u32(1536 * 1024))
-        .send_window(384 * 1024)
-        .build();
-
+    let quic_cfg = wan_quic_config()?;
     let custom_relays = parse_custom_relay_urls(&identity.wan_config.relay_url);
     let relay_token = identity.wan_config.relay_auth_token.trim();
 
-    // Run domestic STUN NAT pre-probing and custom Relay HTTP health checks concurrently so STUN adds ~0ms startup delay!
+    // A strict custom endpoint uses its configured relays regardless of HTTP
+    // health. Only wait for /ping when its result decides the fallback.
     let (stun_outcome, healthy_custom_cfgs) = if local_only_no_relay {
         (StunProbeOutcome::default(), Vec::new())
-    } else if !custom_relays.is_empty() && prefer_custom_relay_first {
+    } else if !custom_relays.is_empty()
+        && prefer_custom_relay_first
+        && identity.wan_config.enable_public_fallback
+    {
         tokio::join!(
             probe_stun_nat_mapping(preferred_port),
             probe_reachable_relay_configs(
@@ -1870,6 +1828,77 @@ impl Default for CoordResolveResp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_stun_samples_do_not_determine_nat_type() {
+        let mut outcome = StunProbeOutcome {
+            bound_v4_port: 39482,
+            ..Default::default()
+        };
+        assert_eq!(outcome.nat_type_code(), "unknown");
+        outcome.servers_queried = 1;
+        assert_eq!(outcome.nat_type_code(), "unknown");
+        outcome.servers_queried = 2;
+        assert_eq!(outcome.nat_type_code(), "udp_blocked");
+        outcome
+            .external_addrs
+            .push("113.108.12.34:5050".parse().unwrap());
+        outcome.servers_responded = 1;
+        assert_eq!(outcome.nat_type_code(), "unknown");
+        outcome.servers_responded = 2;
+        assert_eq!(outcome.nat_type_code(), "cone");
+        outcome.symmetric_nat = true;
+        assert_eq!(outcome.nat_type_code(), "symmetric");
+    }
+
+    #[test]
+    fn public_quic_keeps_both_families_and_preserves_iroh_mapping_ports() {
+        let id = DeviceIdentity::ephemeral("two-families").unwrap();
+        let mut ticket = OpenUUTicket {
+            v: 1,
+            endpoint_id: id.endpoint_id_str(),
+            device_id: id.device_id,
+            device_name: id.device_name,
+            device_code: id.device_code,
+            relay_urls: vec![],
+            direct_addrs: [
+                "203.0.113.1:1",
+                "198.18.0.1:2",
+                "10.1.1.1:3",
+                "[::1]:4",
+                "[240e:390::1]:5050",
+                "[240e:390::2]:5051",
+                "203.113.0.2:5052",
+                "203.113.0.2:5053",
+                "[::ffff:203.113.0.2]:5054",
+            ]
+            .map(|a| a.parse().unwrap())
+            .to_vec(),
+            lan_quic_port: 39481,
+            cert_fingerprint: id.cert_fingerprint,
+        };
+        let direct = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let v4 = direct("203.113.0.2:39481");
+        let v6 = direct("[240e:390::1]:39481");
+        assert_eq!(ticket.public_quic_candidates(), vec![v6, v4]);
+        let addr = ticket.to_endpoint_addr(&[]).unwrap();
+        for sa in &ticket.direct_addrs[4..8] {
+            assert!(addr.ip_addrs().any(|a| a == sa));
+        }
+        ticket
+            .direct_addrs
+            .retain(|a| a.ip().to_canonical().is_ipv4());
+        assert_eq!(ticket.public_quic_candidates(), vec![v4]);
+        ticket.direct_addrs.push(direct("113.108.12.34:21"));
+        assert_eq!(
+            ticket.public_quic_candidates(),
+            vec![v4, direct("113.108.12.34:39481")]
+        );
+        ticket.direct_addrs.push(v6);
+        assert_eq!(ticket.public_quic_candidates(), vec![v6, v4]);
+        ticket.lan_quic_port = 0;
+        assert!(ticket.public_quic_candidates().is_empty());
+    }
 
     #[test]
     fn ticket_roundtrip_and_ipv6_priority() {

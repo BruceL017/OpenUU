@@ -121,6 +121,10 @@ The macOS, Windows and Linux apps are both controller and host, and ship in 10 l
    - **Over the internet**: enter the host's 9-digit device code and password, or paste its `openuu://` connection ticket.
 3. **Open a single app window or the full desktop.** Trusted devices reconnect without asking for the password again.
 
+**Automatic STUN selection.** The native core probes five providers in parallel on the same UDP socket. The first valid public mapping wins. A second reply helps check NAT behavior. The browser tests WebRTC candidates while connecting and prefers the two fastest responding providers. It keeps the result in memory for up to three minutes and discards it on network changes. If the checks are still running, the browser can start ICE with the full pool. The existing relay stays available during negotiation.
+
+**Adaptive relay quality.** The receiver estimates available bandwidth from incoming video frames. The host combines this feedback with round-trip latency and queue pressure to adjust resolution, frame rate and bitrate. Active windows share the budget, subject to encoder minimums. User limits still apply, and switching back to a direct connection clears the relay limits. With older receivers the host steps through quality levels based on video demand, queue pressure and latency.
+
 If a connection is slow or stuck on the relay, open **Link Check** in the desktop app for a diagnosis.
 
 ---
@@ -233,7 +237,7 @@ Install `OpenUU-*-iOS-unsigned.ipa` with **AltStore**, **SideStore**, **Sideload
 ## Key Features
 
 - **60 FPS hardware video and remote audio.** H.264 / HEVC hardware encode and decode up to **60 FPS**, with no paid tiers. 48 kHz stereo audio without a virtual audio driver.
-- **5-layer connection fallback.** Hosts on the same LAN are discovered automatically. Over the internet OpenUU tries **LAN QUIC → public IPv6 / port-forward → STUN / UDP hole punching (WebRTC P2P in the browser) → self-hosted relay → public relay** and keeps the fastest path that works. LAN addresses are read straight from the OS network interfaces, so a TUN/VPN proxy such as Clash or Surge doesn't hide them.
+- **Direct connections and relay fallback.** Native clients race LAN QUIC, public IPv6 and IPv4, and UDP hole punching. They use the configured relay when needed and can switch to a direct path during the session. Public relay fallback depends on your settings. If the browser is still gathering WebRTC candidates, video can start over the existing connection while negotiation continues.
 - **No server of your own required.** There is no account to create, and connections work out of the box through the default public coordination and relay nodes. The Web Client reuses those nodes and needs no extra TURN or signaling server. If you'd rather keep everything on your own infrastructure, both services are [self-hostable](#self-hosting).
 - **Mobile workspace.** Snug-style touch workspace on iOS, Android and mobile browsers, with in-place window fitting on the host. See [Mobile](#mobile-snug-style-touch-workspace).
 - **Cross-OS shortcuts.** `Ctrl` and `⌘ Command` map automatically between macOS, Windows and Linux.
@@ -331,6 +335,30 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 # Compiles crates/openuu-web into ./deploy/cloudflare-worker/public/web/pkg/
 # Preview locally: python3 -m http.server 8080 -d deploy/cloudflare-worker/public
 ```
+
+### Local relay test
+
+```bash
+cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 16 72
+cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 24 72 2000 adaptive
+cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 24 72 2000 legacy
+```
+
+This starts a local Iroh relay with direct paths disabled. The first three arguments set each peer's upload limit in kbit/s, duration in seconds and added round-trip delay in milliseconds. The fourth changes the limit for the middle third of the run. The last two commands simulate 5 → 2 → 5 Mbps. Only the proxy knows the bandwidth schedule. The default `adaptive` mode polls the host controller. The `legacy` mode models the previous hint-driven encoder on the same transport.
+
+Compare received frame latency, frame rate, longest gap, missing frames, broken reference chains and final quality together. The synthetic video source charges a keyframe scaled to each new resolution. Timing runs from submission to receipt and excludes capture, encoding, decoding and display.
+
+### Local P2P tests
+
+```bash
+cargo test -p openuu-core --lib -- wan:: webrtc
+cargo test --release --manifest-path tools/relay-bench/Cargo.toml --test direct_upgrade
+node --test deploy/cloudflare-worker/test/browser-stun.test.mjs
+```
+
+The first command checks STUN response validation, dual-stack address selection and WebRTC fallback. The second connects two loopback peers through a local relay, waits for a direct path, then verifies control and video after shutting down the relay. The third checks browser selection, caching and signaling using simulated ICE events. These checks do not measure success rates across real routers.
+
+To check public STUN reachability on the current network, run `cargo test -p openuu-core --lib public_stun_health -- --ignored --nocapture`. This optional test contacts the configured providers over UDP. It prints per-provider status, time including DNS, and the winner of a separate parallel check, without displaying your mapped address. A timeout describes only the tested path.
 
 ### Repository Layout
 - `crates/openuu-core`: cross-platform Rust core (multi-path racing transport, TLS 1.3 + Ed25519 auth, pure-Rust `str0m` WebRTC P2P host upgrade)

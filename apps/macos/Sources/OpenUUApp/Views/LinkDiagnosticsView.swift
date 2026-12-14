@@ -473,6 +473,11 @@ enum LinkDiagnosisEvaluator {
         return parts.allSatisfy { UInt8($0) != nil }
     }
 
+    private static let stunDomains = [
+        "stun.chat.bilibili.com", "stun.cloudflare.com", "stun.relay.metered.ca",
+        "stun.douyucdn.cn", "stun.sipgate.net"
+    ]
+
     static func collectDirectDomains(
         coordURL: String,
         relayURL: String,
@@ -498,7 +503,7 @@ enum LinkDiagnosisEvaluator {
         if enablePublicFallback && !suffixes.contains("iroh.link") {
             suffixes.append("iroh.link")
         }
-        for stun in ["stun.miwifi.com", "stun.qq.com", "stun.chat.bilibili.com", "stun.cloudflare.com"] {
+        for stun in stunDomains {
             if !exact.contains(stun) { exact.append(stun) }
         }
         return (suffixes, exact, ips)
@@ -558,11 +563,13 @@ enum LinkDiagnosisEvaluator {
             relayURL: relayURL,
             enablePublicFallback: enablePublicFallback
         )
-        let domainSummary = (collected.domainSuffixes.map { "*.\($0)" } + collected.exactDomains.filter { !$0.hasPrefix("stun.") } + collected.ipCidrs)
+        let customDomains = collected.exactDomains.filter { !stunDomains.contains($0) }
+        let domainSummary = (collected.domainSuffixes.map { "*.\($0)" } + customDomains + collected.ipCidrs)
             .joined(separator: ", ")
         let detectedText = evaluated.activeProxyBadge.isEmpty ? "System Proxy / TUN" : evaluated.activeProxyBadge
         let procList = "OpenUU, OpenUUApp, OpenUUProxy (Windows: OpenUU.exe)"
-        return L10n.f("diag.proxy_ai_prompt_tpl", "macOS", detectedText, procList, domainSummary)
+        return L10n.f("diag.proxy_ai_prompt_tpl", "macOS", detectedText, procList, domainSummary,
+                      stunDomains.joined(separator: ", "))
     }
 
     static func buildCopyableReport(

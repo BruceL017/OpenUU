@@ -104,23 +104,29 @@ final class MultiWindowCaptureManager {
             }
         }
     }
-    var networkTier: StreamNetworkTier = .lan {
-        didSet {
-            guard networkTier != oldValue else { return }
-            for engine in engines.values {
-                engine.setNetworkTier(networkTier, rttMs: linkRTTMs)
-            }
-            audioStreamer.setNetworkTier(networkTier)
+    private var networkTier: StreamNetworkTier = .lan
+    private var linkRTTMs: UInt32 = 0
+    private var relayBudget: RelayStreamBudget?
+
+    func setLink(_ tier: StreamNetworkTier, rttMs: UInt32) {
+        guard tier != networkTier || rttMs != linkRTTMs else { return }
+        if tier != .wanRelay { relayBudget = nil }
+        if tier != networkTier { audioStreamer.setNetworkTier(tier) }
+        networkTier = tier
+        linkRTTMs = rttMs
+        for engine in engines.values {
+            engine.setNetworkTier(tier, rttMs: rttMs)
         }
     }
-    var linkRTTMs: UInt32 = 0 {
-        didSet {
-            guard linkRTTMs != oldValue else { return }
-            for engine in engines.values {
-                engine.setNetworkTier(networkTier, rttMs: linkRTTMs)
-            }
+
+    func setRelayBudget(_ budget: RelayStreamBudget?) {
+        guard networkTier == .wanRelay, budget != relayBudget else { return }
+        relayBudget = budget
+        for engine in engines.values {
+            engine.setRelayBudget(budget)
         }
     }
+
     var clientQuality: ClientStreamQualityConfig = .default {
         didSet {
             guard clientQuality != oldValue else { return }
@@ -371,6 +377,7 @@ final class MultiWindowCaptureManager {
                 engine.networkTier = networkTier
                 engine.linkRTTMs = linkRTTMs
                 engine.clientQuality = clientQuality
+                engine.relayBudget = relayBudget
                 engine.onEncodedFrame = { [weak self] codec, flags, winID, pts, w, h, data in
                     self?.onEncodedFrame?(codec, flags, winID, pts, w, h, data)
                 }
@@ -748,6 +755,7 @@ final class MultiWindowCaptureManager {
         engine.networkTier = networkTier
         engine.linkRTTMs = linkRTTMs
         engine.clientQuality = clientQuality
+        engine.relayBudget = relayBudget
         let frameHandler = self.onEncodedFrame
         engine.onEncodedFrame = { codec, flags, winID, pts, w, h, data in
             frameHandler?(codec, flags, winID, pts, w, h, data)
@@ -781,6 +789,10 @@ final class MultiWindowCaptureManager {
             treatAsFloatingPopover: !isNormalWindow
         )
         engines[window.windowID] = engine
+        // Link and encoder limits may have changed while ScreenCaptureKit started.
+        engine.setNetworkTier(networkTier, rttMs: linkRTTMs)
+        engine.setRelayBudget(relayBudget)
+        engine.setClientQuality(clientQuality)
         if let activeID = mobileActiveWindowID, isNormalWindow {
             let shouldPause = (activeID == 0) || (window.windowID != activeID)
             engine.setStreamPaused(shouldPause)

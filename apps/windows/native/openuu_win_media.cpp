@@ -411,13 +411,13 @@ void set_variant_bool_or_u32(ICodecAPI *codecApi, const GUID &guid, bool val) {
     }
 }
 
-void set_variant_u32(ICodecAPI *codecApi, const GUID &guid, uint32_t val) {
-    if (!codecApi) return;
+bool set_variant_u32(ICodecAPI *codecApi, const GUID &guid, uint32_t val) {
+    if (!codecApi) return false;
     VARIANT v;
     VariantInit(&v);
     v.vt = VT_UI4;
     v.ulVal = val;
-    codecApi->SetValue(&guid, &v);
+    return codecApi->SetValue(&guid, &v) == S_OK;
 }
 
 } // namespace
@@ -1116,11 +1116,12 @@ OPENUU_MEDIA_API void openuu_encoder_force_keyframe(OpenUUWinEncoder *enc) {
 
 OPENUU_MEDIA_API int32_t openuu_encoder_set_bitrate(OpenUUWinEncoder *enc, int32_t bitrate_bps, int32_t fps) {
     if (!enc || !enc->mft) return -1;
-    enc->bitrate = std::max(500000, bitrate_bps);
-    enc->fps = std::clamp(fps, 15, 60);
-    if (enc->codecApi) {
-        set_variant_u32(enc->codecApi.Get(), CODECAPI_AVEncCommonMeanBitRate, static_cast<uint32_t>(enc->bitrate));
+    const int32_t target = std::max(500000, bitrate_bps);
+    if (!set_variant_u32(enc->codecApi.Get(), CODECAPI_AVEncCommonMeanBitRate, static_cast<uint32_t>(target))) {
+        return -2; // Unsupported or read-only while streaming. Recreate the MFT at the new target.
     }
+    enc->bitrate = target;
+    enc->fps = std::clamp(fps, 15, 60);
     return 0;
 }
 

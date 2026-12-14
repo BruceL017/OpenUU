@@ -5,8 +5,8 @@
 //!    and completes normal TLS 1.3 + Ed25519 + PIN `Hello` authentication.
 //! 2. Inside that already-authenticated control channel, Browser sends `WebRtcSignal(OFFER)`.
 //! 3. Host spawns a [`WebRtcHostBridge`] here, binds local LAN IPv4 / Global IPv6 / Loopback UDP
-//!    sockets, probes STUN `srflx` on the primary IPv4 socket, answers with `WebRtcSignal(ANSWER)`,
-//!    and runs the `str0m` ICE + DTLS + SCTP event loop.
+//!    sockets and answers with `WebRtcSignal(ANSWER)`. When the offer supports Trickle ICE,
+//!    STUN gathering runs alongside the `str0m` ICE + DTLS + SCTP event loop.
 //! 4. Once DataChannels `"openuu-ctrl"` and `"openuu-media"` open, [`PeerSession`] upgrades
 //!    video/audio/control traffic to direct WebRTC UDP P2P (0 bytes on `iroh-relay`).
 //! 5. If ICE fails (e.g. double Symmetric NAT4) or disconnects, [`PeerSession`] seamlessly falls
@@ -19,7 +19,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::{BufMut, Bytes, BytesMut};
-use rand::RngCore;
 use str0m::change::SdpOffer;
 use str0m::channel::ChannelId;
 use str0m::net::{Protocol, Receive};
@@ -34,8 +33,9 @@ use crate::protocol::{
     MAX_VIDEO_FRAME_LEN, VIDEO_FLAG_KEYFRAME,
 };
 use crate::wan::{
-    build_stun_binding_request, is_lan_or_private_ip, is_unusable_direct_ip, local_private_ipv4s,
-    parse_stun_binding_response, LinkMode, LinkTelemetry,
+    is_lan_or_private_ip, is_unusable_direct_ip, local_private_ipv4s,
+    stun::{self, Datagram as IncomingUdpPacket},
+    LinkMode, LinkTelemetry, STUN_SERVERS,
 };
 
 pub const DC_LABEL_CONTROL: &str = "openuu-ctrl";
@@ -55,12 +55,6 @@ const MEDIA_BACKPRESSURE_DROP_BYTES: usize = 1024 * 1024;
 const SCTP_MAX_BUFFERED_BYTES: usize = 4 * 1024 * 1024;
 /// Minimum interval between automatic internal `RequestKeyframe` recoveries per window.
 const KEYFRAME_RECOVERY_INTERVAL: Duration = Duration::from_millis(350);
-
-const WEBRTC_STUN_SERVERS: &[&str] = &[
-    "stun.miwifi.com:3478",
-    "stun.qq.com:3478",
-    "stun.cloudflare.com:3478",
-];
 
 /// Outgoing message queued for transmission over a WebRTC DataChannel.
 #[derive(Debug, Clone)]
@@ -153,47 +147,54 @@ impl WebRtcBridgeHandle {
                 encoded_frame[5],
                 encoded_frame[6],
             ]);
-            if is_idr {
-                if let Ok(mut map) = self.dropped_pframe_windows.lock() {
-                    map.remove(&win_id);
-                }
-            } else if let Ok(map) = self.dropped_pframe_windows.lock() {
-                if map.contains_key(&win_id) {
-                    drop(map);
-                    // Keep nudging Host encoder for an IDR recovery frame so the window never freezes!
-                    trigger_host_keyframe_recovery(
-                        &self.host_ctrl_out_tx,
-                        &self.last_kf_request,
-                        win_id,
-                    );
-                    return true; // Intentionally shed P-frame until next IDR
-                }
+            if !is_idr
+                && self
+                    .dropped_pframe_windows
+                    .lock()
+                    .is_ok_and(|map| map.contains_key(&win_id))
+            {
+                trigger_host_keyframe_recovery(
+                    &self.host_ctrl_out_tx,
+                    &self.last_kf_request,
+                    win_id,
+                );
+                return true; // Intentionally shed P-frames until next IDR.
             }
             match self.cmd_tx.try_send(BridgeCommand::SendMedia {
                 kind,
                 payload: encoded_frame,
             }) {
-                Ok(()) => true,
-                Err(_) => {
-                    if !is_idr {
+                Ok(()) => {
+                    if is_idr {
                         if let Ok(mut map) = self.dropped_pframe_windows.lock() {
-                            map.insert(win_id, Instant::now());
+                            map.remove(&win_id);
                         }
-                        trigger_host_keyframe_recovery(
-                            &self.host_ctrl_out_tx,
-                            &self.last_kf_request,
-                            win_id,
-                        );
                     }
+                    true
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    // Rejecting an IDR also breaks the chain. Only a queued
+                    // replacement can allow dependent P-frames through again.
+                    if let Ok(mut map) = self.dropped_pframe_windows.lock() {
+                        map.insert(win_id, Instant::now());
+                    }
+                    trigger_host_keyframe_recovery(
+                        &self.host_ctrl_out_tx,
+                        &self.last_kf_request,
+                        win_id,
+                    );
                     true
                 }
             }
         } else {
-            let _ = self.cmd_tx.try_send(BridgeCommand::SendMedia {
-                kind,
-                payload: encoded_frame,
-            });
-            true
+            !matches!(
+                self.cmd_tx.try_send(BridgeCommand::SendMedia {
+                    kind,
+                    payload: encoded_frame,
+                }),
+                Err(mpsc::error::TrySendError::Closed(_))
+            )
         }
     }
 
@@ -201,11 +202,7 @@ impl WebRtcBridgeHandle {
         if !self.is_media_ready() && !self.is_control_ready() {
             return None;
         }
-        let remote = self
-            .remote_peer_addr
-            .lock()
-            .ok()
-            .and_then(|g| *g);
+        let remote = self.remote_peer_addr.lock().ok().and_then(|g| *g);
         let (mode, remote_addr, physical_lan) = match remote {
             Some(sa) => {
                 let m = if is_lan_or_private_ip(sa.ip()) {
@@ -385,53 +382,52 @@ fn local_global_ipv6s() -> Vec<Ipv6Addr> {
     out
 }
 
-/// Fast RFC 5389 STUN probe directly on an already-bound IPv4 UDP socket so `str0m` can advertise
-/// a server-reflexive (`srflx`) candidate matching this exact socket's NAT mapping.
-async fn probe_srflx_on_socket(sock: &UdpSocket) -> Option<SocketAddr> {
-    async fn resolve_v4(srv: &str) -> Option<SocketAddr> {
-        tokio::time::timeout(Duration::from_millis(180), tokio::net::lookup_host(srv))
-            .await
-            .ok()?
-            .ok()?
-            .find(|a| a.is_ipv4())
-    }
-    let (r0, r1, r2) = tokio::join!(
-        resolve_v4(WEBRTC_STUN_SERVERS[0]),
-        resolve_v4(WEBRTC_STUN_SERVERS[1]),
-        resolve_v4(WEBRTC_STUN_SERVERS[2]),
-    );
-    let targets: Vec<SocketAddr> = [r0, r1, r2].into_iter().flatten().collect();
-    if targets.is_empty() {
-        return None;
-    }
-    let mut tx_ids = Vec::with_capacity(targets.len());
-    for target in targets {
-        let mut tx_id = [0u8; 12];
-        rand::thread_rng().fill_bytes(&mut tx_id);
-        let req = build_stun_binding_request(&tx_id);
-        if sock.send_to(&req, target).await.is_ok() {
-            tx_ids.push(tx_id);
-        }
-    }
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(240);
-    let mut buf = [0u8; 256];
-    while tokio::time::Instant::now() < deadline {
-        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(rem, sock.recv_from(&mut buf)).await {
-            Ok(Ok((n, _from))) => {
-                for tx_id in &tx_ids {
-                    if let Some(mapped) = parse_stun_binding_response(&buf[..n], tx_id) {
-                        if !is_lan_or_private_ip(mapped.ip()) && !is_unusable_direct_ip(mapped.ip())
-                        {
-                            return Some(mapped);
-                        }
-                    }
+/// The existing browser transport accepts trickled candidates on its application m-line.
+/// Keep the full answer for peers that do not explicitly advertise Trickle ICE.
+fn trickle_target(offer: &str) -> Option<(String, u32)> {
+    let mut session_trickle = false;
+    let mut index = None;
+    let mut application = false;
+    let mut enabled = false;
+    let mut mid = None;
+    for line in offer.lines() {
+        if line.starts_with("m=") {
+            if application {
+                break;
+            }
+            index = Some(index.map_or(0, |n| n + 1));
+            application = line.starts_with("m=application ");
+            enabled = session_trickle;
+        } else if let Some(opts) = line.strip_prefix("a=ice-options:") {
+            if opts.split_ascii_whitespace().any(|opt| opt == "trickle") {
+                if index.is_none() {
+                    session_trickle = true;
+                } else if application {
+                    enabled = true;
                 }
             }
-            _ => break,
+        } else if application {
+            if let Some(value) = line.strip_prefix("a=mid:") {
+                mid = Some(value.to_owned());
+            }
         }
     }
-    None
+    if !enabled {
+        return None;
+    }
+    Some((mid?, index?))
+}
+
+/// Probe the existing primary IPv4 socket. After answering, only the shared ICE
+/// reader may call recv_from: a competing reader would steal connectivity checks.
+async fn probe_srflx_on_socket(
+    sock: &UdpSocket,
+    replies: Option<mpsc::Receiver<IncomingUdpPacket>>,
+    servers: &[&str],
+) -> Option<Candidate> {
+    let base = sock.local_addr().ok()?;
+    let mapped = stun::first_for_ice(sock, replies, servers).await?;
+    Candidate::server_reflexive(mapped, base, Protocol::Udp).ok()
 }
 
 struct BoundCandidateSocket {
@@ -439,9 +435,8 @@ struct BoundCandidateSocket {
     local_addr: SocketAddr,
 }
 
-async fn bind_host_ice_sockets(rtc: &mut Rtc, enable_stun: bool) -> Result<Vec<BoundCandidateSocket>> {
+async fn bind_host_ice_sockets(rtc: &mut Rtc) -> Result<Vec<BoundCandidateSocket>> {
     let mut bound: Vec<BoundCandidateSocket> = Vec::new();
-    let mut primary_v4_idx: Option<usize> = None;
 
     // 1. Concrete RFC1918 LAN IPv4 sockets (enables <2ms same-LAN browser P2P)
     for ip in local_private_ipv4s() {
@@ -449,9 +444,6 @@ async fn bind_host_ice_sockets(rtc: &mut Rtc, enable_stun: bool) -> Result<Vec<B
             if let Ok(local_addr) = sock.local_addr() {
                 if let Ok(cand) = Candidate::host(local_addr, Protocol::Udp) {
                     rtc.add_local_candidate(cand);
-                    if primary_v4_idx.is_none() {
-                        primary_v4_idx = Some(bound.len());
-                    }
                     bound.push(BoundCandidateSocket {
                         socket: Arc::new(sock),
                         local_addr,
@@ -495,19 +487,6 @@ async fn bind_host_ice_sockets(rtc: &mut Rtc, enable_stun: bool) -> Result<Vec<B
         ));
     }
 
-    // 4. Probe external STUN `srflx` on the primary IPv4 socket (fast 280ms cap)
-    if enable_stun {
-        if let Some(idx) = primary_v4_idx {
-            let base_addr = bound[idx].local_addr;
-            if let Some(ext_addr) = probe_srflx_on_socket(&bound[idx].socket).await {
-                if let Ok(srflx) = Candidate::server_reflexive(ext_addr, base_addr, Protocol::Udp) {
-                    debug!(%ext_addr, %base_addr, "WebRTC Host gathered STUN srflx candidate");
-                    rtc.add_local_candidate(srflx);
-                }
-            }
-        }
-    }
-
     Ok(bound)
 }
 
@@ -515,6 +494,7 @@ fn new_str0m_rtc() -> Rtc {
     let provider = Arc::new(str0m::crypto::from_feature_flags());
     RtcConfig::new()
         .set_crypto_provider(provider)
+        .set_stats_interval(Some(Duration::from_secs(1)))
         .set_sctp_max_buffered_amount(SCTP_MAX_BUFFERED_BYTES)
         .build(Instant::now())
 }
@@ -534,7 +514,22 @@ pub async fn accept_browser_webrtc_offer(
         .map_err(|e| OpenUUError::Protocol(format!("invalid WebRTC SDP offer: {e}")))?;
 
     let mut rtc = new_str0m_rtc();
-    let sockets = bind_host_ice_sockets(&mut rtc, enable_stun).await?;
+    let sockets = bind_host_ice_sockets(&mut rtc).await?;
+    let mut trickle = None;
+    if enable_stun {
+        if let Some(primary) = sockets
+            .iter()
+            .find(|s| s.local_addr.is_ipv4() && !s.local_addr.ip().is_loopback())
+        {
+            if let Some((mid, index)) = trickle_target(offer_sdp) {
+                trickle = Some((Arc::clone(&primary.socket), mid, index));
+            } else if let Some(candidate) =
+                probe_srflx_on_socket(&primary.socket, None, STUN_SERVERS).await
+            {
+                rtc.add_local_candidate(candidate);
+            }
+        }
+    }
 
     let answer = rtc
         .sdp_api()
@@ -555,7 +550,10 @@ pub async fn accept_browser_webrtc_offer(
         )),
     };
     let framed_answer = encode_control(&answer_env)?;
-    let _ = iroh_ctrl_in_tx.send(framed_answer).await;
+    iroh_ctrl_in_tx
+        .send(framed_answer)
+        .await
+        .map_err(|_| OpenUUError::Wan("WebRTC signaling closed before SDP answer".into()))?;
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<BridgeCommand>(96);
     let media_ready = Arc::new(AtomicBool::new(false));
@@ -581,6 +579,7 @@ pub async fn accept_browser_webrtc_offer(
     tokio::spawn(run_host_webrtc_loop(
         rtc,
         sockets,
+        trickle,
         cmd_rx,
         iroh_ctrl_in_tx,
         host_ctrl_out_tx,
@@ -596,16 +595,41 @@ pub async fn accept_browser_webrtc_offer(
     Ok((handle, answer_sdp))
 }
 
-struct IncomingUdpPacket {
+// Windows can report an ICMP rejection from one STUN server or remote
+// candidate on the next receive. The socket is still usable for the others.
+async fn recv_udp_packet(
+    socket: &UdpSocket,
     destination: SocketAddr,
-    source: SocketAddr,
-    data: Vec<u8>,
+    buf: &mut [u8],
+) -> Option<IncomingUdpPacket> {
+    loop {
+        match socket.recv_from(buf).await {
+            Ok((0, _)) => continue,
+            Ok((n, source)) => {
+                return Some(IncomingUdpPacket {
+                    destination,
+                    source,
+                    data: buf[..n].to_vec(),
+                });
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                continue
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn run_host_webrtc_loop(
     mut rtc: Rtc,
     sockets: Vec<BoundCandidateSocket>,
+    trickle: Option<(Arc<UdpSocket>, String, u32)>,
     mut cmd_rx: mpsc::Receiver<BridgeCommand>,
     iroh_ctrl_in_tx: mpsc::Sender<Bytes>,
     host_ctrl_out_tx: mpsc::Sender<pb::ControlEnvelope>,
@@ -636,28 +660,23 @@ async fn run_host_webrtc_loop(
         let tx = udp_rx_tx.clone();
         reader_tasks.push(tokio::spawn(async move {
             let mut buf = vec![0u8; 2048];
-            loop {
-                match sock.recv_from(&mut buf).await {
-                    Ok((n, source)) if n > 0 => {
-                        if tx
-                            .send(IncomingUdpPacket {
-                                destination: dest,
-                                source,
-                                data: buf[..n].to_vec(),
-                            })
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(_) => break,
+            while let Some(packet) = recv_udp_packet(&sock, dest, &mut buf).await {
+                if tx.send(packet).await.is_err() {
+                    break;
                 }
             }
         }));
     }
     drop(udp_rx_tx);
+
+    let (stun_tx, stun_rx) = mpsc::channel(8);
+    let mut gathering = trickle.is_some();
+    let probe = async move {
+        let (socket, mid, index) = trickle?;
+        let candidate = probe_srflx_on_socket(&socket, Some(stun_rx), STUN_SERVERS).await?;
+        Some((candidate, mid, index))
+    };
+    tokio::pin!(probe);
 
     let mut ctrl_chan_id: Option<ChannelId> = None;
     let mut media_chan_id: Option<ChannelId> = None;
@@ -665,14 +684,19 @@ async fn run_host_webrtc_loop(
     let mut next_ctrl_msg_id: u32 = 1;
     let mut next_media_msg_id: u32 = 1;
     let mut announced_ready = false;
+    let mut address_known = false;
     let started_at = Instant::now();
 
     let send_udp = |source: SocketAddr, dest: SocketAddr, bytes: &[u8]| {
         let sock = sock_map.get(&source).or_else(|| {
             if dest.is_ipv4() {
-                fallback_v4.as_ref().or_else(|| sockets.first().map(|s| &s.socket))
+                fallback_v4
+                    .as_ref()
+                    .or_else(|| sockets.first().map(|s| &s.socket))
             } else {
-                fallback_v6.as_ref().or_else(|| sockets.first().map(|s| &s.socket))
+                fallback_v6
+                    .as_ref()
+                    .or_else(|| sockets.first().map(|s| &s.socket))
             }
         });
         if let Some(s) = sock {
@@ -681,11 +705,22 @@ async fn run_host_webrtc_loop(
     };
 
     'outer: loop {
+        if !alive.load(Ordering::Acquire) {
+            break;
+        }
         // Strictly obey str0m single-mutation invariant: drain `poll_output` until `Output::Timeout`.
         let next_timeout = loop {
             match rtc.poll_output() {
                 Ok(Output::Timeout(t)) => break t,
                 Ok(Output::Transmit(tx)) => {
+                    // DTLS is sent on the nominated pair. Other candidates can still
+                    // send late STUN checks and must not change LAN classification.
+                    if !address_known && matches!(tx.contents.first(), Some(20..=63)) {
+                        if let Ok(mut addr) = remote_peer_addr.lock() {
+                            *addr = Some(tx.destination);
+                            address_known = true;
+                        }
+                    }
                     send_udp(tx.source, tx.destination, &tx.contents);
                 }
                 Ok(Output::Event(evt)) => match evt {
@@ -694,7 +729,9 @@ async fn run_host_webrtc_loop(
                     }
                     Event::IceConnectionStateChange(state) => {
                         debug!(?state, "WebRTC Host ICE state changed");
-                        if matches!(state, IceConnectionState::Disconnected) {
+                        // During gathering str0m can return to Checking when a
+                        // late trickled candidate arrives. Keep the 15s deadline.
+                        if announced_ready && matches!(state, IceConnectionState::Disconnected) {
                             info!("WebRTC Host ICE disconnected; falling back to iroh");
                             break 'outer;
                         }
@@ -703,13 +740,13 @@ async fn run_host_webrtc_loop(
                         info!(%label, ?cid, "WebRTC Host DataChannel opened");
                         if label == DC_LABEL_CONTROL {
                             ctrl_chan_id = Some(cid);
-                            ctrl_ready.store(true, Ordering::Release);
                         } else if label == DC_LABEL_MEDIA {
                             media_chan_id = Some(cid);
-                            media_ready.store(true, Ordering::Release);
                         }
                         if !announced_ready && ctrl_chan_id.is_some() && media_chan_id.is_some() {
                             announced_ready = true;
+                            ctrl_ready.store(true, Ordering::Release);
+                            media_ready.store(true, Ordering::Release);
                             let ready_env = pb::ControlEnvelope {
                                 seq: 0,
                                 payload: Some(pb::control_envelope::Payload::WebrtcSignal(
@@ -727,16 +764,16 @@ async fn run_host_webrtc_loop(
                         }
                     }
                     Event::ChannelClose(cid) => {
-                        if ctrl_chan_id == Some(cid) {
-                            ctrl_chan_id = None;
+                        // Stop routing immediately, but drain SCTP shutdown and DTLS
+                        // close_notify through poll_output. Breaking here leaves the
+                        // browser waiting for ICE expiry before it reports onclose.
+                        if ctrl_chan_id == Some(cid) || media_chan_id == Some(cid) {
                             ctrl_ready.store(false, Ordering::Release);
-                        }
-                        if media_chan_id == Some(cid) {
-                            media_chan_id = None;
                             media_ready.store(false, Ordering::Release);
-                        }
-                        if ctrl_chan_id.is_none() && media_chan_id.is_none() {
-                            break 'outer;
+                            if let Err(e) = rtc.close() {
+                                debug!("str0m graceful close failed: {e}");
+                                break 'outer;
+                            }
                         }
                     }
                     Event::ChannelData(cd) => {
@@ -752,11 +789,11 @@ async fn run_host_webrtc_loop(
                                             // Fast-path Pong right back on WebRTC control channel for exact P2P RTT!
                                             let pong = pb::ControlEnvelope {
                                                 seq: env.seq,
-                                                payload: Some(
-                                                    pb::control_envelope::Payload::Pong(pb::Pong {
+                                                payload: Some(pb::control_envelope::Payload::Pong(
+                                                    pb::Pong {
                                                         timestamp_us: p.timestamp_us,
-                                                    }),
-                                                ),
+                                                    },
+                                                )),
                                             };
                                             if let Ok(framed) = encode_control(&pong) {
                                                 if framed.len() > 4 {
@@ -786,8 +823,17 @@ async fn run_host_webrtc_loop(
                         }
                     }
                     Event::PeerStats(stats) => {
-                        if let Some(rtt) = stats.egress_loss_fraction.map(|_| ()).and(None::<u32>) {
-                            rtt_ms.store(rtt, Ordering::Relaxed);
+                        if let Some(pair) = stats.selected_candidate_pair {
+                            if let Ok(mut addr) = remote_peer_addr.lock() {
+                                *addr = Some(pair.remote.addr);
+                                address_known = true;
+                            }
+                            if let Some(rtt) = pair.current_round_trip_time.or(stats.rtt) {
+                                rtt_ms.store(
+                                    rtt.as_millis().clamp(1, u32::MAX as u128) as u32,
+                                    Ordering::Relaxed,
+                                );
+                            }
                         }
                     }
                     _ => {}
@@ -815,15 +861,41 @@ async fn run_host_webrtc_loop(
             .min(Duration::from_millis(500));
 
         tokio::select! {
-            biased;
+            result = &mut probe, if gathering => {
+                gathering = false;
+                if let Some((candidate, mid, mline_index)) = result {
+                    if let Some(added) = rtc.add_local_candidate(candidate) {
+                        let env = pb::ControlEnvelope {
+                            seq: 0,
+                            payload: Some(pb::control_envelope::Payload::WebrtcSignal(
+                                pb::WebRtcSignal {
+                                    kind: pb::web_rtc_signal::Kind::IceCandidate as i32,
+                                    sdp_or_candidate: added.to_sdp_string(),
+                                    mid,
+                                    mline_index,
+                                },
+                            )),
+                        };
+                        if let Ok(framed) = encode_control(&env) {
+                            let _ = iroh_ctrl_in_tx.try_send(framed);
+                        }
+                    }
+                }
+            }
             pkt = udp_rx.recv() => {
                 let Some(pkt) = pkt else { break 'outer; };
+                // Copy only Binding Success packets during the short STUN probe.
+                // They may also answer an ICE check, so always pass them to str0m.
+                if gathering && pkt.data.starts_with(&[0x01, 0x01]) {
+                    let _ = stun_tx.try_send(IncomingUdpPacket {
+                        destination: pkt.destination,
+                        source: pkt.source,
+                        data: pkt.data.clone(),
+                    });
+                }
                 if let Ok(receive) = Receive::new(Protocol::Udp, pkt.source, pkt.destination, &pkt.data) {
                     let input = Input::Receive(Instant::now(), receive);
                     if rtc.accepts(&input) {
-                        if let Ok(mut guard) = remote_peer_addr.lock() {
-                            *guard = Some(pkt.source);
-                        }
                         if let Err(e) = rtc.handle_input(input) {
                             debug!("str0m handle_input(receive) error: {e}");
                             break 'outer;
@@ -937,6 +1009,11 @@ async fn run_host_webrtc_loop(
     alive.store(false, Ordering::Release);
     media_ready.store(false, Ordering::Release);
     ctrl_ready.store(false, Ordering::Release);
+    if announced_ready {
+        // A frame queued on a failed SCTP association may never arrive. Resume
+        // the relay with a fresh reference for each open window.
+        trigger_host_keyframe_recovery(&host_ctrl_out_tx, &last_kf_request, 0);
+    }
     for t in reader_tasks {
         t.abort();
     }
@@ -946,6 +1023,73 @@ async fn run_host_webrtc_loop(
 mod tests {
     use super::*;
     use crate::protocol::{AudioCodec, AudioFrame, VideoCodec, VideoFrame, VIDEO_HEADER_LEN};
+
+    #[test]
+    fn trickle_requires_peer_opt_in_and_targets_the_data_channel() {
+        let audio = "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:sound\r\n";
+        let data = "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:dc\r\n";
+        let flag = "a=ice-options:renomination trickle\r\n";
+        assert_eq!(trickle_target(data), None);
+        assert_eq!(trickle_target(&format!("{audio}{flag}{data}")), None);
+        assert_eq!(
+            trickle_target(&format!("{data}{flag}")),
+            Some(("dc".into(), 0))
+        );
+        assert_eq!(
+            trickle_target(&format!("{flag}{audio}{data}")),
+            Some(("dc".into(), 1))
+        );
+    }
+
+    #[tokio::test]
+    async fn local_stun_requires_the_right_source_socket_and_transaction() {
+        let host = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = server.local_addr().unwrap();
+        let address = target.to_string();
+        let servers = [address.as_str()];
+        for trickle in [false, true] {
+            let (tx, rx) = mpsc::channel(8);
+            let probe = probe_srflx_on_socket(&host, trickle.then_some(rx), &servers);
+            let respond = async {
+                let mut request = [0u8; 256];
+                let (_, destination) = server.recv_from(&mut request).await.unwrap();
+                assert_eq!(destination, host.local_addr().unwrap());
+                let mut reply = request[..20].to_vec();
+                reply[..4].copy_from_slice(&[0x01, 0x01, 0, 12]);
+                // Synthetic MAPPED-ADDRESS. Never send packets to the mapped address.
+                reply.extend_from_slice(&[0, 1, 0, 8, 0, 1, 0x10, 0x01, 8, 8, 4, 4]);
+                if trickle {
+                    let send = |source, destination, data| {
+                        tx.try_send(IncomingUdpPacket {
+                            source,
+                            destination,
+                            data,
+                        })
+                        .unwrap()
+                    };
+                    send(destination, destination, reply.clone());
+                    send(target, target, reply.clone());
+                    let mut wrong = reply.clone();
+                    wrong[8] ^= 1;
+                    send(target, destination, wrong);
+                    reply[27] = 2;
+                    send(target, destination, reply);
+                } else {
+                    server.send_to(&reply, destination).await.unwrap();
+                }
+            };
+            let (mapped, _) = tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::join!(probe, respond)
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                mapped.unwrap().addr().port(),
+                if trickle { 4098 } else { 4097 }
+            );
+        }
+    }
 
     #[test]
     fn chunk_and_reassemble_small_and_large_frames() {
@@ -1020,6 +1164,8 @@ mod tests {
         let mut sent_video_to_client = false;
         let mut received_video: Option<Vec<u8>> = None;
         let mut received_audio: Option<Vec<u8>> = None;
+        let mut closing = false;
+        let mut peer_notified = false;
         let mut media_reassembler = ChunkReassembler::default();
         let mut buf = vec![0u8; 2048];
 
@@ -1045,7 +1191,7 @@ mod tests {
         let sample_audio_wire = sample_audio.encode_frame().unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(6);
-        while Instant::now() < deadline && (received_video.is_none() || received_audio.is_none()) {
+        while Instant::now() < deadline && (host_bridge.is_alive() || !peer_notified) {
             let timeout = loop {
                 match client_rtc.poll_output().unwrap() {
                     Output::Timeout(t) => break t,
@@ -1059,6 +1205,9 @@ mod tests {
                         if cid == client_media_cid {
                             client_media_open = true;
                         }
+                    }
+                    Output::Event(Event::Closed) if closing => {
+                        peer_notified = true;
                     }
                     Output::Event(Event::ChannelData(cd)) => {
                         if cd.id == client_media_cid {
@@ -1101,6 +1250,19 @@ mod tests {
                 assert!(host_bridge.try_send_media(DC_KIND_AUDIO, sample_audio_wire.clone()));
             }
 
+            if !closing && received_video.is_some() && received_audio.is_some() {
+                let tel = host_bridge
+                    .link_telemetry()
+                    .expect("telemetry must be present");
+                assert_eq!(tel.mode, LinkMode::Lan);
+                if tel.rtt_ms > 0 {
+                    // Losing just one channel must disable both WebRTC paths.
+                    client_rtc.direct_api().close_data_channel(client_ctrl_cid);
+                    closing = true;
+                    continue;
+                }
+            }
+
             let wait = timeout
                 .saturating_duration_since(Instant::now())
                 .max(Duration::from_millis(1))
@@ -1115,7 +1277,9 @@ mod tests {
                     }
                 }
                 _ => {
-                    client_rtc.handle_input(Input::Timeout(Instant::now())).unwrap();
+                    client_rtc
+                        .handle_input(Input::Timeout(Instant::now()))
+                        .unwrap();
                 }
             }
         }
@@ -1141,16 +1305,27 @@ mod tests {
         let aud_bytes = received_audio.expect("client must receive audio frame");
         assert_eq!(aud_bytes, sample_audio_wire.as_ref());
 
-        // Verify telemetry reports LAN direct mode
-        let tel = host_bridge.link_telemetry().expect("telemetry must be present");
-        assert_eq!(tel.mode, LinkMode::Lan);
-
-        host_bridge.shutdown();
+        assert!(
+            closing,
+            "ICE statistics must report an RTT for the nominated pair"
+        );
+        assert!(!host_bridge.is_media_ready() && !host_bridge.is_control_ready());
+        assert!(!host_bridge.is_alive());
+        assert!(
+            peer_notified,
+            "the peer must receive a close notification before ICE expiry"
+        );
+        assert!(matches!(
+            host_ctrl_rx.try_recv().unwrap().payload,
+            Some(pb::control_envelope::Payload::RequestKeyframe(
+                pb::RequestKeyframe { window_id: 0 }
+            ))
+        ));
     }
 
     #[tokio::test]
     async fn pframe_shed_triggers_host_keyframe_recovery_and_clears_on_idr() {
-        let (cmd_tx, _cmd_rx) = mpsc::channel::<BridgeCommand>(1);
+        let (cmd_tx, mut cmd_rx) = mpsc::channel::<BridgeCommand>(1);
         let (host_ctrl_tx, mut host_ctrl_rx) = mpsc::channel::<pb::ControlEnvelope>(8);
         let dropped = Arc::new(Mutex::new(HashMap::new()));
         let last_kf = Arc::new(Mutex::new(HashMap::new()));
@@ -1197,8 +1372,15 @@ mod tests {
             other => panic!("expected RequestKeyframe, got {other:?}"),
         }
 
-        // Subsequent IDR clears the shed state for that window
+        // Rejecting an IDR must not resume delta frames against a missing reference.
+        assert!(handle.try_send_media(DC_KIND_VIDEO, make_frame(true, FULL_DESKTOP_ID)));
+        assert!(dropped.lock().unwrap().contains_key(&FULL_DESKTOP_ID));
+        cmd_rx.try_recv().unwrap();
+        assert!(handle.try_send_media(DC_KIND_VIDEO, make_frame(false, FULL_DESKTOP_ID)));
+        assert!(cmd_rx.try_recv().is_err());
         assert!(handle.try_send_media(DC_KIND_VIDEO, make_frame(true, FULL_DESKTOP_ID)));
         assert!(!dropped.lock().unwrap().contains_key(&FULL_DESKTOP_ID));
+        drop(cmd_rx);
+        assert!(!handle.try_send_media(DC_KIND_VIDEO, make_frame(true, FULL_DESKTOP_ID)));
     }
 }

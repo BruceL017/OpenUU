@@ -5,7 +5,7 @@
 
 use std::os::unix::io::RawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gstreamer as gst;
@@ -130,6 +130,17 @@ pub fn compute_stream_params(
         }
     }
 
+    // Popovers bypass normal dimension selection, but share the relay ceiling.
+    if is_popover && tier == StreamNetworkTier::WanRelay && q.max_long_edge > 0 {
+        let edge = enc_w.max(enc_h);
+        let limit = q.max_long_edge.max(640);
+        if edge > limit {
+            let scale = limit as f32 / edge as f32;
+            enc_w = ((enc_w as f32 * scale).round() as u32).max(64) & !1;
+            enc_h = ((enc_h as f32 * scale).round() as u32).max(64) & !1;
+        }
+    }
+
     let mut fps = match tier {
         StreamNetworkTier::Lan => base_fps.clamp(20, 60),
         StreamNetworkTier::WanDirect => {
@@ -209,8 +220,15 @@ pub fn compute_stream_params(
     } else if cong_level == 1 {
         kbps = (kbps * 75 / 100).max(900);
     }
+    kbps = kbps.max(600);
     if q.max_bitrate_kbps > 0 {
-        kbps = kbps.min(q.max_bitrate_kbps.max(500));
+        // Apply the ceiling last so a 500 kbit/s relay tier survives the normal floor.
+        let floor = if tier == StreamNetworkTier::WanRelay {
+            350
+        } else {
+            600
+        };
+        kbps = kbps.min(q.max_bitrate_kbps.max(floor));
     }
 
     let want_hevc = !q.hevc_unsupported
@@ -229,7 +247,7 @@ pub fn compute_stream_params(
         reported_w,
         reported_h,
         fps,
-        bitrate_kbps: kbps.max(600),
+        bitrate_kbps: kbps,
         codec,
     }
 }
@@ -251,7 +269,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
             return Ok((
                 VIDEO_CODEC_HEVC,
                 format!(
-                    "vah265lpenc bitrate={bitrate_kbps} key-int-max={gop} target-usage=7 ! \
+                    "vah265lpenc name=codec bitrate={bitrate_kbps} key-int-max={gop} target-usage=7 ! \
                      h265parse config-interval=-1 ! video/x-h265,stream-format=byte-stream,alignment=au"
                 ),
             ));
@@ -260,7 +278,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
             return Ok((
                 VIDEO_CODEC_HEVC,
                 format!(
-                    "vah265enc bitrate={bitrate_kbps} key-int-max={gop} target-usage=7 ! \
+                    "vah265enc name=codec bitrate={bitrate_kbps} key-int-max={gop} target-usage=7 ! \
                      h265parse config-interval=-1 ! video/x-h265,stream-format=byte-stream,alignment=au"
                 ),
             ));
@@ -269,7 +287,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
             return Ok((
                 VIDEO_CODEC_HEVC,
                 format!(
-                    "nvh265enc bitrate={bitrate_kbps} gop-size={gop} preset=low-latency-hq zerolatency=true ! \
+                    "nvh265enc name=codec bitrate={bitrate_kbps} gop-size={gop} preset=low-latency-hq zerolatency=true ! \
                      h265parse config-interval=-1 ! video/x-h265,stream-format=byte-stream,alignment=au"
                 ),
             ));
@@ -281,7 +299,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
         return Ok((
             VIDEO_CODEC_H264,
             format!(
-                "vah264lpenc bitrate={bitrate_kbps} key-int-max={gop} target-usage=7 ! \
+                "vah264lpenc name=codec bitrate={bitrate_kbps} key-int-max={gop} target-usage=7 ! \
                  h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
             ),
         ));
@@ -290,7 +308,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
         return Ok((
             VIDEO_CODEC_H264,
             format!(
-                "vah264enc bitrate={bitrate_kbps} key-int-max={gop} target-usage=7 ! \
+                "vah264enc name=codec bitrate={bitrate_kbps} key-int-max={gop} target-usage=7 ! \
                  h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
             ),
         ));
@@ -299,7 +317,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
         return Ok((
             VIDEO_CODEC_H264,
             format!(
-                "nvh264enc bitrate={bitrate_kbps} gop-size={gop} preset=low-latency-hq zerolatency=true ! \
+                "nvh264enc name=codec bitrate={bitrate_kbps} gop-size={gop} preset=low-latency-hq zerolatency=true ! \
                  h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
             ),
         ));
@@ -308,7 +326,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
         return Ok((
             VIDEO_CODEC_H264,
             format!(
-                "openh264enc bitrate={bps} gop-size={gop} complexity=low rate-control=bitrate usage-type=screen ! \
+                "openh264enc name=codec bitrate={bps} gop-size={gop} complexity=low rate-control=bitrate usage-type=screen ! \
                  video/x-h264,profile=constrained-baseline ! \
                  h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
             ),
@@ -318,7 +336,7 @@ fn build_encoder_stage(codec: u8, bitrate_kbps: u32, fps: u32) -> Result<(u8, St
         return Ok((
             VIDEO_CODEC_H264,
             format!(
-                "x264enc bitrate={bitrate_kbps} key-int-max={gop} tune=zerolatency speed-preset=ultrafast bframes=0 threads=4 ! \
+                "x264enc name=codec bitrate={bitrate_kbps} key-int-max={gop} tune=zerolatency speed-preset=ultrafast bframes=0 threads=4 ! \
                  video/x-h264,profile=constrained-baseline ! \
                  h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
             ),
@@ -465,6 +483,23 @@ impl BgraVideoEncoder {
         self.params
     }
 
+    /// Keep the encoder and its references when only its live bitrate changed.
+    pub fn apply_params(&mut self, next: StreamEncodeParams) -> bool {
+        if self.params == next {
+            return true;
+        }
+        if (StreamEncodeParams {
+            bitrate_kbps: next.bitrate_kbps,
+            ..self.params
+        }) != next
+            || !set_live_bitrate(&self.pipeline, next.bitrate_kbps)
+        {
+            return false;
+        }
+        self.params = next;
+        true
+    }
+
     pub fn actual_codec(&self) -> u8 {
         self.actual_codec
     }
@@ -473,7 +508,8 @@ impl BgraVideoEncoder {
         let ev = gstreamer_video::UpstreamForceKeyUnitEvent::builder()
             .all_headers(true)
             .build();
-        let _ = self.appsrc.send_event(ev);
+        // Upstream requests must travel from the sink through the encoder.
+        let _ = self.pipeline.send_event(ev);
     }
 
     /// Pushes a BGRx frame (`src_w * src_h * 4` bytes). Automatically skips identical idle frames
@@ -512,11 +548,61 @@ impl Drop for BgraVideoEncoder {
     }
 }
 
+fn set_live_bitrate(pipeline: &gst::Pipeline, kbps: u32) -> bool {
+    let Some(enc) = pipeline.by_name("codec") else {
+        return false;
+    };
+    let Some(prop) = enc.find_property("bitrate") else {
+        return false;
+    };
+    if !prop.flags().contains(gst::PARAM_FLAG_MUTABLE_PLAYING)
+        || prop.value_type() != u32::static_type()
+    {
+        return false;
+    }
+    // OpenH264 expects bits per second. x264, VA and NVENC use kbit/s.
+    let bps = enc.factory().is_some_and(|f| f.name() == "openh264enc");
+    enc.set_property("bitrate", if bps { kbps * 1000 } else { kbps });
+    true
+}
+
+/// Retain the PipeWire source, portal fd and logical coordinates across link changes.
+/// Only the worker updates this state. The appsink callback never takes this mutex.
+pub(crate) fn apply_pipewire_params(
+    pipeline: &gst::Pipeline,
+    previous: &Mutex<StreamEncodeParams>,
+    params: StreamEncodeParams,
+) {
+    let mut old = previous.lock().expect("PipeWire encoder parameters");
+    if *old == params {
+        return;
+    }
+    if old.bitrate_kbps != params.bitrate_kbps && !set_live_bitrate(pipeline, params.bitrate_kbps) {
+        tracing::warn!("PipeWire encoder does not support live bitrate changes");
+    }
+    if old.fps != params.fps {
+        if let Some(rate) = pipeline.by_name("pace") {
+            rate.set_property("max-rate", params.fps as i32);
+        }
+    }
+    if (old.enc_w, old.enc_h) != (params.enc_w, params.enc_h) {
+        if let Some(filter) = pipeline.by_name("scaled") {
+            let caps = gst::Caps::builder("video/x-raw")
+                .field("format", "I420")
+                .field("width", params.enc_w as i32)
+                .field("height", params.enc_h as i32)
+                .build();
+            filter.set_property("caps", caps);
+        }
+    }
+    *old = params;
+}
+
 /// Direct PipeWire stream encoder used for Wayland `xdg-desktop-portal` and Ubuntu 26.04
 /// GNOME Mutter `RecordWindow` streams.
 pub struct PipeWireVideoEncoder {
     pipeline: gst::Pipeline,
-    src_elem: gst::Element,
+    params: Mutex<StreamEncodeParams>,
     stopped: Arc<AtomicBool>,
 }
 
@@ -539,9 +625,9 @@ impl PipeWireVideoEncoder {
 
         let desc = format!(
             "pipewiresrc name=pwsrc {fd_prop}path={pipewire_node_id} do-timestamp=true keepalive-time=1000 ! \
-             videorate drop-only=true max-rate={} ! \
+             videorate name=pace drop-only=true max-rate={} ! \
              videoscale ! videoconvert ! \
-             video/x-raw,format=I420,width={},height={} ! \
+             capsfilter name=scaled caps=\"video/x-raw,format=I420,width={},height={}\" ! \
              {enc_stage} ! appsink name=sink sync=false max-buffers=4 drop=true emit-signals=true",
             params.fps, params.enc_w, params.enc_h
         );
@@ -551,9 +637,6 @@ impl PipeWireVideoEncoder {
         let pipeline = elem
             .dynamic_cast::<gst::Pipeline>()
             .map_err(|_| "pipewire pipeline cast failed".to_string())?;
-        let src_elem = pipeline
-            .by_name("pwsrc")
-            .ok_or_else(|| "missing pwsrc".to_string())?;
         let appsink = pipeline
             .by_name("sink")
             .and_then(|e| e.dynamic_cast::<gst_app::AppSink>().ok())
@@ -591,16 +674,20 @@ impl PipeWireVideoEncoder {
 
         Ok(Self {
             pipeline,
-            src_elem,
             stopped,
+            params: Mutex::new(params),
         })
+    }
+
+    pub fn apply_params(&self, next: StreamEncodeParams) {
+        apply_pipewire_params(&self.pipeline, &self.params, next);
     }
 
     pub fn request_keyframe(&self) {
         let ev = gstreamer_video::UpstreamForceKeyUnitEvent::builder()
             .all_headers(true)
             .build();
-        let _ = self.src_elem.send_event(ev);
+        let _ = self.pipeline.send_event(ev);
     }
 }
 
@@ -631,4 +718,80 @@ fn fast_sample_hash(buf: &[u8]) -> u64 {
         idx += step;
     }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires GStreamer videotestsrc and H.264 plugins"]
+    fn live_pipeline_adapts_without_reopening_the_source() {
+        gst::init().unwrap();
+        let initial = StreamEncodeParams {
+            enc_w: 640,
+            enc_h: 360,
+            reported_w: 1280,
+            reported_h: 720,
+            fps: 30,
+            bitrate_kbps: 1200,
+            codec: VIDEO_CODEC_H264,
+        };
+        let (_, stage) =
+            build_encoder_stage(initial.codec, initial.bitrate_kbps, initial.fps).unwrap();
+        // A live video source exercises the same negotiation as PipeWire without a desktop.
+        let desc = format!(
+            "videotestsrc is-live=true ! video/x-raw,width=640,height=360,framerate=30/1 ! \
+             videorate name=pace drop-only=true max-rate=30 ! videoscale ! videoconvert ! \
+             capsfilter name=scaled caps=\"video/x-raw,format=I420,width=640,height=360\" ! \
+             {stage} ! appsink name=sink sync=false max-buffers=2 drop=true"
+        );
+        let pipe = gst::parse::launch(&desc)
+            .unwrap()
+            .dynamic_cast::<gst::Pipeline>()
+            .unwrap();
+        let sink = pipe
+            .by_name("sink")
+            .unwrap()
+            .dynamic_cast::<gst_app::AppSink>()
+            .unwrap();
+        let params = Mutex::new(initial);
+        pipe.set_state(gst::State::Playing).unwrap();
+        let sample_width = || {
+            let sample = sink
+                .try_pull_sample(gst::ClockTime::from_seconds(2))
+                .expect("encoded frame");
+            sample
+                .caps()
+                .unwrap()
+                .structure(0)
+                .unwrap()
+                .get::<i32>("width")
+                .unwrap()
+        };
+        assert_eq!(sample_width(), 640);
+        let low = StreamEncodeParams {
+            enc_w: 320,
+            enc_h: 180,
+            fps: 15,
+            bitrate_kbps: 500,
+            ..initial
+        };
+        for next in [low, initial] {
+            apply_pipewire_params(&pipe, &params, next);
+            assert!((0..12).any(|_| sample_width() == next.enc_w as i32));
+            let enc = pipe.by_name("codec").unwrap();
+            let scale = if enc.factory().unwrap().name() == "openh264enc" {
+                1000
+            } else {
+                1
+            };
+            assert_eq!(enc.property::<u32>("bitrate"), next.bitrate_kbps * scale);
+            assert_eq!(
+                pipe.by_name("pace").unwrap().property::<i32>("max-rate"),
+                next.fps as i32
+            );
+        }
+        pipe.set_state(gst::State::Null).unwrap();
+    }
 }

@@ -1,7 +1,8 @@
 // OpenUU Experimental Web Client Service Worker
 // Caches static UI assets & the lazy-loaded WASM core for instant reopen + desktop PWA installability.
 
-const CACHE_NAME = "openuu-web-v0.11.0";
+const CACHE_NAME = "openuu-web-v0.11.1-exp.1";
+const ASSET_VERSION = CACHE_NAME.slice("openuu-web-v".length);
 const PRECACHE_URLS = [
   "./",
   "./index.html",
@@ -10,10 +11,11 @@ const PRECACHE_URLS = [
   "./i18n.js",
   "./keymap.js",
   "./media.js",
+  "./stun.js",
   "./transport.js",
   "./app.js",
   "./manifest.webmanifest",
-];
+].map((path) => /\.(js|css|webmanifest)$/.test(path) ? `${path}?v=${ASSET_VERSION}` : path);
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

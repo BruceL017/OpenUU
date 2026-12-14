@@ -717,6 +717,22 @@ sealed class ControlEvent {
         val preferHevc: Boolean,
         val hevcUnsupported: Boolean = false
     ) : ControlEvent()
+    data class RelayBudget(
+        val maxLongEdge: Int,
+        val maxFps: Int,
+        val maxBitrateKbps: Int
+    ) : ControlEvent() {
+        // Local transport ceilings never overwrite the remote user's quality preferences.
+        fun limit(linkMode: String, quality: ResolvedStreamQuality): ResolvedStreamQuality {
+            if (linkMode != "wan_relay" && linkMode != "relay") return quality
+            fun cap(value: Int, limit: Int) = if (limit > 0) minOf(value, limit) else value
+            return quality.copy(
+                maxLongEdge = cap(quality.maxLongEdge, maxLongEdge),
+                maxFps = cap(quality.maxFps, maxFps),
+                maxBitrateKbps = cap(quality.maxBitrateKbps, maxBitrateKbps)
+            )
+        }
+    }
     data class CongestionHint(val windowId: Int) : ControlEvent()
     data class ResizeWindow(val windowId: Int, val width: Float, val height: Float) : ControlEvent()
     data class Mouse(
@@ -829,6 +845,11 @@ sealed class ControlEvent {
                         maxBitrateKbps = obj.optInt("max_bitrate_kbps", 0),
                         preferHevc = obj.optBoolean("prefer_hevc", false),
                         hevcUnsupported = obj.optBoolean("hevc_unsupported", false)
+                    )
+                    "relay_budget" -> RelayBudget(
+                        maxLongEdge = obj.optInt("max_long_edge", 0),
+                        maxFps = obj.optInt("max_fps", 0),
+                        maxBitrateKbps = obj.optInt("max_bitrate_kbps", 0)
                     )
                     "congestion_hint" -> CongestionHint(
                         windowId = obj.optLong("window_id", 0L).toInt()

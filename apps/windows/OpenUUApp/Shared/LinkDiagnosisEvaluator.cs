@@ -462,6 +462,12 @@ public static class LinkDiagnosisEvaluator
         return parts.Length == 4 && parts.All(p => byte.TryParse(p, out _));
     }
 
+    private static readonly string[] StunDomains =
+    {
+        "stun.chat.bilibili.com", "stun.cloudflare.com", "stun.relay.metered.ca",
+        "stun.douyucdn.cn", "stun.sipgate.net"
+    };
+
     public static (List<string> Suffixes, List<string> ExactDomains, List<string> IpCidrs) CollectDirectDomains(
         string coordUrl,
         string relayUrl,
@@ -498,7 +504,7 @@ public static class LinkDiagnosisEvaluator
         if (enablePublicFallback && !suffixes.Contains("iroh.link"))
             suffixes.Add("iroh.link");
 
-        foreach (var stun in new[] { "stun.miwifi.com", "stun.qq.com", "stun.chat.bilibili.com", "stun.cloudflare.com" })
+        foreach (var stun in StunDomains)
         {
             if (!exact.Contains(stun)) exact.Add(stun);
         }
@@ -551,12 +557,13 @@ public static class LinkDiagnosisEvaluator
     {
         var (suffixes, exact, ips) = CollectDirectDomains(coordUrl, relayUrl, enablePublicFallback);
         var domainItems = suffixes.Select(s => $"*.{s}")
-            .Concat(exact.Where(d => !d.StartsWith("stun.", StringComparison.OrdinalIgnoreCase)))
+            .Concat(exact.Except(StunDomains, StringComparer.OrdinalIgnoreCase))
             .Concat(ips);
         string domainSummary = string.Join(", ", domainItems);
         string detectedText = string.IsNullOrEmpty(evaluated.ActiveProxyBadge) ? "System Proxy / TUN" : evaluated.ActiveProxyBadge;
         string procList = "OpenUU.exe (macOS: OpenUU, OpenUUApp, OpenUUProxy)";
-        return L10n.F("diag.proxy_ai_prompt_tpl", "Windows", detectedText, procList, domainSummary);
+        return L10n.F("diag.proxy_ai_prompt_tpl", "Windows", detectedText, procList, domainSummary,
+            string.Join(", ", StunDomains));
     }
 
     public static string BuildCopyableReport(

@@ -4,6 +4,28 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.11.1-exp.1] - 2026-12-13
+
+### English
+
+This is an opt-in Beta. The stable channel stays on v0.11.0. Finish any active remote session before installing.
+
+- On relay connections, the host adjusts video resolution, frame rate and bitrate using delivery feedback, queue pressure and round-trip time. The settings you choose remain upper limits. Switching to a direct path removes the relay limits.
+- Native and web clients probe STUN servers in parallel and prefer responsive endpoints. Bilibili, Cloudflare, Metered, Douyu and sipgate replace the previous list. The clients no longer query Xiaomi or QQ.
+- The browser can receive media over the relay while establishing WebRTC. If either data channel closes, the session can return to the relay.
+- Hosts still accept v0.11.0 clients without delivery feedback. For the full adaptive behavior, update both ends. The web client is included as a standalone ZIP. The hosted site and servers are unchanged.
+- The macOS builds are development-signed and have not been notarized. The iOS and HarmonyOS packages require signing. Verify downloads against SHA256SUMS.txt.
+
+### 简体中文
+
+本次为自愿安装的 Beta 测试版，稳定通道保留 v0.11.0。请在远控会话结束后安装。
+
+- 中转时，被控端根据视频到达速率、队列积压和往返延迟动态调整分辨率、帧率与码率。用户设置仍作为上限，切回直连后解除中转限制。
+- 原生端和网页端并行探测 STUN 节点，优先选用响应快的可用节点。候选包括哔哩哔哩、Cloudflare、Metered、斗鱼和 sipgate，已移除小米和 QQ。
+- 网页端在建立 WebRTC 直连期间可继续通过中转接收音视频。控制或媒体通道关闭时，原会话可切回中转。
+- 新版被控端兼容不发送视频速率反馈的 v0.11.0 主控端。建议两端均升级以获得完整的自适应效果。新版网页端以独立 ZIP 提供，线上网站和服务保持不变。
+- macOS 两种架构均使用开发证书签名，未公证。iOS 和鸿蒙安装包需要自行签名。下载后请对照 SHA256SUMS.txt 核验。
+
 ## [v0.11.0] - 2026-12-11
 
 ### English

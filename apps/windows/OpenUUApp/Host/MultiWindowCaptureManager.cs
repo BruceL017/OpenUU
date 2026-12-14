@@ -51,6 +51,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
     private StreamNetworkTier _networkTier = StreamNetworkTier.Lan;
     private uint _linkRttMs;
     private ClientStreamQualityConfig _clientQuality = new();
+    private RelayStreamBudget? _relayBudget;
 
     public HostAudioStreamer AudioStreamer { get; } = new();
     public Dispatcher? UiDispatcher { get; set; }
@@ -100,6 +101,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
         {
             if (_networkTier == value) return;
             _networkTier = value;
+            if (value != StreamNetworkTier.WanRelay) _relayBudget = null;
             AudioStreamer.SetNetworkTier(value);
             foreach (var eng in _engines.Values)
                 eng.NetworkTier = value;
@@ -127,6 +129,19 @@ public sealed class MultiWindowCaptureManager : IDisposable
             _clientQuality = value;
             foreach (var eng in _engines.Values)
                 eng.ClientQuality = value;
+        }
+    }
+
+    internal RelayStreamBudget? RelayBudget
+    {
+        get => _relayBudget;
+        set
+        {
+            if (_networkTier != StreamNetworkTier.WanRelay || _relayBudget == value) return;
+            _relayBudget = value;
+            // The core already accounts for the number of active windows.
+            foreach (var eng in _engines.Values)
+                eng.RelayBudget = value;
         }
     }
 
@@ -284,6 +299,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
             NetworkTier = _networkTier,
             LinkRttMs = _linkRttMs,
             ClientQuality = _clientQuality,
+            RelayBudget = _relayBudget,
             OnEncodedFrame = (codec, flags, wid, pts, rw, rh, data) =>
                 OnEncodedFrame?.Invoke(codec, flags, wid, pts, rw, rh, data),
             OnSecureDesktopBlocked = () =>
@@ -597,6 +613,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
                 NetworkTier = _networkTier,
                 LinkRttMs = _linkRttMs,
                 ClientQuality = _clientQuality,
+                RelayBudget = _relayBudget,
                 OnEncodedFrame = (codec, flags, wid, pts, rw, rh, data) =>
                     OnEncodedFrame?.Invoke(codec, flags, wid, pts, rw, rh, data)
             };

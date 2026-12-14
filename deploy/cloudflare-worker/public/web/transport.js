@@ -5,15 +5,11 @@
 //    using free public STUN (LAN IPv4 / Global IPv6 / Cone NAT -> 0 relay bandwidth!).
 // 4. Seamlessly stays on / falls back to existing `iroh-relay` when double Symmetric NAT4 blocks UDP.
 
+import { browserStun, candidateType } from "./stun.js?v=0.11.1-exp.1";
+
 export const DEFAULT_COORD_URL = "https://openuu.1kb.ren";
 export const DEFAULT_RELAY_URL = "https://openuu-relay.1kb.ren";
 export const DEFAULT_RELAY_AUTH_TOKEN = "openuu-public-relay-fair-use";
-
-const PUBLIC_STUN_URLS = [
-  "stun:stun.miwifi.com:3478",
-  "stun:stun.qq.com:3478",
-  "stun:stun.cloudflare.com:3478",
-];
 
 const DC_KIND_CONTROL = 0x00;
 const DC_KIND_VIDEO = 0x01;
@@ -34,9 +30,9 @@ let wasmModulePromise = null;
 export async function ensureWasmLoaded() {
   if (!wasmModulePromise) {
     wasmModulePromise = (async () => {
-      const mod = await import("./pkg/openuu_web.js?v=0.11.0");
+      const mod = await import("./pkg/openuu_web.js?v=0.11.1-exp.1");
       await mod.default({
-        module_or_path: new URL("./pkg/openuu_web_bg.wasm?v=0.11.0", import.meta.url),
+        module_or_path: new URL("./pkg/openuu_web_bg.wasm?v=0.11.1-exp.1", import.meta.url),
       });
       return mod;
     })();
@@ -241,7 +237,10 @@ export class OpenUUHybridClient {
     const onStep = (step, detail) => this.callbacks.onStep?.(step, detail);
 
     onStep("loading_wasm");
-    this.wasm = await ensureWasmLoaded();
+    // Start the WASM fetch first. Never wait for STUN probes before connecting.
+    const loadingWasm = ensureWasmLoaded();
+    browserStun.warmup();
+    this.wasm = await loadingWasm;
     const identity = await getOrCreateBrowserIdentity(this.wasm);
 
     let ticketObj = null;
@@ -322,7 +321,7 @@ export class OpenUUHybridClient {
 
     // Immediately kick off Scheme B WebRTC P2P upgrade over the live `iroh` control channel
     this.startWebRtcUpgrade(opts.turnConfig).catch((err) => {
-      console.warn("[OpenUU WebRTC] upgrade init failed, falling back to iroh relay:", err);
+      console.warn("[OpenUU WebRTC] upgrade init failed, falling back to iroh relay:", err?.name);
       this.activateRelayFallback(true, "init_error");
     });
 
@@ -353,7 +352,7 @@ export class OpenUUHybridClient {
       reason: "",
     };
 
-    const iceServers = [{ urls: PUBLIC_STUN_URLS }];
+    const iceServers = [{ urls: browserStun.urls() }];
     if (turnConfig && turnConfig.url && turnConfig.url.trim()) {
       const turnEntry = { urls: turnConfig.url.trim() };
       if (turnConfig.username) turnEntry.username = turnConfig.username.trim();
@@ -457,18 +456,29 @@ export class OpenUUHybridClient {
     dcCtrl.onclose = handleDrop;
     dcMedia.onclose = handleDrop;
 
-    pc.onicecandidate = (ev) => {
-      if (this.closed || !ev.candidate || !ev.candidate.candidate) return;
+    // Keep the offer ahead of early ICE events. Some older hosts clear their
+    // pending candidate list on receipt of a new offer.
+    let early = [];
+    let notifyGathering;
+    const sendCandidate = (c) => {
       this.sendIrohSignal(
         SIGNAL_ICE_CANDIDATE,
-        ev.candidate.candidate,
-        ev.candidate.sdpMid || "",
-        ev.candidate.sdpMLineIndex || 0
+        c.candidate,
+        c.sdpMid || "",
+        c.sdpMLineIndex || 0
       );
+    };
+    pc.onicecandidate = ({ candidate }) => {
+      if (this.closed || this.pc !== pc) return;
+      if (candidate?.candidate) {
+        if (early) early.push(candidate);
+        else sendCandidate(candidate);
+      }
+      notifyGathering?.(candidate === null);
     };
 
     pc.oniceconnectionstatechange = () => {
-      if (this.closed) return;
+      if (this.closed || this.pc !== pc) return;
       const st = pc.iceConnectionState;
       this.webrtcDiag.iceState = st;
       console.info("[OpenUU WebRTC] iceConnectionState =", st);
@@ -486,25 +496,39 @@ export class OpenUUHybridClient {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
 
-    // Wait briefly (up to 150ms) to bundle initial local candidates; remaining candidates trickle live.
+    // Send as soon as there is a usable candidate. A browser without Trickle
+    // ICE keeps the original 150ms collection window for a complete offer.
+    const canTrickle = /^a=ice-options:.*\btrickle\b/im.test(pc.localDescription.sdp);
     await new Promise((resolve) => {
-      if (pc.iceGatheringState === "complete") return resolve();
-      const timer = setTimeout(resolve, 150);
-      pc.addEventListener(
-        "icegatheringstatechange",
-        () => {
-          if (pc.iceGatheringState === "complete") {
-            clearTimeout(timer);
-            resolve();
-          }
-        },
-        { once: true }
-      );
+      const finish = () => {
+        clearTimeout(timer);
+        pc.onicegatheringstatechange = null;
+        notifyGathering = null;
+        resolve();
+      };
+      const timer = setTimeout(finish, 150);
+      notifyGathering = (complete = false) => {
+        if (
+          complete === true ||
+          pc.iceGatheringState === "complete" ||
+          (canTrickle && early.some((c) => !/\.local\s/i.test(c.candidate)))
+        ) {
+          finish();
+        }
+      };
+      pc.onicegatheringstatechange = notifyGathering;
+      notifyGathering();
     });
 
-    if (this.closed) return;
+    if (this.closed || this.pc !== pc) return;
     console.info("[OpenUU WebRTC] sending SDP Offer to Host...");
-    this.sendIrohSignal(SIGNAL_OFFER, pc.localDescription.sdp);
+    const sdp = pc.localDescription.sdp;
+    this.sendIrohSignal(SIGNAL_OFFER, sdp);
+    const bundled = new Set(sdp.split(/\r?\n/));
+    for (const c of early) {
+      if (!bundled.has(`a=${c.candidate}`)) sendCandidate(c);
+    }
+    early = null;
 
     // Scheme B P2P priority window: if WebRTC P2P hasn't opened within 2.5s, show relay mode and let
     // media flow over iroh-relay WITHOUT tearing down the Host's str0m bridge — so if ICE completes
@@ -534,6 +558,9 @@ export class OpenUUHybridClient {
     // Only instruct Host to destroy its WebRTC bridge on genuine failure/close; on soft timeout
     // keep the bridge alive so delayed LAN/WAN ICE completion can still auto-upgrade to P2P.
     if (hardTeardown) {
+      // Some browsers have no Network Information API. Retry the full pool
+      // on the next connection if the cached ICE path stopped working.
+      if (reason === "ice_failed" || reason === "ice_disconnected") browserStun.invalidate();
       this.sendIrohSignal(SIGNAL_FALLBACK_RELAY, "");
     }
     this.emitTelemetry();
@@ -600,10 +627,11 @@ export class OpenUUHybridClient {
       this.webrtcDiag.answerReceived = true;
       this.webrtcDiag.answerCandidates = evt.sdp_or_candidate
         .split(/\r?\n/)
-        .filter((l) => l.startsWith("a=candidate:"));
+        .filter((l) => l.startsWith("a=candidate:"))
+        .map(candidateType);
       console.info(
-        "[OpenUU WebRTC] received SDP Answer from Host; candidates:",
-        this.webrtcDiag.answerCandidates
+        "[OpenUU WebRTC] received SDP Answer from Host; candidate count:",
+        this.webrtcDiag.answerCandidates.length
       );
       try {
         await this.pc.setRemoteDescription({ type: "answer", sdp: evt.sdp_or_candidate });
@@ -613,10 +641,11 @@ export class OpenUUHybridClient {
         }
         this.pendingRemoteCandidates = [];
       } catch (e) {
-        console.warn("[OpenUU WebRTC] setRemoteDescription failed:", e);
+        console.warn("[OpenUU WebRTC] setRemoteDescription failed:", e?.name);
         this.activateRelayFallback(true, "sdp_error");
       }
     } else if (evt.kind === SIGNAL_ICE_CANDIDATE && evt.sdp_or_candidate) {
+      this.webrtcDiag.answerCandidates.push(candidateType(evt.sdp_or_candidate));
       const init = {
         candidate: evt.sdp_or_candidate,
         sdpMid: evt.mid || "0",

@@ -25,8 +25,9 @@ use crate::media::video_encoder::{
     compute_stream_params, BgraVideoEncoder, EncodedFrameCallback, PipeWireVideoEncoder,
 };
 use crate::models::{
-    ClientStreamQualityConfig, ControlEvent, LinuxPrefs, RemoteAppSummary, RemoteAppWindowBrief,
-    StreamNetworkTier, WindowTopologyItem, FULL_DESKTOP_BUNDLE_ID, FULL_DESKTOP_WINDOW_ID,
+    ClientStreamQualityConfig, ControlEvent, LinuxPrefs, RelayBudget, RemoteAppSummary,
+    RemoteAppWindowBrief, StreamNetworkTier, WindowTopologyItem, FULL_DESKTOP_BUNDLE_ID,
+    FULL_DESKTOP_WINDOW_ID,
 };
 use crate::ui::main_window::HostUiController;
 
@@ -49,10 +50,13 @@ struct HostActiveSession {
     rtt_ms: u32,
     congestion_level: u32,
     last_congestion_at: Option<Instant>,
+    last_backoff_at: Option<Instant>,
+    pending_keyframes: HashSet<u32>,
     quality: ClientStreamQualityConfig,
+    relay_budget: RelayBudget,
     wayland_portal: Option<WaylandPortalHandle>,
-    wayland_fs_encoder: Option<PipeWireVideoEncoder>,
-    gnome_streams: HashMap<u32, GnomeWindowStreamHandle>,
+    wayland_fs_encoder: Option<Arc<PipeWireVideoEncoder>>,
+    gnome_streams: HashMap<u32, Arc<GnomeWindowStreamHandle>>,
 }
 
 impl Default for HostActiveSession {
@@ -69,7 +73,10 @@ impl Default for HostActiveSession {
             rtt_ms: 0,
             congestion_level: 0,
             last_congestion_at: None,
+            last_backoff_at: None,
+            pending_keyframes: HashSet::new(),
             quality: ClientStreamQualityConfig::default(),
+            relay_budget: RelayBudget::default(),
             wayland_portal: None,
             wayland_fs_encoder: None,
             gnome_streams: HashMap::new(),
@@ -78,12 +85,52 @@ impl Default for HostActiveSession {
 }
 
 impl HostActiveSession {
+    fn clear_backoff(&mut self) {
+        self.congestion_level = 0;
+        self.last_congestion_at = None;
+        self.last_backoff_at = None;
+    }
+
+    fn reset_network(&mut self) {
+        self.relay_budget = RelayBudget::default();
+        self.quality = ClientStreamQualityConfig::default();
+        self.pending_keyframes.clear();
+        self.clear_backoff();
+        self.network_tier = StreamNetworkTier::Lan;
+        self.is_physical_lan = false;
+        self.rtt_ms = 0;
+    }
+
+    fn set_network_tier(&mut self, tier: StreamNetworkTier) {
+        if self.network_tier != tier {
+            self.network_tier = tier;
+            self.relay_budget = RelayBudget::default();
+            self.clear_backoff();
+        }
+    }
+
+    fn set_relay_budget(&mut self, budget: RelayBudget) {
+        if self.network_tier == StreamNetworkTier::WanRelay && self.relay_budget != budget {
+            self.relay_budget = budget;
+            self.clear_backoff();
+        }
+    }
+
+    fn effective_quality(&self) -> ClientStreamQualityConfig {
+        if self.network_tier == StreamNetworkTier::WanRelay {
+            self.relay_budget.limit(self.quality)
+        } else {
+            self.quality
+        }
+    }
+
     fn clear_streams(&mut self) {
         self.is_full_desktop = false;
         self.is_physical_lan = false;
         self.shared_app_ids.clear();
         self.shared_pids.clear();
         self.target_window_ids.clear();
+        self.pending_keyframes.clear();
         self.last_topology.clear();
         self.gnome_streams.clear();
         self.wayland_fs_encoder = None;
@@ -93,6 +140,26 @@ impl HostActiveSession {
         self.is_full_desktop
             || !self.shared_app_ids.is_empty()
             || !self.target_window_ids.is_empty()
+    }
+
+    fn record_congestion(&mut self, window_id: u32, now: Instant) {
+        // Recovery is per window. The bitrate budget is shared across the session.
+        self.pending_keyframes.insert(window_id);
+        if self.relay_budget != RelayBudget::default() {
+            return; // The transport already reduced the relay budget.
+        }
+        self.last_congestion_at = Some(now);
+        if self
+            .last_backoff_at
+            .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_millis(1500))
+        {
+            self.congestion_level = (self.congestion_level + 1).min(3);
+            self.last_backoff_at = Some(now);
+        }
+    }
+
+    fn needs_keyframe(&self, window_id: u32) -> bool {
+        self.pending_keyframes.contains(&0) || self.pending_keyframes.contains(&window_id)
     }
 }
 
@@ -222,7 +289,12 @@ impl HostSessionCoordinator {
             match evt {
                 BridgeEvent::Status(msg) => {
                     let lc = msg.to_ascii_lowercase();
-                    if lc.contains("disconnected") || lc.contains("client disconnected") {
+                    if lc.starts_with("client connected:") {
+                        // Replacing an active peer need not emit a disconnect first.
+                        if let Ok(mut sess) = self.session.lock() {
+                            sess.reset_network();
+                        }
+                    } else if lc == "client disconnected" {
                         self.on_client_disconnected();
                     }
                 }
@@ -236,6 +308,7 @@ impl HostSessionCoordinator {
         self.audio_streamer.set_active_scope(false);
         if let Ok(mut sess) = self.session.lock() {
             sess.clear_streams();
+            sess.reset_network();
         }
         self.restore_mobile_windows();
         self.sync_diag_state();
@@ -257,7 +330,9 @@ impl HostSessionCoordinator {
                 self.handle_stop_session(window_id);
             }
             ControlEvent::RequestKeyframe { window_id } => {
-                self.handle_request_keyframe(window_id);
+                if let Ok(mut sess) = self.session.lock() {
+                    sess.pending_keyframes.insert(window_id);
+                }
             }
             ControlEvent::ResizeWindow {
                 window_id,
@@ -324,10 +399,14 @@ impl HostSessionCoordinator {
                     };
                 }
             }
-            ControlEvent::CongestionHint { .. } => {
+            ControlEvent::RelayBudget(budget) => {
                 if let Ok(mut sess) = self.session.lock() {
-                    sess.congestion_level = (sess.congestion_level + 1).min(3);
-                    sess.last_congestion_at = Some(Instant::now());
+                    sess.set_relay_budget(budget);
+                }
+            }
+            ControlEvent::CongestionHint { window_id } => {
+                if let Ok(mut sess) = self.session.lock() {
+                    sess.record_congestion(window_id, Instant::now());
                 }
             }
             ControlEvent::LinkQuality {
@@ -337,7 +416,7 @@ impl HostSessionCoordinator {
                 ..
             } => {
                 if let Ok(mut sess) = self.session.lock() {
-                    sess.network_tier = StreamNetworkTier::from_link_mode(&link_mode);
+                    sess.set_network_tier(StreamNetworkTier::from_link_mode(&link_mode));
                     sess.rtt_ms = rtt_ms;
                     sess.is_physical_lan = physical_lan;
                 }
@@ -611,7 +690,7 @@ impl HostSessionCoordinator {
                         sess.network_tier,
                         sess.rtt_ms,
                         sess.congestion_level,
-                        sess.quality,
+                        sess.effective_quality(),
                     );
                     let cb = self.make_video_sender_cb();
                     if let Ok(enc) = PipeWireVideoEncoder::new(
@@ -621,7 +700,7 @@ impl HostSessionCoordinator {
                         params,
                         cb,
                     ) {
-                        sess.wayland_fs_encoder = Some(enc);
+                        sess.wayland_fs_encoder = Some(Arc::new(enc));
                         let topo = vec![WindowTopologyItem {
                             window_id: FULL_DESKTOP_WINDOW_ID,
                             parent_window_id: 0,
@@ -686,17 +765,6 @@ impl HostSessionCoordinator {
             self.audio_streamer.set_active_scope(false);
         }
         self.sync_diag_state();
-    }
-
-    fn handle_request_keyframe(&self, window_id: u32) {
-        if let Ok(sess) = self.session.lock() {
-            if let Some(ref enc) = sess.wayland_fs_encoder {
-                enc.request_keyframe();
-            }
-            if let Some(gs) = sess.gnome_streams.get(&window_id) {
-                gs.request_keyframe();
-            }
-        }
     }
 
     fn handle_resize_window(&self, window_id: u32, width: f32, height: f32) {
@@ -999,11 +1067,26 @@ impl HostSessionCoordinator {
 
         while !self.closed.load(Ordering::Relaxed) {
             let fps = self.target_fps.load(Ordering::Relaxed).clamp(15, 60);
-            let frame_budget = Duration::from_micros(1_000_000 / fps as u64);
             let tick_start = Instant::now();
 
+            let mut desktop_keyframe = None;
+            let mut gnome_keyframes = Vec::new();
             let (is_full, shared_apps, target_wids, tier, rtt, cong, quality) = {
                 let mut sess = self.session.lock().expect("session lock");
+                if !sess.pending_keyframes.is_empty() {
+                    for (&id, slot) in &mut x11_slots {
+                        slot.force_kf |= sess.needs_keyframe(id);
+                    }
+                    if sess.needs_keyframe(FULL_DESKTOP_WINDOW_ID) {
+                        desktop_keyframe = sess.wayland_fs_encoder.clone();
+                    }
+                    for (&id, stream) in &sess.gnome_streams {
+                        if sess.needs_keyframe(id) {
+                            gnome_keyframes.push(Arc::clone(stream));
+                        }
+                    }
+                    sess.pending_keyframes.clear();
+                }
                 if let Some(t_cong) = sess.last_congestion_at {
                     if t_cong.elapsed() >= Duration::from_secs(8) && sess.congestion_level > 0 {
                         sess.congestion_level -= 1;
@@ -1017,9 +1100,18 @@ impl HostSessionCoordinator {
                     sess.network_tier,
                     sess.rtt_ms,
                     sess.congestion_level,
-                    sess.quality,
+                    sess.effective_quality(),
                 )
             };
+
+            // GStreamer may synchronously dispatch an event. Keep it off the input
+            // thread and outside the session mutex.
+            if let Some(enc) = desktop_keyframe {
+                enc.request_keyframe();
+            }
+            for stream in gnome_keyframes {
+                stream.request_keyframe();
+            }
 
             if !is_full && shared_apps.is_empty() && target_wids.is_empty() {
                 x11_slots.clear();
@@ -1055,13 +1147,12 @@ impl HostSessionCoordinator {
                                 quality,
                             );
 
-                            let need_recreate = match x11_slots.get(&FULL_DESKTOP_WINDOW_ID) {
+                            let need_recreate = match x11_slots.get_mut(&FULL_DESKTOP_WINDOW_ID) {
                                 None => true,
                                 Some(slot) => {
                                     slot.last_w != cap.width
                                         || slot.last_h != cap.height
-                                        || slot.encoder.params().enc_w != params.enc_w
-                                        || slot.encoder.params().enc_h != params.enc_h
+                                        || !slot.encoder.apply_params(params)
                                 }
                             };
 
@@ -1155,13 +1246,12 @@ impl HostSessionCoordinator {
                                 quality,
                             );
 
-                            let need_recreate = match x11_slots.get(&win.window_id) {
+                            let need_recreate = match x11_slots.get_mut(&win.window_id) {
                                 None => true,
                                 Some(slot) => {
                                     slot.last_w != cap.width
                                         || slot.last_h != cap.height
-                                        || slot.encoder.params().enc_w != params.enc_w
-                                        || slot.encoder.params().enc_h != params.enc_h
+                                        || !slot.encoder.apply_params(params)
                                 }
                             };
 
@@ -1219,12 +1309,8 @@ impl HostSessionCoordinator {
                             let portal_grant =
                                 sess.wayland_portal.as_ref().map(|p| p.grant().clone());
 
+                            let mut updates = Vec::new();
                             for win in &selected_wins {
-                                if let Some(existing) = sess.gnome_streams.get(&win.window_id) {
-                                    existing.update_crop(mon.stage_width, mon.stage_height, win);
-                                    continue;
-                                }
-
                                 let params = compute_stream_params(
                                     win.width as f32,
                                     win.height as f32,
@@ -1238,6 +1324,10 @@ impl HostSessionCoordinator {
                                     cong,
                                     quality,
                                 );
+                                if let Some(existing) = sess.gnome_streams.get(&win.window_id) {
+                                    updates.push((Arc::clone(existing), win, params));
+                                    continue;
+                                }
                                 let mid = mutter_ids
                                     .get(&win.window_id)
                                     .copied()
@@ -1268,11 +1358,14 @@ impl HostSessionCoordinator {
                                     });
 
                                 if let Ok(handle) = stream_res {
-                                    sess.gnome_streams.insert(win.window_id, handle);
+                                    sess.gnome_streams.insert(win.window_id, Arc::new(handle));
                                 }
                             }
                             drop(sess);
-
+                            for (stream, win, params) in updates {
+                                stream.update_crop(mon.stage_width, mon.stage_height, win);
+                                stream.apply_params(params);
+                            }
                             self.publish_topology_if_changed(topo, snap_map);
                         }
                     }
@@ -1280,12 +1373,29 @@ impl HostSessionCoordinator {
                     continue;
                 }
                 _ => {
-                    // Wayland full-screen PipeWireVideoEncoder runs asynchronously inside GStreamer
+                    // Reconfigure downstream GStreamer elements without reopening the portal.
+                    let desktop = self.session.lock().ok().and_then(|sess| {
+                        let enc = sess.wayland_fs_encoder.clone()?;
+                        let grant = sess.wayland_portal.as_ref()?.grant();
+                        Some((enc, grant.logical_width, grant.logical_height))
+                    });
+                    if let Some((encoder, w, h)) = desktop {
+                        encoder.apply_params(compute_stream_params(
+                            w as f32, h as f32, w, h, fps, false, dyn_res, tier, rtt, cong, quality,
+                        ));
+                    }
                     thread::sleep(Duration::from_millis(120));
                     continue;
                 }
             }
 
+            // appsrc caps describe the stream but do not pace live X11 capture.
+            let effective_fps = x11_slots
+                .values()
+                .map(|slot| slot.encoder.params().fps)
+                .max()
+                .unwrap_or(fps);
+            let frame_budget = Duration::from_micros(1_000_000 / u64::from(effective_fps));
             let elapsed = tick_start.elapsed();
             if elapsed < frame_budget {
                 thread::sleep(frame_budget - elapsed);
@@ -1449,6 +1559,7 @@ impl HostUiController for HostSessionCoordinator {
         }
         if self.running.load(Ordering::Relaxed) {
             self.bridge.stop_host();
+            self.on_client_disconnected();
             if let Ok((port, pin)) = self.bridge.start_host(self.bind_port_pref, &new_pin) {
                 self.bound_port.store(port as u32, Ordering::Relaxed);
                 if let Ok(mut g) = self.active_pin.lock() {
@@ -1465,5 +1576,135 @@ impl HostUiController for HostSessionCoordinator {
             .store(target_fps.clamp(20, 60), Ordering::Relaxed);
         self.dynamic_res.store(dynamic_res, Ordering::Relaxed);
         self.sync_diag_state();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relay_budget_limits_all_presets_and_resets_without_mutating_client_quality() {
+        let event = serde_json::from_str::<ControlEvent>(
+            r#"{"type":"relay_budget","max_long_edge":1600,"max_fps":25,"max_bitrate_kbps":3200}"#,
+        )
+        .unwrap();
+        let ControlEvent::RelayBudget(budget) = event else {
+            panic!("unexpected event")
+        };
+        let mut session = HostActiveSession::default();
+        session.set_network_tier(StreamNetworkTier::WanRelay);
+        session.record_congestion(11, Instant::now());
+        assert_eq!(session.congestion_level, 1);
+        session.set_relay_budget(budget);
+        session.set_network_tier(StreamNetworkTier::WanRelay); // RTT refresh
+        session.record_congestion(22, Instant::now());
+        assert!(session.needs_keyframe(11) && session.needs_keyframe(22));
+        assert_eq!(session.congestion_level, 0);
+        assert_eq!(session.relay_budget, budget);
+        let params = |s: &HostActiveSession, popup| {
+            compute_stream_params(
+                2560.0,
+                1440.0,
+                2560,
+                1440,
+                60,
+                popup,
+                false,
+                s.network_tier,
+                50,
+                s.congestion_level,
+                s.effective_quality(),
+            )
+        };
+        for mode in 0..=4 {
+            session.quality.mode = mode;
+            for popup in [false, true] {
+                let p = params(&session, popup);
+                assert!(p.enc_w <= 1600 && p.fps <= 25 && p.bitrate_kbps <= 3200);
+                assert_eq!((p.reported_w, p.reported_h), (5120, 2880));
+            }
+        }
+        session.quality = ClientStreamQualityConfig {
+            mode: 1,
+            max_long_edge: 1280,
+            max_bitrate_kbps: 1400,
+            ..Default::default()
+        };
+        let p = params(&session, false);
+        assert_eq!((p.enc_w, p.fps, p.bitrate_kbps), (1280, 25, 1400));
+        session.set_relay_budget(RelayBudget {
+            max_long_edge: 960,
+            max_fps: 15,
+            max_bitrate_kbps: 500,
+        });
+        let p = params(&session, false);
+        assert_eq!((p.enc_w, p.fps, p.bitrate_kbps), (960, 15, 500));
+        session.set_network_tier(StreamNetworkTier::WanDirect);
+        session.set_relay_budget(budget);
+        assert_eq!(session.relay_budget, RelayBudget::default());
+        assert_eq!(session.effective_quality(), session.quality);
+        session.set_network_tier(StreamNetworkTier::WanRelay);
+        session.set_relay_budget(budget);
+        session.set_relay_budget(RelayBudget::default());
+        assert_eq!(session.effective_quality(), session.quality);
+        session.set_relay_budget(budget);
+        session.reset_network();
+        assert_eq!(session.relay_budget, RelayBudget::default());
+        assert!(!session.needs_keyframe(11));
+    }
+
+    #[test]
+    fn each_window_recovers_but_simultaneous_hints_share_one_backoff() {
+        let mut session = HostActiveSession::default();
+        let now = Instant::now();
+        session.record_congestion(11, now);
+        session.record_congestion(22, now + Duration::from_millis(50));
+        assert_eq!(session.congestion_level, 1);
+        assert!(session.needs_keyframe(11) && session.needs_keyframe(22));
+        assert!(!session.needs_keyframe(33));
+        session.record_congestion(11, now + Duration::from_millis(1500));
+        assert_eq!(session.congestion_level, 2);
+        session.pending_keyframes.insert(0);
+        assert!(session.needs_keyframe(FULL_DESKTOP_WINDOW_ID));
+        session.clear_streams();
+        assert!(!session.needs_keyframe(11));
+    }
+
+    #[test]
+    #[ignore = "requires GStreamer H.264 encoding and parsing plugins (e.g. x264enc and h264parse)"]
+    fn x11_forced_frame_on_an_idle_window_is_a_keyframe() {
+        let params = compute_stream_params(
+            640.0,
+            360.0,
+            640,
+            360,
+            30,
+            false,
+            true,
+            StreamNetworkTier::WanRelay,
+            95,
+            0,
+            ClientStreamQualityConfig::default(),
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut encoder = BgraVideoEncoder::new(
+            11,
+            640,
+            360,
+            params,
+            Arc::new(move |_, flags, _, _, _, _, _| {
+                let _ = tx.send(flags & crate::models::VIDEO_FLAG_KEYFRAME != 0);
+            }),
+        )
+        .unwrap();
+        let frame = vec![0; 640 * 360 * 4];
+        for _ in 0..4 {
+            encoder.push_bgrx_frame(&frame, false).unwrap();
+            rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        assert!(!encoder.push_bgrx_frame(&frame, false).unwrap());
+        assert!(encoder.push_bgrx_frame(&frame, true).unwrap());
+        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
     }
 }

@@ -836,6 +836,7 @@ public sealed class AppState : ObservableBase, IDisposable
                     MobileViewport.CancelDisconnectGrace();
                     _clientRequestedAudioEnabled = true;
                     _clientRequestedMuteHost = null;
+                    CaptureManager.RelayBudget = null;
                     CaptureManager.ClientQuality = new();
                     SyncHostAudioPreferences();
                     RefreshIdentitySnapshot();
@@ -876,6 +877,12 @@ public sealed class AppState : ObservableBase, IDisposable
                         HostLinkBadge = rtt > 0 ? $"{tier.GetLabel()} · {rtt}ms" : tier.GetLabel();
                         StateMutated?.Invoke();
                     });
+                    break;
+                }
+                case "relay_budget":
+                {
+                    var budget = RelayStreamBudget.FromEvent(evt);
+                    System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => CaptureManager.RelayBudget = budget);
                     break;
                 }
                 case "stream_quality":

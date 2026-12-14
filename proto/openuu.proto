@@ -56,7 +56,14 @@ message ControlEnvelope {
     // 10. LAN-Only Host Physical Screen Power Control (Android Enhanced Multi-Window #34)
     HostScreenPowerRequest host_screen_power_req = 67;
     HostScreenPowerState host_screen_power_state = 68;
+
+    // Passive, optional video delivery feedback. Older peers ignore this field.
+    RelayDelivery relay_delivery = 69;
   }
+}
+
+message RelayDelivery {
+  uint32 estimated_kbps = 1; // Payload rate during frame delivery, excluding capture idle time
 }
 
 message Hello {

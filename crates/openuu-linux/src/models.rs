@@ -62,6 +62,28 @@ impl Default for ClientStreamQualityConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RelayBudget {
+    pub max_long_edge: u32,
+    pub max_fps: u32,
+    pub max_bitrate_kbps: u32,
+}
+
+impl RelayBudget {
+    pub fn limit(self, mut q: ClientStreamQualityConfig) -> ClientStreamQualityConfig {
+        fn cap(current: u32, limit: u32) -> u32 {
+            match (current, limit) {
+                (0, n) | (n, 0) => n,
+                (a, b) => a.min(b),
+            }
+        }
+        q.max_long_edge = cap(q.max_long_edge, self.max_long_edge);
+        q.max_fps = cap(q.max_fps, self.max_fps);
+        q.max_bitrate_kbps = cap(q.max_bitrate_kbps, self.max_bitrate_kbps);
+        q
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WanConfigModel {
     #[serde(default = "default_coord_url")]
@@ -334,6 +356,7 @@ pub enum ControlEvent {
         #[serde(default)]
         hevc_unsupported: bool,
     },
+    RelayBudget(RelayBudget),
     CongestionHint {
         window_id: u32,
     },

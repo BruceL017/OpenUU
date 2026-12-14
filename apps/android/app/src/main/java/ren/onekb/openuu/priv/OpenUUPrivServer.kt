@@ -387,7 +387,7 @@ object OpenUUPrivServer {
                 val reqHeight = obj.optInt("height", DEFAULT_APP_WINDOW_HEIGHT)
                 val reqDpi = obj.optInt("dpi", activeBaseDpi)
                 val maxEdge = obj.optInt("max_long_edge", activeMaxLongEdge).coerceIn(640, 2560)
-                val fps = obj.optInt("fps", activeFps).coerceIn(20, 60)
+                val fps = obj.optInt("fps", activeFps).coerceIn(15, 60)
                 val bitrate = obj.optInt("bitrate", activeBitrateBps).coerceIn(350_000, 12_000_000)
                 val preferHevc = obj.optBoolean("prefer_hevc", activePreferHevc)
                 activeMaxLongEdge = maxEdge
@@ -425,7 +425,7 @@ object OpenUUPrivServer {
             }
             "update_quality" -> {
                 val nextEdge = obj.optInt("max_long_edge", activeMaxLongEdge).coerceIn(640, 2560)
-                val nextFps = obj.optInt("fps", activeFps).coerceIn(20, 60)
+                val nextFps = obj.optInt("fps", activeFps).coerceIn(15, 60)
                 val nextBps = obj.optInt("bitrate", activeBitrateBps).coerceIn(350_000, 12_000_000)
                 val nextHevc = obj.optBoolean("prefer_hevc", activePreferHevc)
                 activeMaxLongEdge = nextEdge
@@ -634,7 +634,7 @@ object OpenUUPrivServer {
                 height = candH,
                 reportedWidth = nominalW,
                 reportedHeight = nominalH,
-                fps = fps.coerceIn(20, 60),
+                fps = fps.coerceIn(15, 60),
                 bitrateBps = bitrateBps.coerceIn(350_000, 12_000_000),
                 preferHevc = preferHevc,
                 useSyntheticFrames = false,
@@ -816,7 +816,7 @@ object OpenUUPrivServer {
         val snapshot = synchronized(windowsLock) { windowsById.values.toList() }
         if (snapshot.isEmpty()) return
         val targetMaxEdge = activeMaxLongEdge
-        val targetFps = activeFps.coerceIn(20, 60)
+        val targetFps = activeFps.coerceIn(15, 60)
         val targetBps = activeBitrateBps.coerceIn(350_000, 12_000_000)
         val targetHevc = activePreferHevc
 
@@ -924,7 +924,7 @@ object OpenUUPrivServer {
                 height = candH,
                 reportedWidth = nominalW,
                 reportedHeight = nominalH,
-                fps = activeFps.coerceIn(20, 60),
+                fps = activeFps.coerceIn(15, 60),
                 bitrateBps = activeBitrateBps,
                 preferHevc = activePreferHevc,
                 useSyntheticFrames = false,
