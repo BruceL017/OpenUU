@@ -292,6 +292,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     )
     val streamQualityPreset: StateFlow<StreamQualityPreset> = _streamQualityPreset.asStateFlow()
     private var lastSentStreamQuality: ResolvedStreamQuality? = null
+    private var lastQualityLink = ""
 
     private val _cursorPos = MutableStateFlow(Offset(0.5f, 0.5f))
     val cursorPos: StateFlow<Offset> = _cursorPos.asStateFlow()
@@ -950,7 +951,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
             val list = pendingWindowFrames.getOrPut(windowId) { ArrayList(8) }
             if (isKey) {
                 list.clear()
-            } else if (list.size >= 10) {
+            } else if (list.size >= MAX_PENDING_QUEUE_FRAMES) {
+                // A partial GOP would leave a gap before the next live
+                // delta. Wait for a fresh IDR instead of replaying it.
+                pendingWindowFrames.remove(windowId)
                 return
             }
             list.add(
@@ -972,6 +976,18 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         }
         drained?.forEach { pkt ->
             decoder.submitFrame(pkt.codec, pkt.flags, pkt.timestampUs, pkt.width, pkt.height, pkt.data)
+        }
+    }
+
+    // Publish the new destination and transfer early packets atomically with
+    // respect to the native video callback. A fast IDR must not race reset.
+    private fun resetMainStream(windowId: Int) {
+        synchronized(pendingFramesLock) {
+            videoDecoder.resetStream()
+            activeWindowIdAtomic = windowId
+            _selectedWindowId.value = windowId
+            _videoTelemetry.value = VideoTelemetry()
+            if (windowId != 0) drainPendingFramesInto(windowId, videoDecoder)
         }
     }
 
@@ -1047,10 +1063,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
 
     private fun resetSessionState() {
         audioPlayer.stop()
-        activeWindowIdAtomic = 0
+        resetMainStream(0)
         clearWindowTrackingState()
         releaseAllPopoverDecoders()
-        _selectedWindowId.value = 0
         _remoteApps.value = emptyList()
         _remoteWindows.value = emptyList()
         _normalWindows.value = emptyList()
@@ -1067,8 +1082,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         _currentFontZoomOffset.value = 0
         lastSentViewportKey = ""
         lastSentStreamQuality = null
-        _videoTelemetry.value = VideoTelemetry()
-        videoDecoder.resetStream()
+        lastQualityLink = ""
     }
 
     fun refreshRemoteApps(includeInstalled: Boolean? = null) {
@@ -1125,12 +1139,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         } else {
             pendingFullDesktopSelect = false
         }
-        val hadActive = activeWindowIdAtomic != 0
-        if (!hadActive) {
-            _videoTelemetry.value = VideoTelemetry()
-            videoDecoder.resetStream()
-            activeWindowIdAtomic = 0
-            _selectedWindowId.value = 0
+        synchronized(pendingFramesLock) {
+            if (activeWindowIdAtomic == 0) resetMainStream(0)
         }
         syncStreamQualityToHost(force = true)
         if (isFullDesktopReq) {
@@ -1193,20 +1203,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
             windowHistory.addLast(prev)
         }
         dragTargetWindowId = 0
-        activeWindowIdAtomic = windowId
-        _selectedWindowId.value = windowId
+        resetMainStream(windowId)
         _showAppLauncher.value = false
-        _videoTelemetry.value = VideoTelemetry()
-        videoDecoder.resetStream()
-        if (windowId != 0) {
-            drainPendingFramesInto(windowId, videoDecoder)
-        }
         recomputeWindowBuckets(_remoteWindows.value, windowId)
         syncFontZoomStateForWindow(windowId)
         syncMobileViewportToHost(force = true, targetWindowOverride = windowId)
-        if (runtimeHandle != 0L && windowId != 0) {
-            OpenUUNativeBridge.nativeRequestKeyframe(runtimeHandle, windowId)
-        }
+        if (windowId != 0) videoDecoder.requestIfWaiting()
     }
 
     fun enterRemoteWorkspace() {
@@ -1237,18 +1239,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
             if (match != null) {
                 userPausedAtLauncher = false
                 dragTargetWindowId = 0
-                activeWindowIdAtomic = match.windowId
-                _selectedWindowId.value = match.windowId
+                resetMainStream(match.windowId)
                 _showAppLauncher.value = false
-                _videoTelemetry.value = VideoTelemetry()
-                videoDecoder.resetStream()
-                drainPendingFramesInto(match.windowId, videoDecoder)
                 recomputeWindowBuckets(_remoteWindows.value, match.windowId)
                 syncFontZoomStateForWindow(match.windowId)
                 syncMobileViewportToHost(force = true, targetWindowOverride = match.windowId)
-                if (runtimeHandle != 0L) {
-                    OpenUUNativeBridge.nativeRequestKeyframe(runtimeHandle, match.windowId)
-                }
+                videoDecoder.requestIfWaiting()
                 val seq = ++windowNoticeSeq
                 _windowSwitchNotice.value = L10n.t("vm.notice_back_win", match.displayTitle)
                 viewModelScope.launch {
@@ -1272,12 +1268,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         userPausedAtLauncher = true
         pendingFullDesktopSelect = false
         dragTargetWindowId = 0
-        activeWindowIdAtomic = 0
-        _selectedWindowId.value = 0
+        resetMainStream(0)
         _showAppLauncher.value = true
         _manualFullscreen.value = false
-        _videoTelemetry.value = VideoTelemetry()
-        videoDecoder.resetStream()
         recomputeWindowBuckets(_remoteWindows.value, 0)
         refreshRemoteApps()
     }
@@ -1335,14 +1328,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
             if (next == 0) {
                 next = (remainingNormals.firstOrNull { it.kind == 0 } ?: remainingNormals.firstOrNull())?.windowId ?: 0
             }
-            activeWindowIdAtomic = next
-            _selectedWindowId.value = next
-            videoDecoder.resetStream()
+            resetMainStream(next)
             if (next == 0) {
                 _showAppLauncher.value = true
             } else {
                 _showAppLauncher.value = false
-                OpenUUNativeBridge.nativeRequestKeyframe(runtimeHandle, next)
+                videoDecoder.requestIfWaiting()
             }
         }
         recomputeWindowBuckets(remaining, _selectedWindowId.value)
@@ -1765,13 +1756,17 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     fun syncStreamQualityToHost(force: Boolean = false) {
         val handle = runtimeHandle
         if (handle == 0L || !_connectionPhase.value.isConnected) return
+        val link = _linkMode.value
         val resolved = _streamQualityPreset.value.resolveForLink(
-            linkMode = _linkMode.value,
-            rttMs = _linkRttMs.value
+            linkMode = link,
+            rttMs = _linkRttMs.value,
+            previous = lastSentStreamQuality.takeIf { link == lastQualityLink }
         )
-        if (!force && resolved == lastSentStreamQuality) return
-        lastSentStreamQuality = resolved
-        OpenUUNativeBridge.nativeSendStreamQuality(
+        if (!force && resolved == lastSentStreamQuality) {
+            lastQualityLink = link
+            return
+        }
+        val result = OpenUUNativeBridge.nativeSendStreamQuality(
             handle,
             resolved.qualityMode,
             resolved.maxLongEdge,
@@ -1780,6 +1775,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
             resolved.preferHevc,
             false
         )
+        if (result != 0) return
+        lastSentStreamQuality = resolved
+        lastQualityLink = link
         appendLog(
             L10n.t("vm.log_quality_synced", _streamQualityPreset.value.shortLabel) +
                 "(${resolved.maxLongEdge}P · ${resolved.maxFps}fps · ${resolved.maxBitrateKbps}kbps)"
@@ -2464,10 +2462,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
                         selectRemoteWindow(chosen.windowId)
                     } else if (normals.isEmpty() && curSelected != 0) {
                         userPausedAtLauncher = false
-                        activeWindowIdAtomic = 0
-                        _selectedWindowId.value = 0
+                        resetMainStream(0)
                         _showAppLauncher.value = true
-                        videoDecoder.resetStream()
                     }
                     recomputeWindowBuckets(items, _selectedWindowId.value)
                 }
@@ -2518,29 +2514,30 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         height: Int,
         data: ByteArray
     ) {
-        var active = activeWindowIdAtomic
         val isPopover = popoverDecoders.containsKey(windowId) ||
             _remoteWindows.value.any { it.windowId == windowId && it.kind == 2 }
-        if (active == 0 && windowId != 0 && !isPopover && !userPausedAtLauncher) {
-            active = windowId
-            activeWindowIdAtomic = windowId
+        if (isPopover) {
+            getOrCreatePopoverDecoder(windowId).submitFrame(codec, flags, timestampUs, width, height, data)
+            return
+        }
+        val autoSelect = synchronized(pendingFramesLock) {
+            val select = activeWindowIdAtomic == 0 && windowId != 0 && !userPausedAtLauncher
+            if (select) activeWindowIdAtomic = windowId
+            if (windowId == activeWindowIdAtomic) {
+                videoDecoder.submitFrame(codec, flags, timestampUs, width, height, data)
+            } else if (windowId != 0) {
+                // Video can arrive before window topology on another QUIC stream.
+                bufferPendingWindowFrame(windowId, codec, flags, timestampUs, width, height, data)
+            }
+            select
+        }
+        if (autoSelect) {
             viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (activeWindowIdAtomic != windowId || userPausedAtLauncher) return@launch
                 _selectedWindowId.value = windowId
                 _showAppLauncher.value = false
                 recomputeWindowBuckets(_remoteWindows.value, windowId)
                 syncMobileViewportToHost(force = true, targetWindowOverride = windowId)
-            }
-        }
-        when {
-            windowId == active -> {
-                videoDecoder.submitFrame(codec, flags, timestampUs, width, height, data)
-            }
-            isPopover -> {
-                getOrCreatePopoverDecoder(windowId).submitFrame(codec, flags, timestampUs, width, height, data)
-            }
-            windowId != 0 -> {
-                // Buffer early frames arriving over QUIC before the WindowTopology control packet is processed!
-                bufferPendingWindowFrame(windowId, codec, flags, timestampUs, width, height, data)
             }
         }
     }

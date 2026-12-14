@@ -4,6 +4,28 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.11.1-exp.4] - 2026-12-14
+
+### English
+
+This opt-in Beta improves video recovery after reconnecting and when mobile bandwidth changes. The stable channel stays on v0.11.0.
+
+- On public P2P connections, native hosts monitor frame delivery and queued data. They reduce video load when frames back up and remove temporary limits as the connection recovers.
+- On relay connections, native clients report when each frame finishes arriving. This helps the host distinguish a slow return path from a growing video queue. macOS restores detail sooner in Original mode. Actual resolution still depends on the route and available bandwidth.
+- Android handles early frames during reconnects and keeps checking the decoder for output when input pauses. Update both ends to use the new feedback. Older clients can still connect.
+- In three local 5 Mbps relay simulations with variable return delay, Original mode reached 1600 × 900 in about 17 seconds. Severe drops can still cause pauses. At 300 kbps under continuous load, the 95th percentile of frame delivery time rose from 171 to 255 ms. Mobile results vary.
+- End active sessions before installing. Android keeps build number 1101. Check for exp.4 in the app. The macOS packages are development-signed and unnotarized. iOS and HarmonyOS require signing. The web client is a standalone ZIP. Verify downloads against SHA256SUMS.txt.
+
+### 简体中文
+
+本次 Beta 供自愿安装，重点改善重连和移动网络带宽变化时的视频恢复。正式版仍为 v0.11.0。
+
+- 公网 P2P 直连时，原生被控端跟踪收帧进度和待发送数据。画面积压时降低视频负载，连接恢复后解除临时限制。
+- 中继连接时，原生控制端回报每帧收齐的时间，帮助被控端区分回程缓慢和视频排队。macOS「原画」模式会更快恢复细节，实际分辨率仍取决于线路和可用带宽。
+- Android 优化了重连时提前到达的视频帧处理，输入暂停时也会继续取出已解码的画面。建议两端一起更新以启用新反馈，旧版仍可连接。
+- 三轮本地 5 Mbps 中继模拟中，回程延迟波动时，「原画」模式约 17 秒达到 1600 × 900。带宽骤降时仍可能停顿。持续满载的 300 kbps 场景中，收帧耗时的第 95 百分位从 171 毫秒升至 255 毫秒。移动网络实测表现因线路而异。
+- 请在远控会话结束后安装。Android 沿用构建号 1101，可在应用内确认 exp.4。macOS 使用开发证书签名，未公证。iOS 和鸿蒙安装包需要自行签名。网页端提供独立 ZIP。请对照 SHA256SUMS.txt 核验下载文件。
+
 ## [v0.11.1-exp.3] - 2026-12-13
 
 ### English

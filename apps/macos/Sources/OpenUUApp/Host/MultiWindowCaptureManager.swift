@@ -112,8 +112,10 @@ final class MultiWindowCaptureManager {
 
     func setLink(_ tier: StreamNetworkTier, rttMs: UInt32) {
         guard tier != networkTier || rttMs != linkRTTMs else { return }
-        if tier != .wanRelay { relayBudget = nil }
-        if tier != networkTier { audioStreamer.setNetworkTier(tier) }
+        if tier != networkTier {
+            relayBudget = nil
+            audioStreamer.setNetworkTier(tier)
+        }
         networkTier = tier
         linkRTTMs = rttMs
         for engine in engines.values {
@@ -122,8 +124,11 @@ final class MultiWindowCaptureManager {
     }
 
     func setRelayBudget(_ budget: RelayStreamBudget?) {
-        guard networkTier == .wanRelay, budget != relayBudget else { return }
+        guard networkTier != .lan, budget != relayBudget else { return }
         relayBudget = budget
+        if networkTier == .wanDirect {
+            audioStreamer.setNetworkTier(.wanDirect, videoBudget: budget)
+        }
         for engine in engines.values {
             engine.setRelayBudget(budget)
         }
@@ -1695,9 +1700,9 @@ final class MultiWindowCaptureManager {
             }
         }
 
-        // A topology refresh alone is not a decoder reset. New relay encoders
+        // A topology refresh alone is not a decoder reset. New WAN encoders
         // already start with an IDR and the client can request one per surface.
-        if forcePublish && networkTier != .wanRelay {
+        if forcePublish && networkTier == .lan {
             for engine in engines.values {
                 engine.requestKeyframe()
             }

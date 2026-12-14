@@ -68,6 +68,9 @@ message RelayDelivery {
   // scoped to one window, not a clock shared with the sender.
   uint32 window_id = 2;
   optional uint64 received_timestamp_us = 3;
+  // Receiver-local monotonic time of frame completion. Compare intervals
+  // only. Sender and receiver clocks need not have a common origin.
+  optional uint64 receiver_elapsed_us = 4;
 }
 
 message Hello {

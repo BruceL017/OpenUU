@@ -8,6 +8,7 @@ use tokio::sync::{mpsc, Notify};
 
 use super::flight::{Flight, Permit};
 use super::relay_rate::{RelayBudget, RelayRate};
+use super::{LinkMode, VideoPath};
 use crate::error::{OpenUUError, Result};
 use crate::protocol::{pb, VideoFrame};
 
@@ -15,7 +16,7 @@ const CAPACITY: usize = 12;
 const KEYFRAME_RESERVE: usize = 4;
 // About six frames at 30 Hz. Measure local queue residence, not capture PTS
 // (which can reset when an encoder is recreated) or the network's base RTT.
-const RELAY_MAX_WAIT: Duration = Duration::from_millis(200);
+const WAN_MAX_WAIT: Duration = Duration::from_millis(200);
 const HINT_INTERVAL: Duration = Duration::from_millis(1500);
 
 // QUIC may accept hundreds of KiB before the application sees backpressure.
@@ -74,8 +75,60 @@ pub(super) struct Pending {
     adaptive: bool,
 }
 
+/// Lower bound on video bytes accepted by QUIC but not even sent on the
+/// wire. Count *all* path traffic as progress, including audio and retries.
+/// This also protects the first GOP and peers that never echo frame PTS.
+#[derive(Default)]
+struct DirectBacklog {
+    written_through: u64,
+    previous_tx: u64,
+    checkpoint: Option<(Instant, u64)>,
+    startup_until: Option<Instant>,
+}
+
+impl DirectBacklog {
+    fn stalled(&mut self, now: Instant, sent: u64, rtt_ms: u32, frame: &VideoFrame) -> bool {
+        if sent < self.previous_tx {
+            *self = Self::default();
+        }
+        // QUIC slow start can need multiple round trips to send the very
+        // first IDR. Never extend this grace period on subsequent frames.
+        if self.written_through == 0 && frame.is_keyframe() {
+            let grace_ms = rtt_ms.saturating_mul(3).saturating_add(60).clamp(350, 700);
+            self.startup_until = Some(now + Duration::from_millis(grace_ms.into()));
+        }
+        self.previous_tx = sent;
+        let behind = self.written_through.saturating_sub(sent);
+        if behind < 16 * 1024 {
+            self.checkpoint = None;
+        } else {
+            // A large initial keyframe is allowed to drain. Only cut the
+            // stream when even this earlier byte offset is still pending.
+            let (since, offset) = *self.checkpoint.get_or_insert((now, self.written_through));
+            if sent >= offset {
+                // The first burst made progress. Don't charge the next burst
+                // for time spent in slow start, even with a legacy receiver.
+                let since = self.startup_until.map_or(now, |end| now.max(end));
+                self.checkpoint = Some((since, self.written_through));
+            } else if self.startup_until.is_none_or(|t| now >= t)
+                && now.saturating_duration_since(since)
+                    >= Duration::from_millis(u64::from(rtt_ms.clamp(250, 500)))
+            {
+                return true;
+            }
+        }
+        self.written_through = self
+            .written_through
+            .max(sent)
+            .saturating_add(frame.payload.len() as u64);
+        false
+    }
+}
+
 #[derive(Default)]
 struct State {
+    path: Option<LinkMode>,
+    unsent: HashMap<u32, DirectBacklog>,
     pressure: RelayPressure,
     flight: Flight,
     rate: RelayRate,
@@ -86,6 +139,23 @@ struct State {
 }
 
 impl State {
+    fn select(&mut self, path: VideoPath) -> bool {
+        if self.path == path.mode() {
+            return false;
+        }
+        self.path = path.mode();
+        self.unsent.clear();
+        self.flight = Flight::default();
+        let prefer_detail = self.rate.prefer_detail;
+        self.rate = RelayRate::default();
+        self.rate.prefer_detail = prefer_detail;
+        self.pressure = RelayPressure::default();
+        for frame in &mut self.frames {
+            frame.adaptive = false;
+        }
+        true
+    }
+
     fn lose_frame(&mut self, id: u32) {
         if self.need_keyframe.insert(id) {
             self.rate.congestion();
@@ -93,7 +163,13 @@ impl State {
         self.pending_hints.insert(id);
     }
 
-    fn push(&mut self, frame: &VideoFrame, now: Instant, realtime: bool, is_relay: bool) -> bool {
+    fn push(
+        &mut self,
+        frame: &VideoFrame,
+        now: Instant,
+        realtime: bool,
+        managed_wan: bool,
+    ) -> bool {
         let id = frame.window_id;
         let mut reset_stream = false;
         if frame.is_keyframe() {
@@ -112,11 +188,11 @@ impl State {
             }
             // A slow initial IDR alone is not evidence of a P-frame backlog.
             if realtime
-                && is_relay
+                && managed_wan
                 && self.frames.iter().any(|p| {
                     p.frame.window_id == id
                         && !p.frame.is_keyframe()
-                        && now.saturating_duration_since(p.queued_at) >= RELAY_MAX_WAIT
+                        && now.saturating_duration_since(p.queued_at) >= WAN_MAX_WAIT
                 })
             {
                 return false;
@@ -126,7 +202,7 @@ impl State {
             frame: frame.clone(),
             reset_stream,
             queued_at: now,
-            adaptive: realtime && is_relay && self.rate.active(now),
+            adaptive: realtime && managed_wan && self.rate.active(now),
         });
         true
     }
@@ -205,15 +281,18 @@ pub(super) fn channel() -> (Sender, Receiver) {
 }
 
 impl Sender {
-    pub fn relay_budget(&self, rtt: Option<u32>) -> RelayBudget {
+    pub fn relay_budget(&self, path: VideoPath) -> RelayBudget {
         let mut state = self.shared.state.lock().unwrap();
-        if rtt.is_none() {
-            // A static desktop may have no new submission to wake a writer
-            // waiting for feedback from a path that is no longer active.
-            state.flight = Flight::default();
+        if state.select(path) {
+            // Release a writer waiting on an echo from the old path even if
+            // the desktop has gone static and no new frames arrive.
             self.shared.progress.notify_one();
         }
-        state.rate.poll(Instant::now(), rtt)
+        let now = Instant::now();
+        match path {
+            VideoPath::Direct { rtt_ms, .. } => state.rate.poll_direct(now, rtt_ms),
+            _ => state.rate.poll(now, path.rtt()),
+        }
     }
 
     pub fn estimated_kbps(&self) -> u32 {
@@ -222,39 +301,62 @@ impl Sender {
 
     // Do not clone the wake-up sender into the control reader: dropping a
     // session must still wake and terminate the video writer.
+    pub fn quality_sink(&self) -> impl Fn(u32) + Send + 'static {
+        let shared = Arc::clone(&self.shared);
+        move |mode| shared.state.lock().unwrap().rate.prefer_detail = mode == 1
+    }
+
     pub fn report_sink(&self) -> impl Fn(&pb::RelayDelivery) + Send + 'static {
         let shared = Arc::clone(&self.shared);
         move |report| {
             let mut state = shared.state.lock().unwrap();
-            state.rate.report(report.estimated_kbps);
+            // A late relay report must not constrain the new direct path.
+            let direct = state.path == Some(LinkMode::WanDirect);
+            if !direct {
+                state.rate.report(report.estimated_kbps);
+            }
             if let Some(pts) = report.received_timestamp_us {
                 let now = Instant::now();
                 if let Some((delay, bytes)) = state.flight.confirm(report.window_id, pts, now) {
-                    state.rate.delivered(now, delay, bytes);
+                    if direct {
+                        // A matching echo is stronger evidence than the local
+                        // byte counter. Flight tracks the remaining frames.
+                        state.unsent.remove(&report.window_id);
+                        state.rate.report(report.estimated_kbps);
+                    }
+                    let forward = report
+                        .receiver_elapsed_us
+                        .filter(|_| state.path == Some(LinkMode::WanRelay))
+                        .and_then(|rx| state.flight.relay_delay(now, delay, rx));
+                    if let Some(extra) = forward {
+                        state.rate.relay_delivered(now, extra, bytes);
+                    } else {
+                        state.rate.delivered(now, delay, bytes);
+                    }
                     shared.progress.notify_one();
                 }
             }
         }
     }
 
-    pub fn try_send(&self, frame: &VideoFrame, realtime: bool, relay_rtt: Option<u32>) -> bool {
+    pub fn try_send(&self, frame: &VideoFrame, realtime: bool, path: VideoPath) -> bool {
         if self.wake.is_closed() {
             return false;
         }
         let mut state = self.shared.state.lock().unwrap();
         let old_len = state.frames.len();
         let now = Instant::now();
-        let adaptive = realtime && relay_rtt.is_some() && state.rate.active(now);
-        let back_off = realtime && !adaptive && state.pressure.observe(now, relay_rtt);
-        if !state.push(frame, now, realtime, relay_rtt.is_some()) {
+        if realtime && state.select(path) {
+            self.shared.progress.notify_one();
+        }
+        let adaptive = realtime && path.mode().is_some() && state.rate.active(now);
+        let back_off = realtime && !adaptive && state.pressure.observe(now, path.rtt());
+        if !state.push(frame, now, realtime, path.mode().is_some()) {
             if realtime {
                 state.lose_frame(frame.window_id);
                 self.shared.congestion.notify_one();
             }
             return false;
-        }
-        if relay_rtt.is_none() && realtime {
-            state.flight = Flight::default();
         }
         if adaptive {
             state.rate.submitted(
@@ -281,7 +383,7 @@ impl Sender {
     pub async fn send(&self, frame: &VideoFrame) -> Result<()> {
         loop {
             let space = self.shared.space.notified();
-            if self.try_send(frame, false, None) {
+            if self.try_send(frame, false, VideoPath::Unmanaged) {
                 return Ok(());
             }
             if !frame.is_keyframe()
@@ -359,6 +461,7 @@ impl Receiver {
                         }
                         Permit::Recover => {
                             state.rate.emergency();
+                            state.unsent.remove(&id);
                             state.write_failed(id);
                             if let Some(key) =
                                 state.frames.iter_mut().find(|p| p.frame.window_id == id)
@@ -383,24 +486,40 @@ impl Receiver {
         }
     }
 
-    pub fn record_write(&self, pending: &Pending, relay: Option<u32>) {
+    // A false result requires the writer to reset this window's stream.
+    pub fn record_write(&self, pending: &Pending, path: VideoPath) -> bool {
         let mut state = self.shared.state.lock().unwrap();
-        if relay.is_none() {
-            state.flight = Flight::default();
-            return;
+        if !pending.adaptive || state.path != path.mode() {
+            return true;
         }
-        if !pending.adaptive {
-            return;
-        }
+        let id = pending.frame.window_id;
         if pending.reset_stream {
-            state.flight.forget(pending.frame.window_id);
+            state.flight.forget(id);
+            state.unsent.remove(&id);
         }
-        state.flight.record(&pending.frame, Instant::now());
+        let now = Instant::now();
+        if let VideoPath::Direct { rtt_ms, sent_bytes } = path {
+            let stalled = state.unsent.entry(id).or_default().stalled(
+                now,
+                sent_bytes,
+                rtt_ms,
+                &pending.frame,
+            );
+            if stalled && !pending.frame.is_keyframe() {
+                state.rate.emergency();
+                drop(state);
+                self.write_failed(id);
+                return false;
+            }
+        }
+        state.flight.record(&pending.frame, now);
+        true
     }
 
     pub fn write_failed(&self, id: u32) {
         let mut state = self.shared.state.lock().unwrap();
         state.flight.forget(id);
+        state.unsent.remove(&id);
         state.write_failed(id);
         self.shared.space.notify_waiters();
         self.shared.congestion.notify_one();
@@ -431,6 +550,125 @@ mod tests {
     }
 
     #[test]
+    fn cold_direct_idr_can_span_several_round_trips_but_not_block_indefinitely() {
+        let mut backlog = DirectBacklog::default();
+        let start = Instant::now();
+        let mut key = large(1, 0);
+        key.flags = VIDEO_FLAG_KEYFRAME;
+        let mut send =
+            |ms, sent| backlog.stalled(start + Duration::from_millis(ms), sent, 180, &key);
+        assert!(!send(0, 0));
+        assert!(!send(33, 900));
+        assert!(!send(330, 8000));
+        assert!(!send(520, 15_000));
+        assert!(send(600, 16_000));
+    }
+
+    #[test]
+    fn high_rtt_slow_start_does_not_consume_the_next_bursts_deadline() {
+        let mut backlog = DirectBacklog::default();
+        let start = Instant::now();
+        let mut key = large(1, 0);
+        key.flags = VIDEO_FLAG_KEYFRAME;
+        assert!(!backlog.stalled(start, 0, 180, &key));
+        for (ms, sent) in [(33, 900), (405, 19_000), (680, 33_000), (798, 58_000)] {
+            let now = start + Duration::from_millis(ms);
+            assert!(!backlog.stalled(now, sent, 180, &large(1, ms)));
+        }
+    }
+
+    #[test]
+    fn direct_progress_handles_bursts_and_resets_the_path_counter() {
+        let mut backlog = DirectBacklog::default();
+        let start = Instant::now();
+        let mut send =
+            |ms, sent| backlog.stalled(start + Duration::from_millis(ms), sent, 100, &large(1, ms));
+        assert!(!send(0, 0));
+        assert!(!send(40, 5000));
+        // The outstanding amount is still large but the first burst drained.
+        assert!(!send(320, 19_000));
+        assert!(!send(600, 1));
+        assert!(!send(640, 1000));
+        assert!(!send(889, 2000));
+        assert!(send(890, 3000));
+    }
+
+    #[tokio::test]
+    async fn direct_stalled_first_gop_recovers_without_any_echo() {
+        let (tx, mut rx) = channel();
+        let direct = VideoPath::Direct {
+            rtt_ms: 90,
+            sent_bytes: 10_000,
+        };
+        assert_eq!(tx.relay_budget(direct), RelayBudget::default());
+        assert!(tx.try_send(&large(1, 1), true, direct));
+        let first = rx.recv().await.unwrap();
+        assert!(rx.record_write(&first, direct));
+        {
+            let mut state = tx.shared.state.lock().unwrap();
+            let start = Instant::now() - Duration::from_millis(360);
+            let backlog = state.unsent.get_mut(&1).unwrap();
+            assert!(!backlog.stalled(start, 11_000, 90, &large(1, 2)));
+        }
+        let slow = VideoPath::Direct {
+            rtt_ms: 95,
+            sent_bytes: 12_000,
+        };
+        assert!(tx.try_send(&large(1, 2), true, slow));
+        assert!(tx.try_send(&large(2, 1), true, slow));
+        let stale = rx.recv().await.unwrap();
+        assert!(!rx.record_write(&stale, slow));
+        assert_eq!(tx.relay_budget(slow).max_bitrate_kbps, 100);
+        assert_eq!(tx.congestion_hint().await, 1);
+        assert!(!tx.try_send(&large(1, 3), true, slow));
+        assert!(tx.try_send(&frame(1, 4, true), true, slow));
+        assert_eq!(rx.recv().await.unwrap().frame.window_id, 2);
+        let recovered = rx.recv().await.unwrap();
+        assert!(recovered.reset_stream && recovered.frame.is_keyframe());
+        assert!(rx.record_write(&recovered, slow));
+        assert_eq!(
+            tx.relay_budget(VideoPath::Unmanaged),
+            RelayBudget::default()
+        );
+        assert!(tx.shared.state.lock().unwrap().unsent.is_empty());
+    }
+
+    #[tokio::test]
+    async fn direct_ignores_late_relay_feedback_and_matches_its_own_frames() {
+        let (tx, mut rx) = channel();
+        let relay = VideoPath::Relay(85);
+        let direct = VideoPath::Direct {
+            rtt_ms: 160,
+            sent_bytes: 0,
+        };
+        let report = tx.report_sink();
+        let echo = |pts| {
+            report(&pb::RelayDelivery {
+                window_id: 1,
+                received_timestamp_us: Some(pts),
+                estimated_kbps: 5000,
+                ..Default::default()
+            })
+        };
+        tx.relay_budget(relay);
+        assert!(tx.try_send(&large(1, 7), true, relay));
+        let frame = rx.recv().await.unwrap();
+        assert!(rx.record_write(&frame, relay));
+        assert_eq!(tx.relay_budget(direct), RelayBudget::default());
+        echo(7);
+        tx.relay_budget(direct);
+        assert_eq!(tx.estimated_kbps(), 0);
+        assert!(tx.try_send(&large(1, 8), true, direct));
+        let next = rx.recv().await.unwrap();
+        assert!(rx.record_write(&next, direct));
+        echo(8);
+        assert_eq!(tx.relay_budget(direct), RelayBudget::default());
+        assert_eq!(tx.estimated_kbps(), 5000);
+        assert_eq!(tx.relay_budget(relay).max_bitrate_kbps, 1100);
+        assert_eq!(tx.estimated_kbps(), 0);
+    }
+
+    #[test]
     fn relay_delivery_is_opt_in_and_pts_is_an_opaque_window_token() {
         let mut flight = Flight::default();
         let now = Instant::now();
@@ -456,6 +694,26 @@ mod tests {
             Some((Duration::from_millis(215), 18 * 1024))
         );
         assert_eq!(flight.permit(&large(2, 91), at(220)), Permit::Send);
+    }
+
+    #[test]
+    fn timed_relay_allows_a_full_bdp_but_stops_after_feedback_disappears() {
+        let mut flight = Flight::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for (seq, sent, ack) in [(1, 0, 300), (2, 400, 895)] {
+            let f = frame(1, seq, false);
+            flight.record(&f, at(sent));
+            let (delay, _) = flight.confirm(1, seq, at(ack)).unwrap();
+            flight.relay_delay(at(ack), delay, sent * 1000 + 50_000);
+        }
+        for i in 0..9 {
+            flight.record(&large(1, 3 + i), at(900 + i * 50));
+        }
+        let next = large(1, 12);
+        assert_eq!(flight.permit(&next, at(1380)), Permit::Send);
+        assert!(matches!(flight.permit(&next, at(1450)), Permit::Wait(_)));
+        assert_eq!(flight.permit(&next, at(1600)), Permit::Recover);
     }
 
     #[test]
@@ -504,7 +762,7 @@ mod tests {
     #[tokio::test]
     async fn stalled_relay_needs_a_fresh_idr_without_blocking_other_windows() {
         let (tx, mut rx) = channel();
-        tx.relay_budget(Some(60));
+        tx.relay_budget(VideoPath::Relay(60));
         {
             let mut g = tx.shared.state.lock().unwrap();
             let t = Instant::now() - Duration::from_millis(550);
@@ -512,14 +770,14 @@ mod tests {
             g.flight.confirm(1, 1, t + Duration::from_millis(60));
             g.flight.record(&large(1, 2), t + Duration::from_millis(65));
         }
-        assert!(tx.try_send(&frame(1, 3, false), true, Some(60)));
-        assert!(tx.try_send(&frame(1, 4, false), true, Some(60)));
-        assert!(tx.try_send(&frame(2, 1, true), true, Some(60)));
+        assert!(tx.try_send(&frame(1, 3, false), true, VideoPath::Relay(60)));
+        assert!(tx.try_send(&frame(1, 4, false), true, VideoPath::Relay(60)));
+        assert!(tx.try_send(&frame(2, 1, true), true, VideoPath::Relay(60)));
         assert_eq!(rx.recv().await.unwrap().frame.window_id, 2);
         assert_eq!(tx.congestion_hint().await, 1);
-        assert_eq!(tx.relay_budget(Some(60)).max_bitrate_kbps, 100);
-        assert!(!tx.try_send(&frame(1, 5, false), true, Some(60)));
-        assert!(tx.try_send(&frame(1, 6, true), true, Some(60)));
+        assert_eq!(tx.relay_budget(VideoPath::Relay(60)).max_bitrate_kbps, 100);
+        assert!(!tx.try_send(&frame(1, 5, false), true, VideoPath::Relay(60)));
+        assert!(tx.try_send(&frame(1, 6, true), true, VideoPath::Relay(60)));
         let fresh = rx.recv().await.unwrap();
         assert_eq!(fresh.frame.timestamp_us, 6);
         assert!(fresh.reset_stream);
@@ -528,16 +786,16 @@ mod tests {
     #[tokio::test]
     async fn direct_upgrade_forgets_relay_backlog_and_does_not_require_an_echo() {
         let (tx, mut rx) = channel();
-        tx.relay_budget(Some(70));
-        assert!(tx.try_send(&large(1, 1), true, Some(70)));
+        tx.relay_budget(VideoPath::Relay(70));
+        assert!(tx.try_send(&large(1, 1), true, VideoPath::Relay(70)));
         let first = rx.recv().await.unwrap();
-        rx.record_write(&first, Some(70));
+        rx.record_write(&first, VideoPath::Relay(70));
         let report = tx.report_sink();
         report(&pb::RelayDelivery {
             estimated_kbps: 2000,
             ..Default::default()
         });
-        assert!(tx.try_send(&frame(1, 2, false), true, None));
+        assert!(tx.try_send(&frame(1, 2, false), true, VideoPath::Unmanaged));
         assert_eq!(rx.recv().await.unwrap().frame.timestamp_us, 2);
         assert_eq!(
             tx.shared
@@ -555,7 +813,7 @@ mod tests {
     #[tokio::test]
     async fn path_switch_releases_a_waiting_window_in_order_without_a_new_frame() {
         let (tx, mut rx) = channel();
-        tx.relay_budget(Some(70));
+        tx.relay_budget(VideoPath::Relay(70));
         {
             let mut g = tx.shared.state.lock().unwrap();
             let t = Instant::now() - Duration::from_millis(210);
@@ -563,13 +821,13 @@ mod tests {
             g.flight.confirm(1, 0, t + Duration::from_millis(70));
             g.flight.record(&large(1, 1), t + Duration::from_millis(80));
         }
-        assert!(tx.try_send(&frame(1, 2, false), true, Some(70)));
-        assert!(tx.try_send(&frame(1, 3, false), false, None));
-        assert!(tx.try_send(&frame(2, 4, true), true, Some(70)));
+        assert!(tx.try_send(&frame(1, 2, false), true, VideoPath::Relay(70)));
+        assert!(tx.try_send(&frame(1, 3, false), false, VideoPath::Unmanaged));
+        assert!(tx.try_send(&frame(2, 4, true), true, VideoPath::Relay(70)));
         assert_eq!(rx.recv().await.unwrap().frame.window_id, 2);
         let (first, _) = tokio::join!(rx.recv(), async {
             tokio::task::yield_now().await;
-            tx.relay_budget(None);
+            tx.relay_budget(VideoPath::Unmanaged);
         });
         assert_eq!(first.unwrap().frame.timestamp_us, 2);
         assert_eq!(rx.recv().await.unwrap().frame.timestamp_us, 3);
@@ -600,10 +858,10 @@ mod tests {
     }
 
     #[test]
-    fn only_stale_relay_pframes_trigger_early_rejection() {
+    fn only_stale_wan_pframes_trigger_early_rejection() {
         let mut q = State::default();
         let now = Instant::now();
-        let later = now + RELAY_MAX_WAIT;
+        let later = now + WAN_MAX_WAIT;
         assert!(q.push(&frame(1, 1, true), now, true, true));
         assert!(q.push(&frame(2, 2, false), now, true, true));
         assert!(q.push(&frame(1, 3, false), later, true, true));
@@ -615,17 +873,17 @@ mod tests {
     async fn recovery_supersedes_only_its_window_and_never_overtakes_its_idr() {
         let (tx, mut rx) = channel();
         for seq in 0..CAPACITY {
-            assert!(tx.try_send(&frame(1, seq as u64, seq == 0), true, None));
+            assert!(tx.try_send(&frame(1, seq as u64, seq == 0), true, VideoPath::Unmanaged));
         }
-        assert!(!tx.try_send(&frame(1, 12, false), true, None));
-        assert!(!tx.try_send(&frame(2, 13, false), true, None));
+        assert!(!tx.try_send(&frame(1, 12, false), true, VideoPath::Unmanaged));
+        assert!(!tx.try_send(&frame(2, 13, false), true, VideoPath::Unmanaged));
         let mut hints = [tx.congestion_hint().await, tx.congestion_hint().await];
         hints.sort();
         assert_eq!(hints, [1, 2]);
-        assert!(tx.try_send(&frame(2, 14, true), true, None));
-        assert!(tx.try_send(&frame(1, 15, true), true, None));
-        assert!(tx.try_send(&frame(1, 16, true), true, None));
-        assert!(tx.try_send(&frame(1, 17, false), true, None));
+        assert!(tx.try_send(&frame(2, 14, true), true, VideoPath::Unmanaged));
+        assert!(tx.try_send(&frame(1, 15, true), true, VideoPath::Unmanaged));
+        assert!(tx.try_send(&frame(1, 16, true), true, VideoPath::Unmanaged));
+        assert!(tx.try_send(&frame(1, 17, false), true, VideoPath::Unmanaged));
         drop(tx);
         for seq in [14, 16, 17] {
             let p = rx.recv().await.unwrap();
@@ -645,7 +903,7 @@ mod tests {
         rx.write_failed(first.frame.window_id);
         assert_eq!(tx.congestion_hint().await, 1);
         assert_eq!(rx.recv().await.unwrap().frame.timestamp_us, 3);
-        assert!(!tx.try_send(&frame(1, 4, false), true, None));
+        assert!(!tx.try_send(&frame(1, 4, false), true, VideoPath::Unmanaged));
         assert!(tx.send(&frame(1, 5, false)).await.is_err());
         tx.send(&frame(1, 6, true)).await.unwrap();
         tx.send(&frame(1, 7, false)).await.unwrap();
@@ -678,10 +936,10 @@ mod tests {
     async fn backpressure_is_bounded_and_waiters_wake_on_receiver_close() {
         let (tx, rx) = channel();
         for i in 0..CAPACITY + KEYFRAME_RESERVE {
-            assert!(tx.try_send(&frame(i as u32, 0, true), true, None));
+            assert!(tx.try_send(&frame(i as u32, 0, true), true, VideoPath::Unmanaged));
         }
-        assert!(!tx.try_send(&frame(99, 0, true), true, None));
-        assert!(!tx.try_send(&frame(99, 1, false), true, None));
+        assert!(!tx.try_send(&frame(99, 0, true), true, VideoPath::Unmanaged));
+        assert!(!tx.try_send(&frame(99, 1, false), true, VideoPath::Unmanaged));
         assert_eq!(tx.congestion_hint().await, 99);
         let f = frame(99, 2, true);
         let mut waiting = std::pin::pin!(tx.send(&f));

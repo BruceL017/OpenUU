@@ -62,6 +62,15 @@ internal class DecoderRecovery(
         }
     }
 
+    // An initial request may precede host capture startup. Retry once even
+    // on a static desktop, cancelling as soon as the decoder accepts an IDR.
+    fun awaitReference() {
+        if (!waiting || pending || nowMs() < nextRequestMs) return
+        onLoss()
+        pending = true
+        schedule(700L)
+    }
+
     fun onRetry() {
         if (!pending) return
         pending = false
@@ -81,8 +90,6 @@ class VideoDecoderSurface(
         const val CODEC_HEVC = 2
         const val FLAG_KEYFRAME = 0x01
         const val MAX_CACHED_GOP_FRAMES = 16
-        const val MAX_PENDING_QUEUE_FRAMES = 6
-        const val MAX_FIRST_FRAME_BUMPS = 4
         val START_CODE_4 = byteArrayOf(0, 0, 0, 1)
     }
 
@@ -111,10 +118,14 @@ class VideoDecoderSurface(
     private val handler = Handler(handlerThread.looper)
     private val released = AtomicBoolean(false)
 
-    private val pendingLock = Any()
-    private val pendingPackets = ArrayDeque<PendingEncodedPacket>(8)
-    private var drainScheduled = false
-    private var pendingResync = false
+    private val inbox = DecoderInbox<PendingEncodedPacket>(
+        capacity = MAX_PENDING_QUEUE_FRAMES,
+        post = { handler.post(it) },
+        onLoss = ::recoverLostReference,
+        consume = { pkt ->
+            if (!released.get()) processFrameOnThread(pkt.codecType, pkt.flags, pkt.timestampUs, pkt.width, pkt.height, pkt.data)
+        }
+    )
     private val retryResync: Runnable = object : Runnable {
         override fun run() { recovery.onRetry() }
     }
@@ -126,8 +137,8 @@ class VideoDecoderSurface(
     )
 
     private fun recoverLostReference() {
-        cancelFirstFrameFlush()
         cachedGop.clear()
+        cachedGopTruncated = false
         recovery.onLoss()
     }
 
@@ -145,10 +156,8 @@ class VideoDecoderSurface(
     private var cachedPps: ByteArray? = null
     private val cachedGop = ArrayList<CachedEncodedFrame>(8)
     private var firstFrameNotified: Boolean = false
-    private var firstFrameBumpCount: Int = 0
+    private var cachedGopTruncated = false
     private var lastQueuedPtsUs: Long = 0L
-    private var lastRenderedPtsUs: Long = 0L
-    private var tailDrainAttempts: Int = 0
 
     // Live telemetry
     private var totalDecodedFrames: Long = 0L
@@ -159,119 +168,54 @@ class VideoDecoderSurface(
     private var currentFps: Int = 0
     private var currentBitrateMbps: Double = 0.0
 
-    private val firstFrameFlushRunnable = object : Runnable {
+    private val drainOutput: Runnable = object : Runnable {
         override fun run() {
-            if (released.get()) return
-            val activeCodec = codec ?: return
-            val targetSurface = surface
-            if (targetSurface == null || !targetSurface.isValid || totalDecodedFrames > 0L) return
-
+            if (released.get() || surface?.isValid != true || codec == null) return
             try {
-                drainOutputLocked(activeCodec, configuredCodecType, configuredWidth, configuredHeight)
-                if (totalDecodedFrames > 0L) return
-
-                // Static right-click menus often emit only 1 single IDR frame before SCStream goes .idle.
-                // Many Android H.264/HEVC decoders hold 1 picture in their DPB reorder buffer until a 2nd
-                // access unit arrives. Feeding a duplicate of that self-contained IDR picture bumps the
-                // held picture out to the Surface immediately while preserving identical DPB reference state!
-                val soleIdr = cachedGop.firstOrNull()?.takeIf { cachedGop.size == 1 && it.isIdr }
-                if (soleIdr != null && firstFrameBumpCount < MAX_FIRST_FRAME_BUMPS) {
-                    firstFrameBumpCount++
-                    val bumpPts = lastQueuedPtsUs + 16_666L
-                    queueRawSliceLocked(activeCodec, soleIdr.data, bumpPts, isIdr = true)
-                    drainOutputLocked(activeCodec, configuredCodecType, configuredWidth, configuredHeight)
-                }
-
-                if (totalDecodedFrames == 0L && firstFrameBumpCount < MAX_FIRST_FRAME_BUMPS) {
-                    val delayMs = when (firstFrameBumpCount) {
-                        0, 1 -> 12L
-                        2 -> 24L
-                        else -> 45L
-                    }
-                    handler.postDelayed(this, delayMs)
-                }
-            } catch (e: Throwable) {
-                Log.w(TAG, "First-frame DPB flush error", e)
-            }
-        }
-    }
-
-    private val tailDrainRunnable = object : Runnable {
-        override fun run() {
-            if (released.get()) return
-            val activeCodec = codec ?: return
-            if (surface?.isValid != true) return
-            if (lastRenderedPtsUs >= lastQueuedPtsUs) {
-                tailDrainAttempts = 0
-                return
-            }
-            try {
-                drainOutputLocked(activeCodec, configuredCodecType, configuredWidth, configuredHeight, waitOnEmptyQueue = true)
+                outputDrain.poll()
             } catch (e: Throwable) {
                 Log.w(TAG, "Tail output drain error", e)
-                return
-            }
-            if (lastRenderedPtsUs < lastQueuedPtsUs && tailDrainAttempts < 4) {
-                tailDrainAttempts++
-                val delayMs = when (tailDrainAttempts) {
-                    1 -> 6L
-                    2 -> 14L
-                    3 -> 28L
-                    else -> 50L
-                }
-                handler.postDelayed(this, delayMs)
-            } else {
-                tailDrainAttempts = 0
+                stopAndReleaseCodec()
+                recoverLostReference()
             }
         }
     }
+    private val outputDrain = DecoderOutputDrain(
+        schedule = { handler.postDelayed(drainOutput, it) },
+        cancel = { handler.removeCallbacks(drainOutput) },
+        drain = {
+            codec?.let { drainOutputLocked(it, configuredCodecType, configuredWidth, configuredHeight, waitOnEmptyQueue = true) }
+        },
+        bumpIdr = { data ->
+            codec?.let {
+                queueRawSliceLocked(it, data, lastQueuedPtsUs + 16_666L, isIdr = true, duplicate = true)
+            }
+        },
+        requestKeyframe = { if (recovery.canQueue(false)) onRequestKeyframe() }
+    )
 
-    private fun cancelTailDrain() {
-        handler.removeCallbacks(tailDrainRunnable)
-        tailDrainAttempts = 0
-    }
-
-    private fun scheduleTailDrainIfNeeded() {
-        if (lastRenderedPtsUs >= lastQueuedPtsUs || codec == null || surface?.isValid != true) return
-        val hasMorePending = synchronized(pendingLock) { pendingPackets.isNotEmpty() }
-        if (hasMorePending) return
-        handler.removeCallbacks(tailDrainRunnable)
-        tailDrainAttempts = 0
-        handler.postDelayed(tailDrainRunnable, 5L)
-    }
-
-    private fun cancelFirstFrameFlush() {
-        handler.removeCallbacks(firstFrameFlushRunnable)
-        firstFrameBumpCount = 0
-    }
-
-    private fun scheduleFirstFrameFlushIfNeeded() {
-        if (totalDecodedFrames > 0L || codec == null || surface?.isValid != true) return
-        handler.removeCallbacks(firstFrameFlushRunnable)
-        handler.postDelayed(firstFrameFlushRunnable, 8L)
+    fun requestIfWaiting() {
+        handler.post {
+            if (!released.get() && surface?.isValid == true) recovery.awaitReference()
+        }
     }
 
     fun attachSurface(newSurface: Surface?) {
         if (released.get()) return
         handler.post {
             if (released.get()) return@post
-            if (newSurface == null) {
+            if (newSurface?.isValid != true) {
                 surface = null
                 recovery.reset()
-                cancelFirstFrameFlush()
-                cancelTailDrain()
                 stopAndReleaseCodec()
                 return@post
             }
-            if (surface === newSurface && codec != null) {
+            if (surface === newSurface) {
                 return@post
             }
             surface = newSurface
             firstFrameNotified = false
             totalDecodedFrames = 0L
-            lastRenderedPtsUs = 0L
-            cancelFirstFrameFlush()
-            cancelTailDrain()
             stopAndReleaseCodec()
             recovery.reset()
 
@@ -280,53 +224,30 @@ class VideoDecoderSurface(
                     if (!replayCachedGopLocked()) return@post
                 }
             }
-            onRequestKeyframe()
-        }
-    }
-
-    private val drainPendingRunnable = Runnable {
-        while (!released.get()) {
-            var nextPacket: PendingEncodedPacket? = null
-            var needResync = false
-            synchronized(pendingLock) {
-                needResync = pendingResync
-                pendingResync = false
-                if (pendingPackets.isEmpty()) {
-                    drainScheduled = false
-                } else {
-                    nextPacket = pendingPackets.removeFirst()
-                }
+            if (cachedGopTruncated && recovery.canQueue(false)) {
+                recoverLostReference()
+            } else {
+                recovery.awaitReference()
             }
-            if (needResync) recoverLostReference()
-            val pkt = nextPacket ?: break
-            processFrameOnThread(pkt.codecType, pkt.flags, pkt.timestampUs, pkt.width, pkt.height, pkt.data)
         }
     }
 
     fun resetStream() {
         if (released.get()) return
-        synchronized(pendingLock) {
-            pendingPackets.clear()
-            pendingResync = false
-        }
-        handler.post {
-            cancelFirstFrameFlush()
-            cancelTailDrain()
+        inbox.reset {
             stopAndReleaseCodec()
             cachedVps = null
             cachedSps = null
             cachedPps = null
             cachedGop.clear()
+            cachedGopTruncated = false
             configuredCodecType = 0
             configuredWidth = 0
             configuredHeight = 0
-            actualDecodedWidth = 0
-            actualDecodedHeight = 0
             recovery.reset()
             firstFrameNotified = false
             totalDecodedFrames = 0L
             lastQueuedPtsUs = 0L
-            lastRenderedPtsUs = 0L
             statsWindowStartMs = 0L
             statsFramesInWindow = 0
             statsBytesInWindow = 0L
@@ -344,38 +265,15 @@ class VideoDecoderSurface(
         data: ByteArray
     ) {
         if (released.get() || data.isEmpty()) return
-        var shouldSchedule = false
-        synchronized(pendingLock) {
-            if ((flags and FLAG_KEYFRAME) != 0) {
-                // Newer IDR supersedes any undecoded stale frames waiting in the queue
-                pendingPackets.clear()
-                pendingResync = false
-            } else if (pendingPackets.size >= MAX_PENDING_QUEUE_FRAMES) {
-                // Prevent unbounded Handler backlog on bursts; flush stale P-frames and request fresh IDR
-                pendingPackets.clear()
-                pendingResync = true
-            }
-            pendingPackets.addLast(PendingEncodedPacket(codecType, flags, timestampUs, width, height, data))
-            if (!drainScheduled) {
-                drainScheduled = true
-                shouldSchedule = true
-            }
-        }
-        if (shouldSchedule) {
-            handler.post(drainPendingRunnable)
-        }
+        inbox.submit(
+            PendingEncodedPacket(codecType, flags, timestampUs, width, height, data),
+            keyframe = (flags and FLAG_KEYFRAME) != 0
+        )
     }
 
     fun release() {
         if (!released.compareAndSet(false, true)) return
-        synchronized(pendingLock) {
-            pendingPackets.clear()
-            pendingResync = false
-            drainScheduled = false
-        }
-        handler.post {
-            cancelFirstFrameFlush()
-            cancelTailDrain()
+        inbox.reset {
             recovery.reset()
             surface = null
             cachedGop.clear()
@@ -402,7 +300,6 @@ class VideoDecoderSurface(
                 return false
             }
         }
-        scheduleFirstFrameFlushIfNeeded()
         return true
     }
 
@@ -410,7 +307,8 @@ class VideoDecoderSurface(
         activeCodec: MediaCodec,
         data: ByteArray,
         timestampUs: Long,
-        isIdr: Boolean
+        isIdr: Boolean,
+        duplicate: Boolean = false
     ): Boolean {
         var inIdx = activeCodec.dequeueInputBuffer(12_000L)
         if (inIdx < 0) {
@@ -431,6 +329,9 @@ class VideoDecoderSurface(
             val bufFlags = if (isIdr) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
             activeCodec.queueInputBuffer(inIdx, 0, data.size, safePts, bufFlags)
             lastQueuedPtsUs = safePts
+            // Even when another packet is pending, it may be dropped before
+            // reaching MediaCodec. Never depend on the next input for output.
+            if (!duplicate) outputDrain.queued(safePts, if (isIdr) data else null)
             true
         }
     }
@@ -508,6 +409,7 @@ class VideoDecoderSurface(
         if (hasSlice) {
             if (isIdr || csdChanged || safeW != configuredWidth || safeH != configuredHeight) {
                 cachedGop.clear()
+                cachedGopTruncated = false
                 cachedGop.add(
                     CachedEncodedFrame(
                         codecType = codecType,
@@ -531,6 +433,8 @@ class VideoDecoderSurface(
                         isIdr = false
                     )
                 )
+            } else if (cachedGop.isNotEmpty()) {
+                cachedGopTruncated = true
             }
         }
 
@@ -545,6 +449,7 @@ class VideoDecoderSurface(
                 configuredCodecType = codecType
                 configuredWidth = safeW
                 configuredHeight = safeH
+                if (hasSlice && surface?.isValid == true) recovery.awaitReference()
                 return
             }
             if (!configureCodecLocked(codecType, safeW, safeH)) {
@@ -552,7 +457,11 @@ class VideoDecoderSurface(
             }
         }
 
-        if (!hasSlice || !recovery.canQueue(isIdr)) return
+        if (!hasSlice) return
+        if (!recovery.canQueue(isIdr)) {
+            recovery.awaitReference()
+            return
+        }
 
         val activeCodec = codec ?: return
         val nowMs = System.currentTimeMillis()
@@ -560,21 +469,16 @@ class VideoDecoderSurface(
             statsWindowStartMs = nowMs
         }
         try {
-            cancelTailDrain()
             if (!queueRawSliceLocked(activeCodec, data, timestampUs, isIdr)) {
                 recoverLostReference()
                 return
             }
             recovery.onQueued(isIdr)
             statsBytesInWindow += data.size
-            val queueEmpty = synchronized(pendingLock) { pendingPackets.isEmpty() }
+            val queueEmpty = inbox.isEmpty()
             drainOutputLocked(activeCodec, codecType, safeW, safeH, waitOnEmptyQueue = queueEmpty)
-            scheduleFirstFrameFlushIfNeeded()
-            scheduleTailDrainIfNeeded()
         } catch (e: Throwable) {
             Log.e(TAG, "MediaCodec decode error, resetting decoder", e)
-            cancelFirstFrameFlush()
-            cancelTailDrain()
             stopAndReleaseCodec()
             recoverLostReference()
         }
@@ -603,18 +507,15 @@ class VideoDecoderSurface(
                     val render = isVideoFrame && surface?.isValid == true
                     activeCodec.releaseOutputBuffer(outIdx, render)
                     if (render) {
-                        if (info.presentationTimeUs > lastRenderedPtsUs) {
-                            lastRenderedPtsUs = info.presentationTimeUs
-                        }
+                        outputDrain.rendered(info.presentationTimeUs)
                         totalDecodedFrames++
                         statsFramesInWindow++
                         if (!firstFrameNotified) {
                             firstFrameNotified = true
-                            cancelFirstFrameFlush()
                             onFirstFrameRendered?.invoke()
                         }
                         if (totalDecodedFrames == 1L || totalDecodedFrames == 5L || totalDecodedFrames % 50L == 0L) {
-                            Log.i(TAG, "decoded_frames=$totalDecodedFrames ${width}x${height} popover=$isPopover")
+                            Log.i(TAG, "decoded_frames=$totalDecodedFrames actual=${actualDecodedWidth}x${actualDecodedHeight} nominal=${width}x${height} popover=$isPopover")
                         }
                         maybeEmitTelemetry(codecType, width, height)
                     }
@@ -729,7 +630,6 @@ class VideoDecoderSurface(
     private fun configureCodecLocked(codecType: Int, width: Int, height: Int): Boolean {
         val targetSurface = surface
         if (targetSurface == null || !targetSurface.isValid) return false
-        cancelFirstFrameFlush()
         stopAndReleaseCodec()
 
         val mime = if (codecType == CODEC_HEVC) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
@@ -822,12 +722,14 @@ class VideoDecoderSurface(
         configuredHeight = height
         recovery.onCodecStarted()
         lastQueuedPtsUs = 0L
-        lastRenderedPtsUs = 0L
         Log.i(TAG, "Configured $mime decoder ${width}x${height} (${started.name}) popover=$isPopover")
         return true
     }
 
     private fun stopAndReleaseCodec() {
+        outputDrain.reset()
+        actualDecodedWidth = 0
+        actualDecodedHeight = 0
         val active = codec ?: return
         codec = null
         try {

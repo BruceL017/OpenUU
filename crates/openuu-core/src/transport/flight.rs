@@ -22,6 +22,52 @@ pub(super) struct Flight {
     floor: Option<Duration>,
     last_write: Option<Instant>,
     last_ack: Option<Instant>,
+    timing: RelayTiming,
+}
+
+/// Arrival intervals minus send intervals reveal growth of the *forward*
+/// queue. The two clocks have arbitrary origins. Never use capture PTS as
+/// a clock, and never count the return trip as video queueing.
+#[derive(Default)]
+struct RelayTiming {
+    origin: Option<Instant>,
+    floor_us: i128,
+    next_min: Option<i128>,
+    epoch: Option<Instant>,
+    reverse_peak: Option<(Instant, Duration)>,
+}
+
+impl RelayTiming {
+    fn sample(&mut self, now: Instant, rtt: Duration, rx_us: u64) -> Option<Duration> {
+        let sent = now.checked_sub(rtt)?;
+        let Some(origin) = self.origin else {
+            self.origin = Some(sent);
+            self.epoch = Some(now);
+            self.floor_us = rx_us.into();
+            return None;
+        };
+        let offset = i128::from(rx_us) - sent.checked_duration_since(origin)?.as_micros() as i128;
+        // Keep the minimum across the current and preceding ten seconds
+        // to tolerate clock drift and an occasional change of base latency.
+        if now.saturating_duration_since(self.epoch?) >= Duration::from_secs(10) {
+            self.epoch = Some(now);
+            self.floor_us = self.next_min.take().unwrap_or(offset);
+        }
+        self.next_min = Some(self.next_min.unwrap_or(offset).min(offset));
+        self.floor_us = self.floor_us.min(offset);
+        let extra = Duration::from_micros((offset - self.floor_us).try_into().ok()?);
+        // Reject inconsistent clocks/reports, including reordered windows.
+        if extra > rtt + Duration::from_millis(5) {
+            return None;
+        }
+        let base = rtt.saturating_sub(extra);
+        if self.reverse_peak.is_none_or(|(at, peak)| {
+            base >= peak || now.saturating_duration_since(at) > Duration::from_secs(2)
+        }) {
+            self.reverse_peak = Some((now, base));
+        }
+        Some(extra)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -32,6 +78,10 @@ pub(super) enum Permit {
 }
 
 impl Flight {
+    pub fn relay_delay(&mut self, now: Instant, rtt: Duration, rx_us: u64) -> Option<Duration> {
+        self.timing.sample(now, rtt, rx_us)
+    }
+
     pub fn forget(&mut self, window: u32) {
         self.sent.retain(|f| f.window != window);
     }
@@ -104,7 +154,20 @@ impl Flight {
         // Serializing a 20 KiB IDR at 500 kbps alone takes ~330 ms.
         // Hold following deltas before declaring that IDR lost.
         let slack = if first.key { 110 } else { 28 };
-        let soft = floor + (floor / 4).max(Duration::from_millis(slack));
+        let mut soft = floor + (floor / 4).max(Duration::from_millis(slack));
+        if let Some((at, peak)) = self.timing.reverse_peak {
+            // ACK batching must not reset a healthy reference chain. A cold
+            // resize IDR can take a second congestion window after tiny deltas.
+            // Bound this grace by time and in-flight bytes, even on silence.
+            // At 2.7 Mbps and 500 ms even a healthy flight holds ~169 kB.
+            if now.saturating_duration_since(at) < Duration::from_secs(2) && bytes <= 384 * 1024 {
+                let base = peak.min(floor + Duration::from_millis(300));
+                soft = soft.max(base + Duration::from_millis(35));
+                if first.key && first.bytes <= 48 * 1024 && bytes <= 72 * 1024 {
+                    soft = soft.max(base + base.min(Duration::from_millis(380)));
+                }
+            }
+        }
         let late = now.saturating_duration_since(first.at);
         // Modest dips still deliver a continuous stream. Let the rate
         // estimator downshift without paying for an additional recovery IDR.
@@ -125,5 +188,30 @@ impl Flight {
             return Permit::Recover;
         }
         Permit::Wait(deadline - late)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forward_growth_is_independent_of_handset_clock_and_ack_delay() {
+        let mut timing = RelayTiming::default();
+        let start = Instant::now();
+        let mut sample = |sent_ms, rtt_ms, received_ms| {
+            let rtt = Duration::from_millis(rtt_ms);
+            timing.sample(
+                start + Duration::from_millis(sent_ms) + rtt,
+                rtt,
+                9_100_000_000u64 + 1000u64 * received_ms,
+            )
+        };
+        assert_eq!(sample(0, 300, 50u64), None);
+        assert_eq!(sample(250, 500, 300), Some(Duration::ZERO));
+        assert_eq!(sample(500, 310, 550), Some(Duration::ZERO));
+        assert_eq!(sample(750, 470, 960), Some(Duration::from_millis(160)));
+        assert_eq!(sample(1000, 300, 1050), Some(Duration::ZERO));
+        assert_eq!(sample(1250, 300, 9000), None);
     }
 }

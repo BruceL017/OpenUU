@@ -131,6 +131,81 @@ enum RelayStreamPolicyTests {
         precondition(policy.apply(nil, previous: mid) == nil && policy.finish() == nil)
     }
 
+    static func checkDirectPath() {
+        precondition(StreamNetworkTier.wanDirect.audioBitrate() == 96_000)
+        for kbps in [1100, 500, 300, 175, 100, 300, 301, 500, 1500, 0] {
+            let budget = RelayStreamBudget(maxLongEdge: 1280, maxFPS: 20, maxBitrateKbps: kbps)
+            precondition(StreamNetworkTier.lan.audioBitrate(videoBudget: budget) == 128_000)
+            precondition(StreamNetworkTier.wanRelay.audioBitrate(videoBudget: budget) == 64_000)
+            let direct = StreamNetworkTier.wanDirect.audioBitrate(videoBudget: budget)
+            precondition(direct == ((1...300).contains(kbps) ? 64_000 : 96_000))
+        }
+
+        // Every threshold must be observed, including FPS-only and
+        // bitrate-only changes. RTT dithering must not flip the encoder.
+        for ms: UInt32 in 0...220 {
+            let p = DirectRTTProfile.resolve(ms)
+            precondition(p.maxLongEdge == (ms >= 140 ? 1280 : ms >= 65 ? 1600 : 2560))
+            precondition(p.maxFPS == (ms >= 95 ? 30 : 45))
+            precondition((p == .reducedBitrate) == (ms >= 160))
+        }
+        for p in DirectRTTProfile.allCases where p != .fast {
+            let threshold = p.rawValue
+            let before = DirectRTTProfile.resolve(threshold - 1)
+            var current = DirectRTTProfile.resolve(threshold, previous: before)
+            for ms in [threshold - 10, threshold + 5, threshold - 1, threshold - 12] {
+                current = DirectRTTProfile.resolve(ms, previous: current)
+                precondition(current == p)
+            }
+            precondition(DirectRTTProfile.resolve(threshold - 13, previous: current) == before)
+        }
+
+        let engine = ScreenCaptureEngine()
+        let desktop = CGSize(width: 2560, height: 1440)
+        func limits() -> (Int, Int, Int, Int) {
+            let (w, h) = engine.effectiveEncodeDimensions(for: desktop)
+            let fps = engine.effectiveTargetFPS(baseFPS: 45, encodedPixels: w * h)
+            return (w, h, fps, engine.computeTargetBitrate(width: Int32(w), height: Int32(h), fps: fps))
+        }
+        let weak = RelayStreamBudget(maxLongEdge: 480, maxFPS: 6, maxBitrateKbps: 100)!
+        engine.networkTier = .wanRelay
+        engine.relayBudget = weak
+        engine.networkTier = .wanDirect
+        precondition(engine.relayBudget == nil)
+        // Actual Android auto ceilings for short and moderate RTT.
+        let fast = ClientStreamQualityConfig(mode: .auto, maxLongEdge: 1920, maxFPS: 40, maxBitrateKbps: 4000)
+        engine.clientQuality = fast
+        engine.linkRTTMs = 35
+        precondition(limits() == (1920, 1080, 40, 3_265_920))
+        engine.clientQuality = ClientStreamQualityConfig(mode: .auto, maxLongEdge: 1920, maxFPS: 30, maxBitrateKbps: 3000)
+        engine.linkRTTMs = 81
+        precondition(limits() == (1600, 900, 30, 1_890_000))
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 1280, maxFPS: 18, maxBitrateKbps: 1100)
+        precondition(limits() == (1280, 720, 18, 1_100_000))
+        engine.linkRTTMs = 55
+        engine.clientQuality = fast
+        precondition(limits() == (1280, 720, 18, 1_100_000))
+        engine.relayBudget = weak
+        for dynamic in [true, false] {
+            engine.dynamicResolutionEnabled = dynamic
+            for mode in StreamQualityMode.allCases {
+                engine.clientQuality = ClientStreamQualityConfig(mode: mode)
+                precondition(limits() == (480, 270, 6, 100_000))
+            }
+        }
+        engine.dynamicResolutionEnabled = true
+        engine.clientQuality = ClientStreamQualityConfig(mode: .high)
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 8500)
+        // A loose transport cap is not a request to raise the direct bitrate.
+        precondition(limits() == (2560, 1440, 45, 6_888_960))
+        engine.clientQuality = fast
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 0, maxFPS: 0, maxBitrateKbps: 0)
+        precondition(limits() == (1920, 1080, 40, 3_265_920))
+        engine.relayBudget = weak
+        engine.networkTier = .lan
+        precondition(engine.relayBudget == nil && limits() == (1920, 1080, 40, 4_000_000))
+    }
+
     // Optional check against the local encoder. No screen or window data.
     static func checkVideoToolbox() {
         let engine = ScreenCaptureEngine()
@@ -159,6 +234,7 @@ enum RelayStreamPolicyTests {
                 precondition(result == noErr)
                 return value?.takeRetainedValue()
             }
+            engine.networkTier = .wanRelay
             engine.clientQuality = .default
             for budget in [fast, weak, fast, weak] {
                 engine.relayBudget = budget
@@ -173,6 +249,15 @@ enum RelayStreamPolicyTests {
             engine.applyDynamicBitrateProperties(session: encoder, width: 480, height: 270, fps: 28)
             precondition(get(kVTCompressionPropertyKey_AverageBitRate) as? Int == 2_250_000)
             precondition(get(kVTCompressionPropertyKey_DataRateLimits) as? [Int] == [281_250, 1])
+            engine.networkTier = .wanDirect
+            engine.clientQuality = .default
+            engine.relayBudget = weak
+            engine.applyDynamicBitrateProperties(session: encoder, width: 480, height: 270, fps: 6)
+            precondition(get(kVTCompressionPropertyKey_AverageBitRate) as? Int == 100_000)
+            precondition(get(kVTCompressionPropertyKey_DataRateLimits) as? [Int] == [12_500, 1])
+            engine.relayBudget = nil
+            engine.applyDynamicBitrateProperties(session: encoder, width: 480, height: 270, fps: 30)
+            precondition(get(kVTCompressionPropertyKey_AverageBitRate) as? Int == 1_800_000)
             tested += 1
             let label = codec == kCMVideoCodecType_H264 ? "H.264" : "HEVC"
             print("VideoToolbox \(label) accepted 480x270 6fps 100kbps and live bitrate changes")
@@ -183,6 +268,7 @@ enum RelayStreamPolicyTests {
     static func main() {
         if CommandLine.arguments.contains("--video-toolbox") { checkVideoToolbox() }
         checkBudget()
+        checkDirectPath()
         checkRecovery()
         // Every RTT boundary must produce a change, even if only one limit moves.
         for ms: UInt32 in 0...400 {

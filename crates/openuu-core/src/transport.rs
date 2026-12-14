@@ -162,6 +162,33 @@ enum BackendRecvStream {
     Iroh(iroh::endpoint::RecvStream),
 }
 
+/// Only the native iroh WAN path shares the media feedback controller.
+/// A WebRTC bridge and a LAN stream retain their own flow control.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum VideoPath {
+    #[default]
+    Unmanaged,
+    Relay(u32),
+    Direct { rtt_ms: u32, sent_bytes: u64 },
+}
+
+impl VideoPath {
+    pub(crate) fn mode(self) -> Option<LinkMode> {
+        match self {
+            Self::Unmanaged => None,
+            Self::Relay(_) => Some(LinkMode::WanRelay),
+            Self::Direct { .. } => Some(LinkMode::WanDirect),
+        }
+    }
+
+    pub(crate) fn rtt(self) -> Option<u32> {
+        match self {
+            Self::Unmanaged => None,
+            Self::Relay(ms) | Self::Direct { rtt_ms: ms, .. } => Some(ms),
+        }
+    }
+}
+
 impl SessionBackend {
     async fn open_uni(&self) -> Result<BackendSendStream> {
         match self {
@@ -211,14 +238,20 @@ impl SessionBackend {
 
     // Hot path for video writes. Full telemetry also inspects local interfaces
     // on LAN links, and is only needed by the periodic link monitor.
-    fn relay_rtt_ms(&self) -> Option<u32> {
-        let Self::Iroh(c) = self else { return None };
+    fn video_path(&self) -> VideoPath {
+        let Self::Iroh(c) = self else { return VideoPath::Unmanaged };
         let paths = c.paths();
         let selected = paths.iter().find(|p| p.is_selected()).or_else(|| paths.iter().next());
-        match selected {
-            Some(p) if p.is_relay() => Some(p.rtt().as_millis().min(9999) as u32),
-            Some(_) => None,
-            None => Some(0),
+        let Some(p) = selected else { return VideoPath::Relay(0) };
+        if matches!(p.remote_addr(), iroh::TransportAddr::Ip(sa) if is_lan_or_private_ip(sa.ip())) {
+            return VideoPath::Unmanaged;
+        }
+        let stats = p.stats();
+        let rtt_ms = stats.rtt.as_millis().min(9999) as u32;
+        if p.is_relay() {
+            VideoPath::Relay(rtt_ms)
+        } else {
+            VideoPath::Direct { rtt_ms, sent_bytes: stats.sent_bytes }
         }
     }
 
@@ -840,7 +873,7 @@ impl PeerSession {
 
             // Diagnostic replies share the high-priority control stream. On a
             // live relay keep the probe small and skip the confirmation burst.
-            let live_relay = is_live_session && host_meta.active_streams > 0 && self.relay_rtt_ms().is_some();
+            let live_relay = is_live_session && host_meta.active_streams > 0 && matches!(self.video_path(), VideoPath::Relay(_));
             let chunk = if live_relay { 16 * 1024 } else { 128 * 1024 };
             let (bytes1, dt1) = run_pipelined_burst(Arc::clone(self), 2, chunk).await;
             let mut best_mbps = burst_mbps(bytes1, dt1);
@@ -984,7 +1017,7 @@ impl PeerSession {
     }
 
     pub fn try_send_video_frame(&self, frame: &VideoFrame) -> Result<()> {
-        if self.video_in_tx.try_send(frame, false, None) {
+        if self.video_in_tx.try_send(frame, false, VideoPath::Unmanaged) {
             Ok(())
         } else {
             Err(OpenUUError::Protocol("video send queue full or closed".into()))
@@ -999,16 +1032,16 @@ impl PeerSession {
         _rt: &tokio::runtime::Runtime,
         frame: &VideoFrame,
     ) -> i32 {
-        i32::from(!self.video_in_tx.try_send(frame, true, self.relay_rtt_ms()))
+        i32::from(!self.video_in_tx.try_send(frame, true, self.video_path()))
     }
 
-    /// Poll on the host every RELAY_POLL_MS. A direct path clears the session budget.
+    /// Poll on the host every RELAY_POLL_MS. Healthy direct paths have no transport cap.
     pub fn relay_budget(&self) -> RelayBudget {
-        self.relay_budget_for(self.relay_rtt_ms())
+        self.relay_budget_for(self.video_path())
     }
 
-    pub(crate) fn relay_budget_for(&self, rtt: Option<u32>) -> RelayBudget {
-        self.video_in_tx.relay_budget(rtt)
+    pub(crate) fn relay_budget_for(&self, path: VideoPath) -> RelayBudget {
+        self.video_in_tx.relay_budget(path)
     }
 
     /// Smoothed passive receiver estimate. Zero until the first report.
@@ -1016,8 +1049,8 @@ impl PeerSession {
         self.video_in_tx.estimated_kbps()
     }
 
-    pub(crate) fn relay_rtt_ms(&self) -> Option<u32> {
-        if self.is_webrtc_p2p_active() { None } else { self.backend.relay_rtt_ms() }
+    pub(crate) fn video_path(&self) -> VideoPath {
+        if self.is_webrtc_p2p_active() { VideoPath::Unmanaged } else { self.backend.video_path() }
     }
 
     /// The host encoder should back off for the returned window. An early
@@ -2032,9 +2065,14 @@ fn spawn_session_loops(
                 continue;
             }
 
-            let relay = backend_video_tx.relay_rtt_ms();
-            vid_in_rx.record_write(&pending, relay);
-            let write_timeout = match (relay.is_some(), is_idr) {
+            let path = backend_video_tx.video_path();
+            if !vid_in_rx.record_write(&pending, path) {
+                if let Some(mut stream) = video_streams.remove(&win_id) {
+                    stream.reset_zero();
+                }
+                continue;
+            }
+            let write_timeout = match (path.mode().is_some(), is_idr) {
                 (true, false) => Duration::from_millis(1000),
                 (true, true) => Duration::from_millis(2000),
                 (false, false) => Duration::from_millis(2500),
@@ -2140,6 +2178,7 @@ fn spawn_session_loops(
     let hold_for_ctrl_rx = Arc::clone(&webrtc_hold_until);
     let backend_for_ctrl_rx = backend.clone();
     let report_delivery = vid_in_tx.report_sink();
+    let set_video_quality = vid_in_tx.quality_sink();
     tokio::spawn(async move {
         type PendingOffer = std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<(WebRtcBridgeHandle, String)>> + Send>,
@@ -2184,8 +2223,12 @@ fn spawn_session_loops(
             match incoming {
                 Ok(env) => {
                     match &env.payload {
+                        Some(pb::control_envelope::Payload::StreamQuality(request)) => {
+                            // Keep forwarding the original request to the host encoder.
+                            set_video_quality(request.quality_mode);
+                        }
                         Some(pb::control_envelope::Payload::RelayDelivery(report)) => {
-                            if backend_for_ctrl_rx.relay_rtt_ms().is_some() {
+                            if backend_for_ctrl_rx.video_path().mode().is_some() {
                                 report_delivery(report);
                             }
                             continue;
@@ -2332,7 +2375,7 @@ fn spawn_session_loops(
         backend: backend.clone(),
         control: ctrl_in_tx.downgrade(),
         clock: Instant::now(),
-        meter: std::sync::Mutex::new(delivery::DeliveryMeter::default()),
+        meter: std::sync::Mutex::new((None, delivery::DeliveryMeter::default())),
     });
     tokio::spawn(async move {
         loop {
@@ -2603,12 +2646,18 @@ struct VideoFeedback {
     backend: SessionBackend,
     control: mpsc::WeakSender<(Bytes, bool)>,
     clock: Instant,
-    meter: std::sync::Mutex<delivery::DeliveryMeter>,
+    meter: std::sync::Mutex<(Option<LinkMode>, delivery::DeliveryMeter)>,
 }
 
 impl VideoFeedback {
-    fn record(&self, window_id: u32, timestamp_us: u64, start_us: u64, end_us: u64, bytes: usize) {
-        let sample = self.meter.lock().unwrap().record(start_us, end_us, bytes);
+    fn record(&self, mode: LinkMode, window_id: u32, timestamp_us: u64, start_us: u64, end_us: u64, bytes: usize) {
+        let sample = {
+            let mut meter = self.meter.lock().unwrap();
+            if meter.0 != Some(mode) {
+                *meter = (Some(mode), delivery::DeliveryMeter::default());
+            }
+            meter.1.record(start_us, end_us, bytes)
+        };
         let env = pb::ControlEnvelope {
             seq: 0,
             payload: Some(pb::control_envelope::Payload::RelayDelivery(
@@ -2616,6 +2665,7 @@ impl VideoFeedback {
                     estimated_kbps: sample.unwrap_or_default(),
                     window_id,
                     received_timestamp_us: Some(timestamp_us),
+                    receiver_elapsed_us: (mode == LinkMode::WanRelay).then_some(end_us),
                 },
             )),
         };
@@ -2643,15 +2693,13 @@ async fn read_video_stream_loop(
             break;
         };
         let mut payload = vec![0u8; payload_len];
-        match stream {
-            BackendRecvStream::Iroh(s)
-                if feedback.backend.relay_rtt_ms().is_some() =>
-            {
+        match (&mut *stream, feedback.backend.video_path().mode()) {
+            (BackendRecvStream::Iroh(s), Some(mode)) => {
                 let clock = || feedback.clock.elapsed().as_micros() as u64;
                 let Ok((start, end, bytes)) = delivery::read_payload(s, &mut payload, clock).await else {
                     break;
                 };
-                feedback.record(window_id, timestamp_us, start, end, bytes);
+                feedback.record(mode, window_id, timestamp_us, start, end, bytes);
             }
             _ => {
                 if stream.read_exact(&mut payload).await.is_err() {

@@ -1191,10 +1191,13 @@ fn attach_session_callbacks(
         },
     );
 
-    let monitor_relay = session.iroh_connection().is_some() && iroh_client_lease.is_none();
+    let monitor_video = session.iroh_connection().is_some() && iroh_client_lease.is_none();
     let mut last_budget = crate::transport::RelayBudget::default();
-    if monitor_relay && initial_link.mode == crate::wan::LinkMode::WanRelay {
-        last_budget = session.relay_budget_for(Some(initial_link.rtt_ms));
+    let mut last_path = if monitor_video { session.video_path() } else { Default::default() };
+    if last_path.mode() == Some(initial_link.mode) {
+        last_budget = session.relay_budget_for(last_path);
+    }
+    if last_budget != Default::default() {
         emit_control_json(on_control, ctx, &ControlEventJson::RelayBudget(last_budget));
     }
     drop(lifecycle);
@@ -1302,7 +1305,7 @@ fn attach_session_callbacks(
         let mut last_rtt = initial_link.rtt_ms;
         let mut last_physical_lan = initial_link.physical_lan;
         let mut last_full_check = Instant::now();
-        let poll_interval = if monitor_relay {
+        let poll_interval = if monitor_video {
             Duration::from_millis(crate::transport::RELAY_POLL_MS)
         } else {
             Duration::from_secs(2)
@@ -1312,14 +1315,14 @@ fn attach_session_callbacks(
             if !session_alive.load(Ordering::Relaxed) {
                 break;
             }
-            let relay = monitor_relay.then(|| session.relay_rtt_ms()).flatten();
-            let mut budget = if monitor_relay { session.relay_budget_for(relay) } else { last_budget };
-            // A host can pack seconds of video into the relay before the usual
+            let path = if monitor_video { session.video_path() } else { Default::default() };
+            let budget = if monitor_video { session.relay_budget_for(path) } else { last_budget };
+            // A host can pack seconds of video into QUIC before the usual
             // two-second update. Fast-track a path switch or a sharp RTT rise.
             // Keep small changes and quality increases on the slower cadence.
-            if monitor_relay && last_full_check.elapsed() < Duration::from_secs(2) {
-                let changed = relay.is_some() != (last_mode == crate::wan::LinkMode::WanRelay);
-                let worsening = relay.is_some_and(|ms| last_rtt < 260 && ms >= last_rtt + 60);
+            if monitor_video && last_full_check.elapsed() < Duration::from_secs(2) {
+                let changed = path.mode() != last_path.mode();
+                let worsening = path.rtt().is_some_and(|ms| last_rtt < 260 && ms >= last_rtt + 60);
                 if !changed && !worsening && budget == last_budget {
                     continue;
                 }
@@ -1334,6 +1337,7 @@ fn attach_session_callbacks(
                 break;
             }
             let cur = session.link_telemetry();
+            let migrated = cur.mode != last_mode;
             let rtt_diff = cur.rtt_ms.abs_diff(last_rtt);
             if cur.mode != last_mode || cur.physical_lan != last_physical_lan || rtt_diff >= 8 {
                 last_mode = cur.mode;
@@ -1352,11 +1356,16 @@ fn attach_session_callbacks(
                 );
             }
             // Link mode must arrive before the caps, including after migration.
-            let is_relay = cur.mode == crate::wan::LinkMode::WanRelay;
-            if monitor_relay && is_relay != relay.is_some() {
-                budget = session.relay_budget_for(is_relay.then_some(cur.rtt_ms));
+            if monitor_video && (path.mode().is_some_and(|mode| mode != cur.mode)
+                || path.mode() != session.video_path().mode())
+            {
+                // Migration raced with this poll. Re-sample before applying a cap.
+                last_full_check = Instant::now() - Duration::from_secs(2);
+                continue;
             }
-            if budget != last_budget {
+            let controller_changed = path.mode() != last_path.mode();
+            last_path = path;
+            if budget != last_budget || (monitor_video && (migrated || controller_changed) && budget != Default::default()) {
                 emit_control_json(on_control, ctx, &ControlEventJson::RelayBudget(budget));
                 last_budget = budget;
             }

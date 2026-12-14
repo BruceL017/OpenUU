@@ -214,9 +214,11 @@ mod tests {
         let old = LegacyDelivery { estimated_kbps: 500 };
         let decoded = pb::RelayDelivery::decode(old.encode_to_vec().as_slice()).unwrap();
         assert_eq!(decoded.received_timestamp_us, None);
+        assert_eq!(decoded.receiver_elapsed_us, None);
         let new = pb::RelayDelivery {
             window_id: 77,
             received_timestamp_us: Some(0),
+            receiver_elapsed_us: Some(123_456),
             ..decoded
         };
         let encoded = new.encode_to_vec();

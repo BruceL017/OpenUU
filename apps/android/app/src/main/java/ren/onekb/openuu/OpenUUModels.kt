@@ -289,7 +289,11 @@ enum class StreamQualityPreset(
     val shortLabel: String get() = L10n.t(shortLabelKey)
     val detailLabel: String get() = L10n.t(detailLabelKey)
 
-    fun resolveForLink(linkMode: String, rttMs: Int): ResolvedStreamQuality {
+    fun resolveForLink(
+        linkMode: String,
+        rttMs: Int,
+        previous: ResolvedStreamQuality? = null
+    ): ResolvedStreamQuality {
         if (this != AUTO) {
             return ResolvedStreamQuality(
                 qualityMode = modeCode,
@@ -299,6 +303,16 @@ enum class StreamQualityPreset(
                 preferHevc = preferHevc
             )
         }
+        // A short RTT fluctuation across a tier boundary should not cause a
+        // capture resize and another IDR. A new path starts without hysteresis.
+        if (previous?.qualityMode == AUTO.modeCode &&
+            (previous == autoQuality(linkMode, (rttMs - 12).coerceAtLeast(0)) ||
+                previous == autoQuality(linkMode, rttMs + 12))
+        ) return previous
+        return autoQuality(linkMode, rttMs)
+    }
+
+    private fun autoQuality(linkMode: String, rttMs: Int): ResolvedStreamQuality {
         return when (linkMode) {
             "lan" -> if (rttMs >= 60) {
                 ResolvedStreamQuality(0, 1600, 36, 2400, true)

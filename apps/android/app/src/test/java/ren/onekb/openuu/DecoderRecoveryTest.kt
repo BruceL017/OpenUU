@@ -76,4 +76,29 @@ class DecoderRecoveryTest {
         recovery.onLoss()
         assertEquals(listOf(100L, 110L), requests)
     }
+
+    @Test
+    fun attachingAndSelectingBeforeFirstFrameRequestOnlyOneIdrAndOneRetry() {
+        recovery.awaitReference()
+        recovery.awaitReference()
+        now += 700L
+        recovery.onRetry()
+        recovery.onRetry()
+        assertEquals(listOf(100L, 800L), requests)
+        assertEquals(listOf(700L), delays)
+    }
+
+    @Test
+    fun validIdrBeforeOrAfterSurfaceAttachSuppressesRedundantRequests() {
+        recovery.onQueued(true)
+        recovery.awaitReference()
+        assertTrue(requests.isEmpty())
+        recovery.reset()
+        recovery.awaitReference()
+        recovery.onQueued(true)
+        now += 700L
+        recovery.onRetry()
+        assertEquals(listOf(100L), requests)
+        assertEquals(1, cancellations)
+    }
 }

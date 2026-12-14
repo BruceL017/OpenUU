@@ -89,4 +89,18 @@ class RelayBudgetTest {
         assertTrue(net.record(11, 115L).requestKeyframe)
         assertEquals(medium, net.state.budget)
     }
+
+    @Test
+    fun autoKeepsAStableTierAcrossShortRttFluctuations() {
+        val auto = StreamQualityPreset.AUTO
+        val fast = auto.resolveForLink("wan_direct", 50)
+        val normal = auto.resolveForLink("wan_direct", 80)
+        assertEquals(fast, auto.resolveForLink("wan_direct", 67, fast))
+        assertEquals(normal, auto.resolveForLink("wan_direct", 55, normal))
+        assertEquals(normal, auto.resolveForLink("wan_direct", 80, fast))
+        val relay = auto.resolveForLink("wan_relay", 155)
+        assertEquals(relay, auto.resolveForLink("wan_relay", 168, relay))
+        assertEquals(1300, auto.resolveForLink("wan_relay", 285, relay).maxBitrateKbps)
+        assertEquals(high, StreamQualityPreset.HIGH.resolveForLink("wan_relay", 300, relay))
+    }
 }

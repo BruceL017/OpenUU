@@ -23,7 +23,7 @@ final class HostAudioStreamer: NSObject, SCStreamOutput, @unchecked Sendable {
     // Desired state (guarded by `audioQueue`)
     private var isEnabled: Bool = true
     private var muteHostSpeakers: Bool = true
-    private var networkTier: StreamNetworkTier = .lan
+    private var desiredBitrate = StreamNetworkTier.lan.audioBitrate()
     private var wantFullDesktop: Bool = false
     private var wantBundleIDs: Set<String> = []
     private var generation: UInt64 = 0
@@ -75,10 +75,11 @@ final class HostAudioStreamer: NSObject, SCStreamOutput, @unchecked Sendable {
         }
     }
 
-    func setNetworkTier(_ tier: StreamNetworkTier) {
+    func setNetworkTier(_ tier: StreamNetworkTier, videoBudget: RelayStreamBudget? = nil) {
+        let bitrate = tier.audioBitrate(videoBudget: videoBudget)
         audioQueue.async { [weak self] in
-            guard let self, self.networkTier != tier else { return }
-            self.networkTier = tier
+            guard let self, self.desiredBitrate != bitrate else { return }
+            self.desiredBitrate = bitrate
             self.updateEncoderBitrateOnQueue()
         }
     }
@@ -502,11 +503,6 @@ final class HostAudioStreamer: NSObject, SCStreamOutput, @unchecked Sendable {
 
     private func updateEncoderBitrateOnQueue() {
         guard let conv = aacEncoder else { return }
-        let desiredBitrate: Int = switch networkTier {
-        case .lan: 128_000
-        case .wanDirect: 96_000
-        case .wanRelay: 64_000
-        }
         guard desiredBitrate != activeBitrate else { return }
         conv.bitRate = desiredBitrate
         activeBitrate = desiredBitrate
