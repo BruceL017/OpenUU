@@ -9,6 +9,73 @@ import org.junit.Test
 class RelayBudgetTest {
     private val high = StreamQualityPreset.HIGH.resolveForLink("wan_relay", 60)
     private val medium = ControlEvent.RelayBudget(1600, 25, 3200)
+    private val lockedClient = ControlEvent.StreamQuality(5, 2560, 60, 8500, false)
+
+    @Test
+    fun lockedRequestIsPersistentAndIndependentOfLinkAndRtt() {
+        val locked = StreamQualityPreset.LOCKED
+        assertEquals(locked, StreamQualityPreset.fromModeCode(5))
+        assertEquals(locked, StreamQualityPreset.fromPref("locked"))
+        assertEquals(StreamQualityPreset.AUTO, StreamQualityPreset.fromModeCode(6))
+        assertEquals(StreamQualityPreset.HIGH, StreamQualityPreset.fromPref("high"))
+        for (path in listOf("lan", "wan_direct", "wan_relay")) {
+            assertEquals(ResolvedStreamQuality(5, 2560, 60, 8500, false), locked.resolveForLink(path, 500, high))
+        }
+    }
+
+    @Test
+    fun lockedClientKeepsDetailAcrossBudgetsCongestionAndMigration() {
+        val net = HostCongestion()
+        fun stream() = net.state.resolve(StreamQualityPreset.AUTO, lockedClient, 480)
+        val weak = ControlEvent.RelayBudget(480, 6, 175)
+        assertEquals(2560, stream().maxLongEdge)
+        net.setLinkMode("wan_relay")
+        net.setBudget(weak)
+        assertEquals(ResolvedStreamQuality(5, 2560, 6, 175, false), stream())
+        net.setLinkMode("wan_direct")
+        assertEquals(8500, stream().maxBitrateKbps)
+        assertTrue(net.setBudget(medium, locked = true))
+        assertEquals(ResolvedStreamQuality(5, 2560, 25, 3200, false), stream())
+        assertTrue(net.setBudget(ControlEvent.RelayBudget(0, 0, 0), locked = true))
+        net.record(1, 100L)
+        net.record(1, 1100L)
+        assertEquals(2560, stream().maxLongEdge)
+        assertTrue(stream().maxFps < 60)
+        assertTrue(stream().maxBitrateKbps < 8500)
+        net.setLinkMode("lan")
+        assertEquals(ResolvedStreamQuality(5, 2560, 60, 8500, false), stream())
+    }
+
+    @Test
+    fun lockHonorsManualCapsAndCanBeReleasedWithoutReconnecting() {
+        val net = HostCongestion()
+        net.setLinkMode("wan_direct")
+        // Budget can arrive before the control packet.
+        net.setBudget(medium)
+        assertEquals(3200, net.state.resolve(StreamQualityPreset.AUTO, lockedClient, 65).maxBitrateKbps)
+        net.setLinkMode("wan_relay")
+        net.setBudget(ControlEvent.RelayBudget(480, 6, 175))
+        val auto = ControlEvent.StreamQuality(0, 1280, 18, 1300, true)
+        assertEquals(2560, net.state.resolve(StreamQualityPreset.LOCKED, auto, 500).maxLongEdge)
+        assertEquals(1280, net.state.resolve(StreamQualityPreset.SMOOTH, lockedClient, 500).maxLongEdge)
+        val limited = lockedClient.copy(maxLongEdge = 1600, maxFps = 4, hevcUnsupported = true)
+        assertEquals(
+            ResolvedStreamQuality(5, 1600, 4, 175, false),
+            net.state.resolve(StreamQualityPreset.BALANCED, limited, 500)
+        )
+        val original = lockedClient.copy(qualityMode = 1)
+        assertEquals(480, net.state.resolve(StreamQualityPreset.AUTO, original, 500).maxLongEdge)
+        assertEquals(480, net.state.resolve(StreamQualityPreset.AUTO, auto, 500).maxLongEdge)
+    }
+
+    @Test
+    fun lockSpendsTheBitrateOnFewerFramesForLargerScreens() {
+        assertEquals(1, lockedFrameRate(2560, 1440, 100_000, 60))
+        assertEquals(16, lockedFrameRate(2560, 1440, 5_000_000, 60))
+        assertEquals(30, lockedFrameRate(1080, 1920, 5_000_000, 60))
+        assertEquals(6, lockedFrameRate(1920, 1080, 5_000_000, 6))
+        assertEquals(60, lockedFrameRate(960, 540, 8_500_000, 60))
+    }
 
     @Test
     fun relayLimitsManualQualityWithoutChangingTheOriginal() {

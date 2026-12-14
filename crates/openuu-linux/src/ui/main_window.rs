@@ -888,7 +888,7 @@ impl MainWindow {
                 self.device_book.upsert(target, alias, pin, "", "");
                 self.refresh_device_book(None);
                 let win_ctrl =
-                    SessionWindowController::present(&self.app, session, self.prefs.borrow().clone());
+                    SessionWindowController::present(&self.app, session, self.prefs.clone());
                 self.active_sessions.borrow_mut().push(win_ctrl);
             }
             Err(err) => {

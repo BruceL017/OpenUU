@@ -206,7 +206,8 @@ class AndroidHostService : Service(), NativeCallbackListener {
         val fps: Int,
         val bitrateBps: Int,
         val preferHevc: Boolean,
-        val qualityBadge: String
+        val qualityBadge: String,
+        val locked: Boolean
     )
 
     private val congestionDecayRunnable = object : Runnable {
@@ -898,8 +899,10 @@ class AndroidHostService : Service(), NativeCallbackListener {
                 }
             }
             is ControlEvent.RelayBudget -> {
-                if (congestion.setBudget(evt)) {
-                    mainHandler.removeCallbacks(congestionDecayRunnable)
+                val locked = hostQualityPreset == StreamQualityPreset.LOCKED ||
+                    clientQuality?.qualityMode == StreamQualityPreset.LOCKED.modeCode
+                if (congestion.setBudget(evt, locked)) {
+                    if (congestion.state.isRelay) mainHandler.removeCallbacks(congestionDecayRunnable)
                     serviceScope.launch(Dispatchers.IO) { applyEffectiveStreamParams("relay_budget") }
                 }
             }
@@ -1017,52 +1020,19 @@ class AndroidHostService : Service(), NativeCallbackListener {
     }
 
     private fun computeEffectiveStreamParams(): EffectiveHostStreamParams {
-        val network = congestion.state
-        val mode = network.linkMode
-        val hostResolved = hostQualityPreset.resolveForLink(mode, currentRttMs)
-        var maxEdge = if (hostResolved.maxLongEdge > 0) hostResolved.maxLongEdge else 1920
-        var fps = if (hostResolved.maxFps > 0) hostResolved.maxFps else 45
-        var kbps = if (hostResolved.maxBitrateKbps > 0) hostResolved.maxBitrateKbps else 4500
-        var preferHevc = hostResolved.preferHevc
-
-        val cq = clientQuality
-        if (cq != null) {
-            if (cq.maxLongEdge > 0) maxEdge = minOf(maxEdge, cq.maxLongEdge)
-            if (cq.maxFps > 0) fps = minOf(fps, cq.maxFps)
-            if (cq.maxBitrateKbps > 0) kbps = minOf(kbps, cq.maxBitrateKbps)
-            preferHevc = preferHevc || cq.preferHevc
-        }
-
-        when (network.level) {
-            1 -> {
-                maxEdge = minOf(maxEdge, 1280)
-                fps = minOf(fps, 30)
-                kbps = minOf(kbps, (kbps * 0.68).toInt().coerceAtLeast(650))
-                preferHevc = true
-            }
-            2, 3 -> {
-                maxEdge = minOf(maxEdge, 960)
-                fps = minOf(fps, 24)
-                kbps = minOf(kbps, (kbps * 0.48).toInt().coerceAtLeast(450))
-                preferHevc = true
-            }
-        }
-
-        // Highest-priority outer guard: never emit HEVC to a client that reports no HEVC decoder,
-        // even during low-quality presets or congestion fallback.
-        if (cq?.hevcUnsupported == true) {
-            preferHevc = false
-        }
-
-        val requested = hostResolved.copy(
-            maxLongEdge = maxEdge.coerceIn(720, 2560),
-            maxFps = fps.coerceIn(if (network.isRelay) 15 else 20, 60),
-            maxBitrateKbps = kbps.coerceIn(380, 12_000)
-        )
-        val limited = network.budget?.limit(mode, requested) ?: requested
-        val clampedEdge = limited.maxLongEdge
-        val clampedFps = limited.maxFps
-        val clampedBps = limited.maxBitrateKbps * 1000
+        val stream = congestion.state.resolve(hostQualityPreset, clientQuality, currentRttMs)
+        val preset = StreamQualityPreset.fromModeCode(stream.qualityMode)
+        val locked = preset == StreamQualityPreset.LOCKED
+        val clampedEdge = stream.maxLongEdge
+        val clampedBps = stream.maxBitrateKbps.coerceAtLeast(if (locked) 100 else 350) * 1000
+        // Enhanced windows each have a different size. The daemon applies their
+        // frame limits once it knows the actual aligned encoder dimensions.
+        val clampedFps = if (locked && activeHostMode == AndroidHostMode.BASIC_FULLSCREEN) {
+            val (width, height) = ScreenCaptureEncoder.computeAlignedEncodeSize(
+                nominalBasicWidth, nominalBasicHeight, clampedEdge.coerceAtMost(1920)
+            )
+            lockedFrameRate(width, height, clampedBps, stream.maxFps)
+        } else stream.maxFps
 
         val resTag = when {
             clampedEdge >= 2200 -> "2K"
@@ -1071,19 +1041,13 @@ class AndroidHostService : Service(), NativeCallbackListener {
             clampedEdge >= 1200 -> "720P"
             else -> "540P"
         }
-        val modePrefix = if (hostQualityPreset != StreamQualityPreset.AUTO) {
-            hostQualityPreset.shortLabel
-        } else if (cq != null && cq.qualityMode != 0) {
-            StreamQualityPreset.fromModeCode(cq.qualityMode).shortLabel
-        } else {
-            L10n.t("quality.auto")
-        }
-        val badge = L10n.t("hsvc.quality_badge", modePrefix, resTag, clampedFps)
+        val badge = L10n.t("hsvc.quality_badge", preset.shortLabel, resTag, clampedFps)
         return EffectiveHostStreamParams(
             maxLongEdge = clampedEdge,
             fps = clampedFps,
             bitrateBps = clampedBps,
-            preferHevc = preferHevc,
+            preferHevc = stream.preferHevc,
+            locked = locked,
             qualityBadge = badge
         )
     }
@@ -1118,6 +1082,7 @@ class AndroidHostService : Service(), NativeCallbackListener {
 
         if (activeHostMode == AndroidHostMode.ENHANCED_MULTI_WINDOW) {
             privClient?.updateStreamQuality(
+                locked = params.locked,
                 maxLongEdge = params.maxLongEdge,
                 fps = params.fps,
                 bitrateBps = params.bitrateBps,
@@ -1189,6 +1154,7 @@ class AndroidHostService : Service(), NativeCallbackListener {
             if (isFullMirror) {
                 val (physW, physH, dpi) = queryDisplayMetrics()
                 client.openWindow(
+                    locked = params.locked,
                     bundleId = bundleId,
                     width = physW,
                     height = physH,
@@ -1201,6 +1167,7 @@ class AndroidHostService : Service(), NativeCallbackListener {
             } else {
                 val baseDpi = WirelessAdbActivator.loadVirtualWindowScale(applicationContext).baseDpi
                 client.openWindow(
+                    locked = params.locked,
                     bundleId = bundleId,
                     width = ren.onekb.openuu.priv.OpenUUPrivServer.DEFAULT_APP_WINDOW_WIDTH,
                     height = ren.onekb.openuu.priv.OpenUUPrivServer.DEFAULT_APP_WINDOW_HEIGHT,

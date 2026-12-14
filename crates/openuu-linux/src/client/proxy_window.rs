@@ -28,6 +28,7 @@ use crate::i18n::tr;
 use crate::keycode::{build_client_modifiers, MOD_CMD, MOD_CTRL};
 use crate::models::{
     KeyboardInputMode, LinuxPrefs, RemoteAppSummary, WindowTopologyItem, FULL_DESKTOP_WINDOW_ID,
+    LOCKED_ORIGINAL,
 };
 
 struct ChildOverlayEntry {
@@ -41,6 +42,7 @@ struct ActiveProxyWindow {
     main_picture: gtk4::Picture,
     popup_fixed: gtk4::Fixed,
     telemetry_label: gtk4::Label,
+    quality_dd: gtk4::DropDown,
     host_screen_btn: gtk4::ToggleButton,
     updating_screen_btn: Rc<Cell<bool>>,
     raw_kb_btn: gtk4::ToggleButton,
@@ -70,7 +72,7 @@ impl SessionWindowController {
     pub fn present(
         app: &gtk4::Application,
         session: Arc<RemotePeerSession>,
-        prefs: LinuxPrefs,
+        prefs: Rc<RefCell<LinuxPrefs>>,
     ) -> Rc<Self> {
         let library_win = gtk4::Window::builder()
             .application(app)
@@ -128,7 +130,7 @@ impl SessionWindowController {
             app: app.clone(),
             session: session.clone(),
             clipboard: ClipboardSyncManager::new(),
-            prefs: Rc::new(RefCell::new(prefs)),
+            prefs,
             library_win: library_win.clone(),
             apps_list_box,
             search_entry: search_entry.clone(),
@@ -584,21 +586,41 @@ impl SessionWindowController {
         telemetry_label.add_css_class("caption");
         telemetry_label.add_css_class("dim-label");
 
-        // Stream quality dropdown: Auto / Original / Balanced / Smooth / Low
-        let quality_labels = [
-            tr("画质: 自动", "Quality: Auto"),
-            tr("画质: 原画", "Quality: High"),
-            tr("画质: 均衡", "Quality: Balanced"),
-            tr("画质: 流畅", "Quality: Smooth"),
-            tr("画质: 省流", "Quality: Saver"),
+        // Display order is independent of the wire IDs saved in preferences.
+        let quality_choices = [
+            (0, tr("画质: 自动", "Quality: Auto")),
+            (1, tr("画质: 原画", "Quality: High")),
+            (LOCKED_ORIGINAL, tr("画质: 锁原画", "Quality: Locked Original")),
+            (2, tr("画质: 均衡", "Quality: Balanced")),
+            (3, tr("画质: 流畅", "Quality: Smooth")),
+            (4, tr("画质: 省流", "Quality: Saver")),
         ];
-        let quality_dd = gtk4::DropDown::from_strings(&quality_labels);
+        let quality_dd = gtk4::DropDown::from_strings(&quality_choices.map(|(_, label)| label));
         quality_dd.set_focus_on_click(false);
-        quality_dd.set_selected(self.prefs.borrow().quality_mode.min(4));
+        quality_dd.set_tooltip_text(Some(tr(
+            "锁原画保持分辨率（长边最高 2560 像素），带宽不足时降低帧率。",
+            "Locked Original keeps resolution fixed up to 2560 px and reduces FPS on slow links.",
+        )));
+        let current = self.session.quality_mode();
+        let selected = quality_choices.iter().position(|&(mode, _)| mode == current);
+        quality_dd.set_selected(selected.unwrap_or(0) as u32);
         {
-            let sess = self.session.clone();
+            let weak = Rc::downgrade(self);
             quality_dd.connect_selected_notify(move |dd| {
-                sess.set_quality_mode(dd.selected());
+                let Some(ctrl) = weak.upgrade() else { return };
+                let index = dd.selected();
+                let Some(&(mode, _)) = quality_choices.get(index as usize) else { return };
+                if ctrl.session.quality_mode() == mode {
+                    return;
+                }
+                ctrl.session.set_quality_mode(mode);
+                ctrl.prefs.borrow_mut().quality_mode = mode;
+                ctrl.prefs.borrow().save();
+                for window in ctrl.proxy_windows.borrow().values() {
+                    if window.quality_dd.selected() != index {
+                        window.quality_dd.set_selected(index);
+                    }
+                }
             });
         }
 
@@ -831,6 +853,7 @@ impl SessionWindowController {
                 main_picture,
                 popup_fixed,
                 telemetry_label,
+                quality_dd,
                 host_screen_btn,
                 updating_screen_btn,
                 raw_kb_btn,

@@ -6,6 +6,7 @@ use crate::i18n::AppLanguage;
 
 pub const FULL_DESKTOP_BUNDLE_ID: &str = "__openuu_full_desktop__";
 pub const FULL_DESKTOP_WINDOW_ID: u32 = 0x7FFF_FF00;
+pub const LOCKED_ORIGINAL: u32 = 5;
 
 pub const VIDEO_CODEC_H264: u8 = 1;
 pub const VIDEO_CODEC_HEVC: u8 = 2;
@@ -41,7 +42,7 @@ impl StreamNetworkTier {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientStreamQualityConfig {
-    pub mode: u32, // 0=Auto, 1=High, 2=Balanced, 3=Smooth, 4=Low
+    pub mode: u32, // 0=Auto, 1=High, 2=Balanced, 3=Smooth, 4=Low, 5=Locked Original
     pub max_long_edge: u32,
     pub max_fps: u32,
     pub max_bitrate_kbps: u32,
@@ -62,6 +63,22 @@ impl Default for ClientStreamQualityConfig {
     }
 }
 
+impl ClientStreamQualityConfig {
+    pub fn preset(mode: u32) -> Self {
+        match mode {
+            LOCKED_ORIGINAL => Self {
+                mode,
+                max_long_edge: 2560,
+                max_fps: 60,
+                max_bitrate_kbps: 8500,
+                ..Self::default()
+            },
+            0..=4 => Self { mode, ..Self::default() },
+            _ => Self::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct RelayBudget {
     pub max_long_edge: u32,
@@ -77,7 +94,9 @@ impl RelayBudget {
                 (a, b) => a.min(b),
             }
         }
-        q.max_long_edge = cap(q.max_long_edge, self.max_long_edge);
+        if q.mode != LOCKED_ORIGINAL {
+            q.max_long_edge = cap(q.max_long_edge, self.max_long_edge);
+        }
         q.max_fps = cap(q.max_fps, self.max_fps);
         q.max_bitrate_kbps = cap(q.max_bitrate_kbps, self.max_bitrate_kbps);
         q

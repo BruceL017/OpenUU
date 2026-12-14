@@ -452,43 +452,23 @@ fun LocalAndroidHostCard(
                     }
                 }
 
-                // Row 3: Host Outgoing Video Quality Selector (Auto / High / Balanced / Smooth / Low)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = tr("host.quality_title"),
                         fontSize = 11.sp,
                         color = SecondaryText
                     )
-                    Surface(
-                        color = ElevatedBg,
-                        shape = RoundedCornerShape(7.dp),
-                        border = BorderStroke(0.5.dp, BorderCol)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            StreamQualityPreset.entries.forEach { preset ->
-                                val selected = hostQualityPreset == preset
-                                Surface(
-                                    onClick = { viewModel.setHostQualityPreset(preset) },
-                                    color = if (selected) PillSelectedBg else Color.Transparent,
-                                    shape = RoundedCornerShape(5.dp)
-                                ) {
-                                    Text(
-                                        text = preset.shortLabel,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) PrimaryText else SecondaryText,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                        }
+                    StreamQualitySelector(
+                        current = hostQualityPreset,
+                        onSelect = viewModel::setHostQualityPreset,
+                        background = ElevatedBg,
+                        selection = PillSelectedBg,
+                        border = BorderCol,
+                        primary = PrimaryText,
+                        secondary = SecondaryText
+                    )
+                    if (hostQualityPreset == StreamQualityPreset.LOCKED) {
+                        Text(hostQualityPreset.detailLabel, color = SecondaryText, fontSize = 11.sp)
                     }
                 }
 

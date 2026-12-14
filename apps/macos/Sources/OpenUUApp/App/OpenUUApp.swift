@@ -1978,6 +1978,7 @@ final class AppState: ObservableObject {
         sess.applyStreamQuality(mode: mode, preferHEVC: preferHEVC)
         let modeLabel: String = switch mode {
         case .high: L10n.t("diag.preset_high_name")
+        case .locked: mode.shortLabel
         case .smooth: L10n.t("diag.preset_smooth_name")
         case .balanced: L10n.t("diag.preset_balanced_name")
         case .auto, .low: L10n.t("diag.preset_auto_name")

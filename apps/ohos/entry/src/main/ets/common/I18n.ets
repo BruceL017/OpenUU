@@ -25,6 +25,16 @@ export const SUPPORTED_LANGUAGES: Array<LanguageOption> = [
 ];
 
 const ZH_CN: Record<string, string> = {
+  'quality.auto': '自动',
+  'quality.auto.detail': '视口动态清晰度',
+  'quality.high': '高清',
+  'quality.high.detail': '极致文字锐度',
+  'quality.balanced': '均衡',
+  'quality.balanced.detail': '清晰与流畅兼顾',
+  'quality.smooth': '流畅',
+  'quality.smooth.detail': '弱网低延迟优先',
+  'quality.locked': '锁原画',
+  'quality.locked.detail': '固定原画分辨率（长边最高 2560 像素），弱网时优先降帧。',
   'app.subtitle': '窗口独立远程 & 自适应触控工作台',
   'nav.remote': '远程控制',
   'nav.devices': '设备列表',
@@ -133,6 +143,16 @@ const ZH_CN: Record<string, string> = {
 };
 
 const ZH_TW: Record<string, string> = {
+  'quality.auto': '自動',
+  'quality.auto.detail': '動態調整清晰度',
+  'quality.high': '高清',
+  'quality.high.detail': '優先顯示銳利文字',
+  'quality.balanced': '均衡',
+  'quality.balanced.detail': '兼顧清晰與流暢',
+  'quality.smooth': '流暢',
+  'quality.smooth.detail': '弱網時優先降低延遲',
+  'quality.locked': '鎖原畫',
+  'quality.locked.detail': '固定原畫解析度（長邊最高 2560 像素），網路不穩時優先降低幀率。',
   'app.subtitle': '視窗獨立遠端 & 自適應觸控工作台',
   'nav.remote': '遠端控制',
   'nav.devices': '裝置列表',
@@ -157,6 +177,16 @@ const ZH_TW: Record<string, string> = {
 };
 
 const EN: Record<string, string> = {
+  'quality.auto': 'Auto',
+  'quality.auto.detail': 'Adapt to network conditions',
+  'quality.high': 'High',
+  'quality.high.detail': 'Sharper text',
+  'quality.balanced': 'Balanced',
+  'quality.balanced.detail': 'Balance clarity and motion',
+  'quality.smooth': 'Smooth',
+  'quality.smooth.detail': 'Low latency on slow connections',
+  'quality.locked': 'Locked Original',
+  'quality.locked.detail': 'Keep the original resolution (up to 2560 px on the long edge) and lower the frame rate on slow connections.',
   'app.subtitle': 'Single-Window Remote & Adaptive Touch Workbench',
   'nav.remote': 'Remote Control',
   'nav.devices': 'Devices',
@@ -265,6 +295,8 @@ const EN: Record<string, string> = {
 };
 
 const JA: Record<string, string> = {
+  'quality.locked': '解像度固定',
+  'quality.locked.detail': '元の解像度（長辺最大 2560 ピクセル）を維持し、回線が遅いときはフレームレートを下げます。',
   'nav.remote': 'リモート制御',
   'nav.devices': 'デバイス一覧',
   'nav.diag': '回線診断',
@@ -280,6 +312,8 @@ const JA: Record<string, string> = {
 };
 
 const KO: Record<string, string> = {
+  'quality.locked': '원본 고정',
+  'quality.locked.detail': '원본 해상도(긴 변 최대 2560픽셀)를 유지하고 연결이 느리면 프레임 속도를 낮춥니다.',
   'nav.remote': '원격 제어',
   'nav.devices': '기기 목록',
   'nav.diag': '연결 진단',
@@ -295,6 +329,8 @@ const KO: Record<string, string> = {
 };
 
 const DE: Record<string, string> = {
+  'quality.locked': 'Auflösung fixieren',
+  'quality.locked.detail': 'Behält die Originalauflösung bei (lange Seite bis 2560 px) und senkt bei langsamer Verbindung die Bildrate.',
   'nav.remote': 'Fernsteuerung',
   'nav.devices': 'Geräte',
   'nav.diag': 'Verbindungstest',
@@ -306,6 +342,8 @@ const DE: Record<string, string> = {
 };
 
 const ES: Record<string, string> = {
+  'quality.locked': 'Resolución fija',
+  'quality.locked.detail': 'Mantiene la resolución original (hasta 2560 px en el lado largo) y reduce los FPS si la conexión es lenta.',
   'nav.remote': 'Control remoto',
   'nav.devices': 'Dispositivos',
   'nav.diag': 'Diagnóstico',
@@ -317,6 +355,8 @@ const ES: Record<string, string> = {
 };
 
 const FR: Record<string, string> = {
+  'quality.locked': 'Résolution fixe',
+  'quality.locked.detail': 'Conserve la résolution d’origine (jusqu’à 2560 px sur le côté long) et réduit la fréquence d’images si la connexion ralentit.',
   'nav.remote': 'Contrôle à distance',
   'nav.devices': 'Appareils',
   'nav.diag': 'Diagnostic réseau',
@@ -328,6 +368,8 @@ const FR: Record<string, string> = {
 };
 
 const PT_BR: Record<string, string> = {
+  'quality.locked': 'Resolução fixa',
+  'quality.locked.detail': 'Mantém a resolução original (até 2560 px no lado maior) e reduz a taxa de quadros em conexões lentas.',
   'nav.remote': 'Controle Remoto',
   'nav.devices': 'Dispositivos',
   'nav.diag': 'Diagnóstico',
@@ -339,6 +381,8 @@ const PT_BR: Record<string, string> = {
 };
 
 const RU: Record<string, string> = {
+  'quality.locked': 'Фикс. разрешение',
+  'quality.locked.detail': 'Сохраняет исходное разрешение (до 2560 пикс. по длинной стороне) и снижает частоту кадров при медленном соединении.',
   'nav.remote': 'Удалённый доступ',
   'nav.devices': 'Устройства',
   'nav.diag': 'Диагностика сети',

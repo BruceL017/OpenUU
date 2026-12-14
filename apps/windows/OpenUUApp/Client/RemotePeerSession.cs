@@ -139,23 +139,30 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         }
     }
 
+    private void SendQualityPreference(bool hevcSupported)
+    {
+        uint mode = QualityMode;
+        bool locked = mode == StreamQualityModes.Locked;
+        Bridge.SendStreamQuality(
+            qualityMode: mode,
+            maxLongEdge: locked ? (uint)StreamQualityModes.LockedLongEdge : 0u,
+            maxFps: locked ? 60u : 0u,
+            maxBitrateKbps: locked ? 8500u : 0u,
+            preferHevc: !locked && PreferHevc && hevcSupported,
+            hevcUnsupported: !hevcSupported
+        );
+    }
+
     public void ApplyStreamQuality(uint mode, bool preferHevc = true)
     {
-        QualityMode = mode <= 4 ? mode : 0u;
+        QualityMode = StreamQualityModes.Normalize(mode);
         PreferHevc = preferHevc;
         foreach (var win in _proxyWindows.Values)
             win.SetQualityMode(QualityMode);
         if (IsConnected)
         {
             bool hevcSupported = VideoDisplayRenderer.ProbeHevcDecoderSupported();
-            Bridge.SendStreamQuality(
-                qualityMode: QualityMode,
-                maxLongEdge: 0,
-                maxFps: 0,
-                maxBitrateKbps: 0,
-                preferHevc: preferHevc && hevcSupported,
-                hevcUnsupported: !hevcSupported
-            );
+            SendQualityPreference(hevcSupported);
             foreach (var wid in _proxyWindows.Keys.ToList())
                 Bridge.RequestKeyframe(wid);
         }
@@ -287,14 +294,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         {
             if (IsConnected)
             {
-                Bridge.SendStreamQuality(
-                    qualityMode: 0,
-                    maxLongEdge: 0,
-                    maxFps: 0,
-                    maxBitrateKbps: 0,
-                    preferHevc: false,
-                    hevcUnsupported: true
-                );
+                SendQualityPreference(false);
                 if (windowId != 0)
                     Bridge.RequestKeyframe(windowId);
             }
@@ -341,14 +341,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                     Bridge.SendAudioControl(enabled: !_isAudioMuted, muteHost: _muteHostSpeakers);
                     // Send HEVC capability & initial quality preference before RequestAppList / StartSession.
                     bool hevcSupported = VideoDisplayRenderer.ProbeHevcDecoderSupported();
-                    Bridge.SendStreamQuality(
-                        qualityMode: QualityMode,
-                        maxLongEdge: 0,
-                        maxFps: 0,
-                        maxBitrateKbps: 0,
-                        preferHevc: PreferHevc && hevcSupported,
-                        hevcUnsupported: !hevcSupported
-                    );
+                    SendQualityPreference(hevcSupported);
                     if (!hevcSupported)
                         OpenUULogger.Shared.Info("VIDEO", $"[{Alias}] HEVC decoder unavailable; requested H.264 stream from host");
                     Bridge.RequestAppList();

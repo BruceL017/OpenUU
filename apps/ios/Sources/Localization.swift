@@ -635,11 +635,13 @@ enum L10n {
         // Stream Quality & Modes
         "quality.auto": Entry(zhHans: "自动", zhHant: "自動", en: "Auto"),
         "quality.high": Entry(zhHans: "原画", zhHant: "原畫", en: "Original"),
+        "quality.locked": Entry(zhHans: "锁原画", zhHant: "鎖原畫", en: "Locked Original"),
         "quality.balanced": Entry(zhHans: "均衡", zhHant: "均衡", en: "Balanced"),
         "quality.smooth": Entry(zhHans: "流畅", zhHant: "流暢", en: "Smooth"),
         "quality.low": Entry(zhHans: "极速", zhHant: "極速", en: "Fast"),
         "quality.auto.detail": Entry(zhHans: "智能降画质提速（随网络延迟自动调节）", zhHant: "智慧降畫質提速（隨網路延遲自動調節）", en: "Adaptive quality based on network latency"),
         "quality.high.detail": Entry(zhHans: "高清锐利（最高 2560P · 60帧）", zhHant: "高清銳利（最高 2560P · 60fps）", en: "Crisp HD (up to 2560P · 60 FPS)"),
+        "quality.locked.detail": Entry(zhHans: "固定原画分辨率（长边最高 2560 像素），弱网时优先降帧。", zhHant: "固定原畫解析度（長邊最高 2560 像素），網路不穩時優先降低幀率。", en: "Keep the original resolution (up to 2560 px on the long edge) and lower the frame rate on slow connections."),
         "quality.balanced.detail": Entry(zhHans: "清晰均衡（1080P · 45帧）", zhHant: "清晰均衡（1080P · 45fps）", en: "Balanced clarity (1080P · 45 FPS)"),
         "quality.smooth.detail": Entry(zhHans: "降画质省流（720P · 30帧）", zhHant: "降畫質省流（720P · 30fps）", en: "Data saver (720P · 30 FPS)"),
         "quality.low.detail": Entry(zhHans: "弱网超低码率（540P · 24帧）", zhHant: "弱網超低位元率（540P · 24fps）", en: "Ultra-low bitrate (540P · 24 FPS)"),

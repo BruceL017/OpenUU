@@ -11,7 +11,8 @@ import {
   WIRE_MOD_CTRL
 } from '../common/KeyCodeMap';
 import { RemoteSurfaceCanvas } from '../components/RemoteSurfaceCanvas';
-import { FULL_DESKTOP_WINDOW_ID, WindowTopologyItem } from '../model/Models';
+import { tr } from '../common/I18n';
+import { FULL_DESKTOP_WINDOW_ID, QUALITY_LOCKED, QUALITY_MODES, qualityKey, WindowTopologyItem } from '../model/Models';
 import { SessionStore } from '../service/SessionStore';
 
 interface VideoStatsWire {
@@ -35,6 +36,7 @@ struct RemoteWindowPage {
   @State private pageW: number = 1280;
   @State private pageH: number = 800;
   @State private qualityMode: number = 0;
+  @State private prefLang: string = 'auto';
   @State private audioEnabled: boolean = true;
   @State private decodedFrames: number = 0;
   @State private diagLine: string = '';
@@ -91,6 +93,7 @@ struct RemoteWindowPage {
     this.logicalH = win !== null ? win.logicalH : 800;
     this.decodedFrames = win !== null ? win.decodedFrames : 0;
     this.qualityMode = store.prefs.qualityMode;
+    this.prefLang = store.prefs.language;
     this.audioEnabled = store.prefs.audioEnabled;
     this.isTouchDevice = store.isTouchDevice();
     this.childPopovers = store.getChildPopoversForWindow(this.windowId);
@@ -105,13 +108,6 @@ struct RemoteWindowPage {
 
   private isFullDesktop(): boolean {
     return this.windowId === FULL_DESKTOP_WINDOW_ID;
-  }
-
-  private qualityLabel(): string {
-    if (this.qualityMode === 1) return '高清';
-    if (this.qualityMode === 2) return '均衡';
-    if (this.qualityMode === 3) return '流畅';
-    return '自动';
   }
 
   private selectQualityMode(mode: number): void {
@@ -185,30 +181,17 @@ struct RemoteWindowPage {
   @Builder
   private QualityDropdownMenu() {
     Menu() {
-      MenuItem({ content: '自动', labelInfo: '视口动态清晰度' })
-        .selected(this.qualityMode === 0)
-        .selectIcon(true)
-        .onClick(() => {
-          this.selectQualityMode(0);
+      ForEach(QUALITY_MODES, (mode: number) => {
+        MenuItem({
+          content: tr(this.prefLang, qualityKey(mode)),
+          labelInfo: tr(this.prefLang, qualityKey(mode) + '.detail')
         })
-      MenuItem({ content: '高清', labelInfo: '极致文字锐度' })
-        .selected(this.qualityMode === 1)
-        .selectIcon(true)
-        .onClick(() => {
-          this.selectQualityMode(1);
-        })
-      MenuItem({ content: '均衡', labelInfo: '清晰与流畅兼顾' })
-        .selected(this.qualityMode === 2)
-        .selectIcon(true)
-        .onClick(() => {
-          this.selectQualityMode(2);
-        })
-      MenuItem({ content: '流畅', labelInfo: '弱网低延迟优先' })
-        .selected(this.qualityMode === 3)
-        .selectIcon(true)
-        .onClick(() => {
-          this.selectQualityMode(3);
-        })
+          .selected(this.qualityMode === mode)
+          .selectIcon(true)
+          .onClick(() => {
+            this.selectQualityMode(mode);
+          })
+      }, (mode: number) => mode.toString())
     }
   }
 
@@ -370,10 +353,10 @@ struct RemoteWindowPage {
         // Quality dropdown menu (matches macOS handleQualityMenu NSMenu)
         Button({ type: ButtonType.Capsule }) {
           Row({ space: 4 }) {
-            Text(this.qualityLabel())
+            Text(tr(this.prefLang, qualityKey(this.qualityMode)))
               .fontSize(11)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.qualityMode === 1 ? '#7DB8FF' : 'rgba(255, 255, 255, 0.92)')
+              .fontColor(this.qualityMode === 1 || this.qualityMode === QUALITY_LOCKED ? '#7DB8FF' : 'rgba(255, 255, 255, 0.92)')
             SymbolGlyph($r('sys.symbol.chevron_down'))
               .fontSize(9)
               .fontWeight(FontWeight.Bold)

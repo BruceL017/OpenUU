@@ -27,7 +27,7 @@ use crate::media::video_encoder::{
 use crate::models::{
     ClientStreamQualityConfig, ControlEvent, LinuxPrefs, RelayBudget, RemoteAppSummary,
     RemoteAppWindowBrief, StreamNetworkTier, WindowTopologyItem, FULL_DESKTOP_BUNDLE_ID,
-    FULL_DESKTOP_WINDOW_ID,
+    FULL_DESKTOP_WINDOW_ID, LOCKED_ORIGINAL,
 };
 use crate::ui::main_window::HostUiController;
 
@@ -110,14 +110,24 @@ impl HostActiveSession {
     }
 
     fn set_relay_budget(&mut self, budget: RelayBudget) {
-        if self.network_tier == StreamNetworkTier::WanRelay && self.relay_budget != budget {
+        // The same callback also reports constrained direct paths. Keep that
+        // sample for a later switch into locked mode without changing other presets.
+        if self.network_tier != StreamNetworkTier::Lan && self.relay_budget != budget {
             self.relay_budget = budget;
-            self.clear_backoff();
+            if self.uses_transport_budget() {
+                self.clear_backoff();
+            }
         }
     }
 
+    fn uses_transport_budget(&self) -> bool {
+        self.network_tier == StreamNetworkTier::WanRelay
+            || (self.network_tier == StreamNetworkTier::WanDirect
+                && self.quality.mode == LOCKED_ORIGINAL)
+    }
+
     fn effective_quality(&self) -> ClientStreamQualityConfig {
-        if self.network_tier == StreamNetworkTier::WanRelay {
+        if self.uses_transport_budget() {
             self.relay_budget.limit(self.quality)
         } else {
             self.quality
@@ -145,7 +155,7 @@ impl HostActiveSession {
     fn record_congestion(&mut self, window_id: u32, now: Instant) {
         // Recovery is per window. The bitrate budget is shared across the session.
         self.pending_keyframes.insert(window_id);
-        if self.relay_budget != RelayBudget::default() {
+        if self.uses_transport_budget() && self.relay_budget != RelayBudget::default() {
             return; // The transport already reduced the relay budget.
         }
         self.last_congestion_at = Some(now);
@@ -397,6 +407,9 @@ impl HostSessionCoordinator {
                         prefer_hevc,
                         hevc_unsupported,
                     };
+                    if sess.uses_transport_budget() && sess.relay_budget != RelayBudget::default() {
+                        sess.clear_backoff();
+                    }
                 }
             }
             ControlEvent::RelayBudget(budget) => {
@@ -1390,11 +1403,15 @@ impl HostSessionCoordinator {
             }
 
             // appsrc caps describe the stream but do not pace live X11 capture.
-            let effective_fps = x11_slots
-                .values()
-                .map(|slot| slot.encoder.params().fps)
-                .max()
-                .unwrap_or(fps);
+            let rates = x11_slots.values().map(|slot| slot.encoder.params().fps);
+            // The capture loop is shared. A fast popup must not drive the
+            // locked full-size stream above its per-frame bandwidth budget.
+            let effective_fps = if quality.mode == LOCKED_ORIGINAL {
+                rates.min()
+            } else {
+                rates.max()
+            }
+            .unwrap_or(fps);
             let frame_budget = Duration::from_micros(1_000_000 / u64::from(effective_fps));
             let elapsed = tick_start.elapsed();
             if elapsed < frame_budget {
@@ -1584,7 +1601,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn relay_budget_limits_all_presets_and_resets_without_mutating_client_quality() {
+    fn relay_budget_limits_adaptive_presets_and_resets_without_mutating_client_quality() {
         let event = serde_json::from_str::<ControlEvent>(
             r#"{"type":"relay_budget","max_long_edge":1600,"max_fps":25,"max_bitrate_kbps":3200}"#,
         )
@@ -1641,10 +1658,15 @@ mod tests {
         let p = params(&session, false);
         assert_eq!((p.enc_w, p.fps, p.bitrate_kbps), (960, 15, 500));
         session.set_network_tier(StreamNetworkTier::WanDirect);
-        session.set_relay_budget(budget);
         assert_eq!(session.relay_budget, RelayBudget::default());
+        session.set_relay_budget(budget);
         assert_eq!(session.effective_quality(), session.quality);
+        session.quality = ClientStreamQualityConfig::preset(LOCKED_ORIGINAL);
+        assert_eq!(session.effective_quality().max_long_edge, 2560);
+        assert_eq!(session.effective_quality().max_fps, 25);
+        assert_eq!(session.effective_quality().max_bitrate_kbps, 3200);
         session.set_network_tier(StreamNetworkTier::WanRelay);
+        assert_eq!(session.effective_quality(), session.quality);
         session.set_relay_budget(budget);
         session.set_relay_budget(RelayBudget::default());
         assert_eq!(session.effective_quality(), session.quality);

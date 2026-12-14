@@ -30,6 +30,8 @@ internal val l10nStrings_ru: Map<String, String> = buildMap(520) {
     put("quality.auto.detail", "Адаптивное качество (подстраивается под задержку)")
     put("quality.high", "Оригинал")
     put("quality.high.detail", "Чёткое HD (до 2560p · 60 FPS)")
+    put("quality.locked", "Фикс.")
+    put("quality.locked.detail", "Сохраняет исходное разрешение и снижает частоту кадров при нехватке пропускной способности.")
     put("quality.balanced", "Баланс")
     put("quality.balanced.detail", "Баланс чёткости (1080p · 45 FPS)")
     put("quality.smooth", "Плавно")

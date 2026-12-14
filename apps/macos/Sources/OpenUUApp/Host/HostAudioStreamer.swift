@@ -16,6 +16,7 @@ final class HostAudioStreamer: NSObject, SCStreamOutput, @unchecked Sendable {
     private static let targetChannels: AVAudioChannelCount = 2
     private static let aacFrameSamples: Int = 1024
 
+    private let audioQueueKey = DispatchSpecificKey<Void>()
     private let audioQueue = DispatchQueue(label: "ren.onekb.openuu.host.audio", qos: .userInteractive)
 
     var onEncodedAudio: ((_ codec: UInt8, _ flags: UInt8, _ channels: UInt8, _ sampleRate: UInt32, _ ptsUS: UInt64, _ data: Data) -> Void)?
@@ -55,6 +56,7 @@ final class HostAudioStreamer: NSObject, SCStreamOutput, @unchecked Sendable {
 
     override init() {
         super.init()
+        audioQueue.setSpecific(key: audioQueueKey, value: ())
         pendingLeft.reserveCapacity(4096)
         pendingRight.reserveCapacity(4096)
     }
@@ -105,20 +107,26 @@ final class HostAudioStreamer: NSObject, SCStreamOutput, @unchecked Sendable {
     }
 
     func stop() {
-        audioQueue.async { [weak self] in
-            guard let self else { return }
-            self.wantFullDesktop = false
-            self.wantBundleIDs.removeAll()
-            self.stopCaptureEnginesOnQueue()
-        }
+        audioQueue.async { [weak self] in self?.stopOnQueue() }
     }
 
     func stopSynchronously() {
-        audioQueue.sync {
-            wantFullDesktop = false
-            wantBundleIDs.removeAll()
-            stopCaptureEnginesOnQueue()
+        // An audio callback can release the final reference during reconnect.
+        // Only this instance's queue may tear down inline; other callers must
+        // still wait for pending work, including on another session's queue.
+        if DispatchQueue.getSpecific(key: audioQueueKey) != nil {
+            stopOnQueue()
+        } else {
+            audioQueue.sync { stopOnQueue() }
         }
+    }
+
+    private func stopOnQueue() {
+        dispatchPrecondition(condition: .onQueue(audioQueue))
+        generation &+= 1 // Reject a pending SCStream start that finishes after stop.
+        wantFullDesktop = false
+        wantBundleIDs.removeAll()
+        stopCaptureEnginesOnQueue()
     }
 
     // MARK: - Capture Engine Orchestration (`audioQueue`)

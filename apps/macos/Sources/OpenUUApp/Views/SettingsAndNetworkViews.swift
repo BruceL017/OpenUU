@@ -184,7 +184,7 @@ struct GeneralSettingsView: View {
                                     }
                                 }
                                 .labelsHidden()
-                                .pickerStyle(.segmented)
+                                .pickerStyle(.menu)
                                 .frame(maxWidth: 420)
                                 Text(state.defaultQualityMode.detailLabel)
                                     .font(.system(size: 11))

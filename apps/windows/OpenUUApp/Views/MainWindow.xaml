@@ -1354,15 +1354,16 @@
                                 <TextBlock Text="{DynamicResource L_sec_capture_title}" FontSize="14.5" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,14" />
 
                                 <StackPanel Margin="0,0,0,12">
-                                    <StackPanel Orientation="Horizontal">
+                                    <WrapPanel Orientation="Horizontal">
                                         <TextBlock Text="{DynamicResource L_sec_default_quality_label}" MinWidth="132" Margin="0,0,8,0" VerticalAlignment="Center" FontSize="13" Foreground="{StaticResource TextPrimary}" />
                                         <Button x:Name="QualityAutoBtn" Content="{DynamicResource L_quality_auto}" Margin="0,0,6,0" Padding="11,6" Click="QualityAutoBtn_Click" />
                                         <Button x:Name="QualityHighBtn" Content="{DynamicResource L_quality_high}" Margin="0,0,6,0" Padding="11,6" Click="QualityHighBtn_Click" />
+                                        <Button x:Name="QualityLockedBtn" Content="{DynamicResource L_quality_locked}" Margin="0,0,6,0" Padding="11,6" Click="QualityLockedBtn_Click" />
                                         <Button x:Name="QualityBalancedBtn" Content="{DynamicResource L_quality_balanced}" Margin="0,0,6,0" Padding="11,6" Click="QualityBalancedBtn_Click" />
                                         <Button x:Name="QualitySmoothBtn" Content="{DynamicResource L_quality_smooth}" Margin="0,0,6,0" Padding="11,6" Click="QualitySmoothBtn_Click" />
                                         <Button x:Name="QualityLowBtn" Content="{DynamicResource L_quality_low}" Padding="11,6" Click="QualityLowBtn_Click" />
-                                    </StackPanel>
-                                    <TextBlock x:Name="DefaultQualityDetailText" Margin="140,4,0,0" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
+                                    </WrapPanel>
+                                    <TextBlock x:Name="DefaultQualityDetailText" TextWrapping="Wrap" Margin="140,4,0,0" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
                                 </StackPanel>
 
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,12">

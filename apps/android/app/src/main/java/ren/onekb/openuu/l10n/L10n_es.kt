@@ -30,6 +30,8 @@ internal val l10nStrings_es: Map<String, String> = buildMap(520) {
     put("quality.auto.detail", "Calidad adaptativa inteligente (se ajusta a la latencia)")
     put("quality.high", "Original")
     put("quality.high.detail", "HD nítido (hasta 2560p · 60fps)")
+    put("quality.locked", "Fija")
+    put("quality.locked.detail", "Mantiene la resolución original y reduce los fps si baja el ancho de banda.")
     put("quality.balanced", "Equilibrado")
     put("quality.balanced.detail", "Nitidez equilibrada (1080p · 45fps)")
     put("quality.smooth", "Fluido")

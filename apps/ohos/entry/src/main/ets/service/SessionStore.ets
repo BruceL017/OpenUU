@@ -25,6 +25,7 @@ import {
   HostScreenPowerInfo,
   IdentitySnapshot,
   LinkDiagSummary,
+  QUALITY_LOCKED,
   RemoteAppSummary,
   RemoteAppWindowBrief,
   SavedDevice,
@@ -797,12 +798,13 @@ export class SessionStore {
     if (!this.connected) {
       return;
     }
+    const locked = this.prefs.qualityMode === QUALITY_LOCKED;
     OpenUUNative.sendStreamQuality(
       this.prefs.qualityMode,
-      0,
-      0,
-      0,
-      this.prefs.preferHevc && !this.hevcUnsupported,
+      locked ? 2560 : 0,
+      locked ? 60 : 0,
+      locked ? 8500 : 0,
+      !locked && this.prefs.preferHevc && !this.hevcUnsupported,
       this.hevcUnsupported
     );
     OpenUUNative.sendAudioControl(this.prefs.audioEnabled, this.prefs.muteHostSpeaker);

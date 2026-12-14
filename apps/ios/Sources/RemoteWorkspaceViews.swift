@@ -1939,7 +1939,7 @@ private struct SessionControlSheet: View {
                     .buttonStyle(.plain)
                 }
 
-                // Stream Quality Selector (Auto / High / Balanced / Smooth / Low)
+                // Keep all quality labels readable in narrow sheets and longer locales.
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text(L10n.t("ws.quality_header"))
@@ -1963,12 +1963,15 @@ private struct SessionControlSheet: View {
                         }
                     }
 
-                    Picker(L10n.t("ws.quality_picker"), selection: $viewModel.streamQualityPreset) {
+                    let qualityPicker = Picker(L10n.t("ws.quality_picker"), selection: $viewModel.streamQualityPreset) {
                         ForEach(StreamQualityPreset.allCases) { preset in
                             Text(preset.shortLabel).tag(preset)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    ViewThatFits(in: .horizontal) {
+                        qualityPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+                        qualityPicker.pickerStyle(.menu)
+                    }
 
                     Text(viewModel.streamQualityPreset.detailLabel)
                         .font(.system(size: 11))

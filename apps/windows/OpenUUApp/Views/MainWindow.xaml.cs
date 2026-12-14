@@ -371,12 +371,14 @@ public partial class MainWindow : Window
 
             QualityAutoBtn.Style = (Style)FindResource(_state.DefaultQualityMode == 0 ? "PrimaryButtonStyle" : "SecondaryButtonStyle");
             QualityHighBtn.Style = (Style)FindResource(_state.DefaultQualityMode == 1 ? "PrimaryButtonStyle" : "SecondaryButtonStyle");
+            QualityLockedBtn.Style = (Style)FindResource(_state.DefaultQualityMode == StreamQualityModes.Locked ? "PrimaryButtonStyle" : "SecondaryButtonStyle");
             QualityBalancedBtn.Style = (Style)FindResource(_state.DefaultQualityMode == 2 ? "PrimaryButtonStyle" : "SecondaryButtonStyle");
             QualitySmoothBtn.Style = (Style)FindResource(_state.DefaultQualityMode == 3 ? "PrimaryButtonStyle" : "SecondaryButtonStyle");
             QualityLowBtn.Style = (Style)FindResource(_state.DefaultQualityMode == 4 ? "PrimaryButtonStyle" : "SecondaryButtonStyle");
             DefaultQualityDetailText.Text = _state.DefaultQualityMode switch
             {
                 1 => L10n.T("quality.high.detail"),
+                StreamQualityModes.Locked => L10n.T("quality.locked.detail"),
                 2 => L10n.T("quality.balanced.detail"),
                 3 => L10n.T("quality.smooth.detail"),
                 4 => L10n.T("quality.low.detail"),
@@ -2222,6 +2224,7 @@ public partial class MainWindow : Window
 
     private void QualityAutoBtn_Click(object sender, RoutedEventArgs e) => _state.DefaultQualityMode = 0;
     private void QualityHighBtn_Click(object sender, RoutedEventArgs e) => _state.DefaultQualityMode = 1;
+    private void QualityLockedBtn_Click(object sender, RoutedEventArgs e) => _state.DefaultQualityMode = StreamQualityModes.Locked;
     private void QualityBalancedBtn_Click(object sender, RoutedEventArgs e) => _state.DefaultQualityMode = 2;
     private void QualitySmoothBtn_Click(object sender, RoutedEventArgs e) => _state.DefaultQualityMode = 3;
     private void QualityLowBtn_Click(object sender, RoutedEventArgs e) => _state.DefaultQualityMode = 4;
@@ -3047,7 +3050,7 @@ public partial class MainWindow : Window
 
         // Evenly spaced presets: equal-width cells regardless of label length.
         var presets = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1, Columns = 3, Margin = new Thickness(-4, 0, -4, 0) };
-        presets.Children.Add(CreateDiagPresetButton("\uE7F4", L10n.T("diag.btn_lock_high"), evaluated.RecommendHighClarityPreset, 1));
+        presets.Children.Add(CreateDiagPresetButton("\uE7F4", L10n.T("diag.btn_lock_high"), evaluated.RecommendHighClarityPreset, StreamQualityModes.Locked));
         presets.Children.Add(CreateDiagPresetButton("\uE945", L10n.T("diag.btn_smooth_anti_lag"), evaluated.RecommendSmoothPreset, 3));
         presets.Children.Add(CreateDiagPresetButton("\uE713", L10n.T("diag.btn_auto_balanced"), false, 0));
 

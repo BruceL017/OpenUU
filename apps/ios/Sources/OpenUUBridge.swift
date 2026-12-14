@@ -370,6 +370,7 @@ struct ResolvedStreamQuality: Equatable, Sendable {
 enum StreamQualityPreset: String, CaseIterable, Identifiable, Sendable {
     case auto = "auto"
     case high = "high"
+    case locked = "locked"
     case balanced = "balanced"
     case smooth = "smooth"
     case low = "low"
@@ -380,6 +381,7 @@ enum StreamQualityPreset: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .auto: return 0
         case .high: return 1
+        case .locked: return 5
         case .balanced: return 2
         case .smooth: return 3
         case .low: return 4
@@ -390,6 +392,7 @@ enum StreamQualityPreset: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .auto: return L10n.t("quality.auto")
         case .high: return L10n.t("quality.high")
+        case .locked: return L10n.t("quality.locked")
         case .balanced: return L10n.t("quality.balanced")
         case .smooth: return L10n.t("quality.smooth")
         case .low: return L10n.t("quality.low")
@@ -400,6 +403,7 @@ enum StreamQualityPreset: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .auto: return L10n.t("quality.auto.detail")
         case .high: return L10n.t("quality.high.detail")
+        case .locked: return L10n.t("quality.locked.detail")
         case .balanced: return L10n.t("quality.balanced.detail")
         case .smooth: return L10n.t("quality.smooth.detail")
         case .low: return L10n.t("quality.low.detail")
@@ -408,8 +412,8 @@ enum StreamQualityPreset: String, CaseIterable, Identifiable, Sendable {
 
     func resolveForLink(linkMode: String, rttMs: UInt32) -> ResolvedStreamQuality {
         switch self {
-        case .high:
-            return ResolvedStreamQuality(qualityMode: 1, maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 8500, preferHEVC: false)
+        case .high, .locked:
+            return ResolvedStreamQuality(qualityMode: modeCode, maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 8500, preferHEVC: false)
         case .balanced:
             return ResolvedStreamQuality(qualityMode: 2, maxLongEdge: 1920, maxFPS: 45, maxBitrateKbps: 3400, preferHEVC: true)
         case .smooth:

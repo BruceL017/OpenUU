@@ -4,6 +4,28 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.0-exp.2] - 2026-12-14
+
+### English
+
+OpenUU v0.12.0-exp.2 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- Select **Locked Original** in a native client to keep the Original resolution when bandwidth falls or a session switches between relay and P2P. The host adjusts frame rate and bitrate. The long edge is capped at 2560 pixels, subject to the source and device limits. Both peers need this update. Choose Original or Auto to return to adaptive resolution.
+- Original quality can probe for more bandwidth using actual video. Locked Original can resume probing even at one frame per second when delivery feedback is steady. macOS also reduces redundant keyframes and fixes a crash during audio teardown.
+- If STUN nodes report conflicting public IPs, the native core uses the remaining probe time to look for two matching IP and port observations.
+- **Known limits.** On a congested mobile relay we observed 2560×1440 at about 1 fps. Compression artifacts, failed direct connections and reconnect timeouts are still possible. The standalone web client keeps its existing quality presets.
+- End active sessions before installing. Android keeps build 1200. macOS packages are development-signed and unnotarized. Windows Beta packages may be unsigned. iOS and HarmonyOS require signing. Verify downloads with SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.2 为自愿安装的 Beta 测试版。正式通道仍为 v0.11.0。
+
+- 原生客户端新增**锁原画**。带宽下降或中继与 P2P 互相切换时，被控端维持原画档分辨率，调整帧率和码率。长边最高 2560 像素，实际尺寸受源画面和设备限制。两端均需更新。选择「原画」或「自动」可恢复自适应分辨率。
+- 「原画」可通过实际视频逐步探测可用带宽。「锁原画」降到每秒 1 帧后，收到持续稳定的回执仍可重新提速。macOS 减少了重复关键帧，并修复了回收音频资源时可能发生的崩溃。
+- 如果不同 STUN 节点返回的公网 IP 不一致，原生核心会在剩余探测时间内优先选择两个节点都确认的相同公网 IP 和端口。
+- **已知限制。** 在拥堵的移动网络中继上，实测曾出现 2560×1440、每秒约 1 帧。仍可能出现压缩失真、直连失败及重连超时。独立网页端保留原有画质选项。
+- 安装前请结束远控会话。Android 沿用构建号 1200。macOS 使用开发签名，未经公证。Windows 测试包可能未签名。iOS 与鸿蒙安装前需要签名。可使用 SHA256SUMS.txt 校验下载文件。
+
 ## [v0.12.0-exp.1] - 2026-12-14
 
 ### English

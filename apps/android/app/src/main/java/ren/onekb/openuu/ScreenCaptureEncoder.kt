@@ -70,7 +70,7 @@ class ScreenCaptureEncoder(
 
     private val running = AtomicBoolean(false)
     private val pendingSyncRequest = AtomicBoolean(false)
-    private val activeBitrate = AtomicInteger(bitrateBps.coerceIn(350_000, 12_000_000))
+    private val activeBitrate = AtomicInteger(bitrateBps.coerceIn(100_000, 12_000_000))
 
     @Volatile
     var activeCodecType: Int = CODEC_H264
@@ -132,7 +132,7 @@ class ScreenCaptureEncoder(
     }
 
     fun updateBitrate(newBitrateBps: Int) {
-        val clamped = newBitrateBps.coerceIn(350_000, 12_000_000)
+        val clamped = newBitrateBps.coerceIn(100_000, 12_000_000)
         if (activeBitrate.getAndSet(clamped) == clamped) return
         val enc = encoder ?: return
         runCatching {
@@ -196,7 +196,7 @@ class ScreenCaptureEncoder(
                             setInteger(MediaFormat.KEY_BIT_RATE, activeBitrate.get())
                             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3)
-                            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 180_000L)
+                            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, maxOf(180_000L, 1_000_000L / fps.coerceAtLeast(1)))
                             // Cap VSync frame ingestion on 90Hz/120Hz phones so encoder respects target FPS & bitrate!
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                                 setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat())

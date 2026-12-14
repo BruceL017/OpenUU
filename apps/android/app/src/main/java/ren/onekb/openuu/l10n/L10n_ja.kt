@@ -30,6 +30,8 @@ internal val l10nStrings_ja: Map<String, String> = buildMap(520) {
     put("quality.auto.detail", "回線遅延に合わせて画質を自動調整")
     put("quality.high", "オリジナル")
     put("quality.high.detail", "高精細 HD（最大 2560p · 60fps）")
+    put("quality.locked", "画質固定")
+    put("quality.locked.detail", "元の解像度を維持し、帯域が不足するとフレームレートを下げます。")
     put("quality.balanced", "バランス")
     put("quality.balanced.detail", "高画質バランス（1080p · 45fps）")
     put("quality.smooth", "スムーズ")

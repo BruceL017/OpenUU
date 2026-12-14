@@ -84,6 +84,7 @@ struct DirectBacklog {
     previous_tx: u64,
     checkpoint: Option<(Instant, u64)>,
     startup_until: Option<Instant>,
+    startup_burst: Option<(u64, Instant)>,
 }
 
 impl DirectBacklog {
@@ -96,6 +97,13 @@ impl DirectBacklog {
         if self.written_through == 0 && frame.is_keyframe() {
             let grace_ms = rtt_ms.saturating_mul(3).saturating_add(60).clamp(350, 700);
             self.startup_until = Some(now + Duration::from_millis(grace_ms.into()));
+            // A 67 kB IDR followed by a 118 kB refresh can take four
+            // or more congestion windows in slow start. Require measured
+            // progress beyond an initial ~12 KiB window for extra time.
+            // Anchor both deadlines to the original IDR so another
+            // refresh cannot restart the clock.
+            let burst_ms = (u64::from(rtt_ms) * 4 + 60).min(1350);
+            self.startup_burst = Some((sent, now + Duration::from_millis(burst_ms)));
         }
         self.previous_tx = sent;
         let behind = self.written_through.saturating_sub(sent);
@@ -113,6 +121,9 @@ impl DirectBacklog {
             } else if self.startup_until.is_none_or(|t| now >= t)
                 && now.saturating_duration_since(since)
                     >= Duration::from_millis(u64::from(rtt_ms.clamp(250, 500)))
+                && !self.startup_burst.is_some_and(|(base, until)| {
+                    now < until && sent.saturating_sub(base) >= 24 * 1024 && behind <= 384 * 1024
+                })
             {
                 return true;
             }
@@ -146,9 +157,7 @@ impl State {
         self.path = path.mode();
         self.unsent.clear();
         self.flight = Flight::default();
-        let prefer_detail = self.rate.prefer_detail;
-        self.rate = RelayRate::default();
-        self.rate.prefer_detail = prefer_detail;
+        self.rate.reset_path();
         self.pressure = RelayPressure::default();
         for frame in &mut self.frames {
             frame.adaptive = false;
@@ -303,7 +312,9 @@ impl Sender {
     // session must still wake and terminate the video writer.
     pub fn quality_sink(&self) -> impl Fn(u32) + Send + 'static {
         let shared = Arc::clone(&self.shared);
-        move |mode| shared.state.lock().unwrap().rate.prefer_detail = mode == 1
+        // Both Original modes probe for detail. The encoder owns the resolution
+        // lock, so the transport still enforces pacing, bitrate and queue limits.
+        move |mode| shared.state.lock().unwrap().rate.select_quality(mode)
     }
 
     pub fn report_sink(&self) -> impl Fn(&pb::RelayDelivery) + Send + 'static {
@@ -521,6 +532,7 @@ impl Receiver {
                 self.write_failed(id);
                 return false;
             }
+            state.flight.set_direct_rtt(rtt_ms);
         }
         state.flight.record(&pending.frame, now);
         true
@@ -573,6 +585,71 @@ mod tests {
         assert!(!send(330, 8000));
         assert!(!send(520, 15_000));
         assert!(send(600, 16_000));
+    }
+
+    #[test]
+    fn direct_cold_pair_needs_wire_progress_and_a_bounded_backlog() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut first = frame(1, 1, true);
+        first.payload = vec![0; 67_210].into();
+        let mut second = frame(1, 2, true);
+        second.payload = vec![0; 118_124].into();
+        let delta = frame(1, 3, false);
+        for (sent, stall_at_714) in [(12_000, true), (36_000, false)] {
+            let mut b = DirectBacklog::default();
+            // An established path can have a large pre-video TX counter.
+            let base = 500_000;
+            assert!(!b.stalled(start, base, 410, &first));
+            assert!(!b.stalled(at(34), base + 12_000, 410, &delta));
+            assert!(!b.stalled(at(189), base + 12_000, 410, &second));
+            assert_eq!(b.stalled(at(714), base + sent, 410, &delta), stall_at_714);
+            if !stall_at_714 {
+                assert!(!b.stalled(at(850), base + 84_000, 410, &delta));
+                assert!(!b.stalled(at(1260), base + 180_000, 410, &delta));
+                assert!(!b.stalled(at(1400), base + 190_000, 410, &delta));
+            }
+        }
+        let mut b = DirectBacklog::default();
+        assert!(!b.stalled(start, 0, 410, &first));
+        assert!(!b.stalled(at(189), 12_000, 410, &second));
+        assert!(!b.stalled(at(714), 36_000, 410, &delta));
+        assert!(b.stalled(at(1350), 36_000, 410, &delta));
+        let mut b = DirectBacklog::default();
+        assert!(!b.stalled(start, 0, 410, &first));
+        for t in [34, 90, 150, 220] {
+            assert!(!b.stalled(at(t), 12_000, 410, &second));
+        }
+        assert!(b.stalled(at(714), 36_000, 410, &delta));
+    }
+
+    #[test]
+    fn only_small_direct_deltas_can_follow_a_slow_refresh() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut key = frame(1, 2, true);
+        key.payload = vec![0; 118_124].into();
+        for direct in [true, false] {
+            let mut flight = Flight::default();
+            flight.record(&frame(1, 1, false), at(0));
+            flight.confirm(1, 1, at(410)).unwrap();
+            if direct {
+                flight.set_direct_rtt(410);
+            }
+            flight.record(&key, at(500));
+            let delta = frame(1, 3, false);
+            if !direct {
+                assert_eq!(flight.permit(&delta, at(1300), None), Permit::Recover);
+                continue;
+            }
+            assert!(matches!(
+                flight.permit(&large(1, 3), at(1100), None),
+                Permit::Wait(_)
+            ));
+            assert_eq!(flight.permit(&delta, at(1300), None), Permit::Send);
+            assert_eq!(flight.permit(&delta, at(1700), None), Permit::Send);
+            assert_eq!(flight.permit(&delta, at(2100), None), Permit::Recover);
+        }
     }
 
     #[test]
@@ -642,6 +719,19 @@ mod tests {
             RelayBudget::default()
         );
         assert!(tx.shared.state.lock().unwrap().unsent.is_empty());
+    }
+
+    #[test]
+    fn locked_original_preserves_probing_until_the_user_switches_modes() {
+        let (tx, _rx) = channel();
+        let select = tx.quality_sink();
+        for mode in [5, 0, 1, 2, 5, 3, 4, 99] {
+            select(mode);
+            assert_eq!(
+                tx.shared.state.lock().unwrap().rate.prefer_detail,
+                matches!(mode, 1 | 5)
+            );
+        }
     }
 
     #[tokio::test]

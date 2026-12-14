@@ -73,12 +73,12 @@ enum RelayStreamPolicyTests {
         engine.relayBudget = resize.finish()
         precondition(settings() == (1600, 900, 18, 2_700_000))
 
-        // A sharp drop over a cellular relay must override every user preset,
+        // A sharp drop over a cellular relay must override every adaptive preset,
         // including manual quality and a disabled dynamic-resolution option.
         engine.relayBudget = RelayStreamBudget(maxLongEdge: 480, maxFPS: 6, maxBitrateKbps: 100)
         for dynamic in [true, false] {
             engine.dynamicResolutionEnabled = dynamic
-            for mode in StreamQualityMode.allCases {
+            for mode in StreamQualityMode.allCases where mode != .locked {
                 engine.clientQuality = ClientStreamQualityConfig(mode: mode)
                 precondition(settings() == (480, 270, 6, 100_000))
                 let portrait = engine.effectiveEncodeDimensions(for: CGSize(width: 1080, height: 1920))
@@ -87,7 +87,7 @@ enum RelayStreamPolicyTests {
         }
         engine.dynamicResolutionEnabled = false
         engine.relayBudget = RelayStreamBudget(maxLongEdge: 960, maxFPS: 15, maxBitrateKbps: 500)
-        for mode in StreamQualityMode.allCases {
+        for mode in StreamQualityMode.allCases where mode != .locked {
             engine.clientQuality = ClientStreamQualityConfig(mode: mode)
             let (w, h, fps, bps) = settings()
             precondition(w == 960 && h == 540 && fps == 15 && bps <= 500_000)
@@ -112,6 +112,38 @@ enum RelayStreamPolicyTests {
         precondition(settings() == (3200, 1800, 60, 16_000_000))
     }
 
+    static func checkLockedOriginal() {
+        precondition(StreamQualityMode.allCases.map(\.rawValue) == [0, 1, 5, 2, 3, 4])
+        let engine = ScreenCaptureEngine()
+        let desktop = CGSize(width: 2560, height: 1440)
+        let locked = ClientStreamQualityConfig(mode: .locked, maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 8500)
+        engine.clientQuality = locked
+        for tier: StreamNetworkTier in [.wanRelay, .wanDirect, .lan, .wanDirect, .wanRelay] {
+            engine.networkTier = tier
+            engine.linkRTTMs = 410
+            precondition(engine.effectiveEncodeDimensions(for: desktop) == (2560, 1440))
+            for dynamic in [true, false] {
+                engine.dynamicResolutionEnabled = dynamic
+                for (kbps, fps) in [(5_000, 16), (1_100, 3), (100, 1), (750, 2), (5_000, 16)] {
+                    engine.relayBudget = RelayStreamBudget(maxLongEdge: 480, maxFPS: 25, maxBitrateKbps: kbps)
+                    let (w, h) = engine.effectiveEncodeDimensions(for: desktop)
+                    precondition((w, h) == (2560, 1440))
+                    precondition(engine.effectiveEncodeDimensions(for: CGSize(width: 1080, height: 1920)) == (1440, 2560))
+                    precondition(engine.effectiveEncodeDimensions(for: CGSize(width: 320, height: 180)) == (640, 360))
+                    if tier != .lan {
+                        precondition(engine.effectiveTargetFPS(baseFPS: 45, encodedPixels: w * h) == fps)
+                        precondition(engine.computeTargetBitrate(width: Int32(w), height: Int32(h), fps: fps) == kbps * 1000)
+                    }
+                }
+            }
+        }
+        engine.clientQuality = ClientStreamQualityConfig(mode: .locked, maxLongEdge: 1920, maxFPS: 4)
+        precondition(engine.effectiveEncodeDimensions(for: desktop) == (1920, 1080))
+        precondition(engine.effectiveTargetFPS(baseFPS: 45, encodedPixels: 1920 * 1080) == 4)
+        engine.clientQuality = ClientStreamQualityConfig(mode: .high)
+        precondition(engine.effectiveEncodeDimensions(for: desktop) == (480, 270))
+    }
+
     static func checkRecovery() {
         let generation = HostCaptureGeneration()
         let first = generation.advance()
@@ -127,13 +159,17 @@ enum RelayStreamPolicyTests {
         emit(second, 4)
         precondition(delivered == [1, 3])
 
-        var recovery = RelayKeyframePolicy()
+        var recovery = WANKeyframePolicy()
         precondition(recovery.wait(at: 0, rttMs: 300) == 0)
         recovery.submitted(at: 1)
         precondition(recovery.wait(at: 1.25, rttMs: 300) == 0.25)
         precondition(recovery.wait(at: 1.5, rttMs: 300) == 0)
         precondition(recovery.wait(at: 1, rttMs: 2_000) <= 0.9)
         precondition(recovery.wait(at: 2, rttMs: 2_000) == 0)
+
+        recovery.submitted(at: 3)
+        precondition(recovery.wait(at: 3.189, rttMs: 410) > 0.40)
+        precondition(recovery.wait(at: 3.62, rttMs: 410) == 0)
 
         var policy = RelayResizePolicy()
         let low = RelayStreamBudget(maxLongEdge: 480, maxFPS: 6, maxBitrateKbps: 100)!
@@ -208,7 +244,7 @@ enum RelayStreamPolicyTests {
         engine.relayBudget = weak
         for dynamic in [true, false] {
             engine.dynamicResolutionEnabled = dynamic
-            for mode in StreamQualityMode.allCases {
+            for mode in StreamQualityMode.allCases where mode != .locked {
                 engine.clientQuality = ClientStreamQualityConfig(mode: mode)
                 precondition(limits() == (480, 270, 6, 100_000))
             }
@@ -218,6 +254,17 @@ enum RelayStreamPolicyTests {
         engine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 8500)
         // A loose transport cap is not a request to raise the direct bitrate.
         precondition(limits() == (2560, 1440, 45, 6_888_960))
+        for (width, kbps, fps) in [(960, 500, 11), (1280, 750, 9), (1280, 1100, 13),
+                                   (1600, 2050, 16), (1920, 2700, 14)] {
+            engine.relayBudget = RelayStreamBudget(maxLongEdge: width, maxFPS: 30, maxBitrateKbps: kbps)
+            precondition(limits() == (width, width * 9 / 16, fps, kbps * 1000))
+        }
+        engine.linkRTTMs = 410
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 1280, maxFPS: 10, maxBitrateKbps: 1100)
+        precondition(limits() == (1280, 720, 10, 1_100_000))
+        engine.clientQuality = ClientStreamQualityConfig(mode: .high, maxFPS: 7, maxBitrateKbps: 650)
+        precondition(limits() == (1280, 720, 7, 650_000))
+        engine.linkRTTMs = 55
         engine.clientQuality = fast
         engine.relayBudget = RelayStreamBudget(maxLongEdge: 0, maxFPS: 0, maxBitrateKbps: 0)
         precondition(limits() == (1920, 1080, 40, 3_265_920))
@@ -301,6 +348,27 @@ enum RelayStreamPolicyTests {
                     precondition(get(kVTCompressionPropertyKey_AverageBitRate, from: hd) as? Int == kbps * 1000)
                     precondition(get(kVTCompressionPropertyKey_DataRateLimits, from: hd) as? [Int] == [kbps * 125, 1])
                 }
+                if width == 2560 {
+                    engine.clientQuality = ClientStreamQualityConfig(mode: .locked)
+                    engine.relayBudget = weak
+                    let fps = engine.effectiveTargetFPS(baseFPS: 45, encodedPixels: width * height)
+                    precondition(fps == 1)
+                    engine.applyDynamicBitrateProperties(session: hd, width: 2560, height: 1440, fps: fps)
+                    precondition(get(kVTCompressionPropertyKey_ExpectedFrameRate, from: hd) as? Int == 1)
+                    precondition(get(kVTCompressionPropertyKey_AverageBitRate, from: hd) as? Int == 100_000)
+                }
+                if width == 1920 {
+                    // Reuse the encoder across the relay-to-direct transition.
+                    engine.networkTier = .wanDirect
+                    engine.linkRTTMs = 410
+                    engine.relayBudget = RelayStreamBudget(maxLongEdge: 1920, maxFPS: 28, maxBitrateKbps: 2700)
+                    let fps = engine.effectiveTargetFPS(baseFPS: 45, encodedPixels: width * height)
+                    engine.applyDynamicBitrateProperties(session: hd, width: 1920, height: 1080, fps: fps)
+                    precondition(get(kVTCompressionPropertyKey_ExpectedFrameRate, from: hd) as? Int == 14)
+                    precondition(get(kVTCompressionPropertyKey_AverageBitRate, from: hd) as? Int == 2_700_000)
+                    precondition(get(kVTCompressionPropertyKey_DataRateLimits, from: hd) as? [Int] == [337_500, 1])
+                    engine.networkTier = .wanRelay
+                }
             }
             tested += 1
             let label = codec == kCMVideoCodecType_H264 ? "H.264" : "HEVC"
@@ -312,6 +380,7 @@ enum RelayStreamPolicyTests {
     static func main() {
         if CommandLine.arguments.contains("--video-toolbox") { checkVideoToolbox() }
         checkBudget()
+        checkLockedOriginal()
         checkDirectPath()
         checkRecovery()
         // Every RTT boundary must produce a change, even if only one limit moves.

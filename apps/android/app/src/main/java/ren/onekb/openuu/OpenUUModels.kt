@@ -282,6 +282,7 @@ enum class StreamQualityPreset(
 ) {
     AUTO("auto", 0, "quality.auto", "quality.auto.detail", 0, 0, 0, true),
     HIGH("high", 1, "quality.high", "quality.high.detail", 2560, 60, 8500, false),
+    LOCKED("locked", 5, "quality.locked", "quality.locked.detail", 2560, 60, 8500, false),
     BALANCED("balanced", 2, "quality.balanced", "quality.balanced.detail", 1920, 45, 3400, true),
     SMOOTH("smooth", 3, "quality.smooth", "quality.smooth.detail", 1280, 30, 1500, true),
     LOW("low", 4, "quality.low", "quality.low.detail", 960, 24, 780, true);
@@ -738,10 +739,11 @@ sealed class ControlEvent {
     ) : ControlEvent() {
         // Local transport ceilings never overwrite the remote user's quality preferences.
         fun limit(linkMode: String, quality: ResolvedStreamQuality): ResolvedStreamQuality {
-            if (linkMode != "wan_relay" && linkMode != "relay") return quality
+            val locked = quality.qualityMode == StreamQualityPreset.LOCKED.modeCode
+            if (linkMode != "wan_relay" && linkMode != "relay" && !(locked && linkMode == "wan_direct")) return quality
             fun cap(value: Int, limit: Int) = if (limit > 0) minOf(value, limit) else value
             return quality.copy(
-                maxLongEdge = cap(quality.maxLongEdge, maxLongEdge),
+                maxLongEdge = if (locked) quality.maxLongEdge else cap(quality.maxLongEdge, maxLongEdge),
                 maxFps = cap(quality.maxFps, maxFps),
                 maxBitrateKbps = cap(quality.maxBitrateKbps, maxBitrateKbps)
             )

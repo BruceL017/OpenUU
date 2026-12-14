@@ -196,11 +196,23 @@ export class HostScreenPowerInfo {
   statusHint: string = '';
 }
 
+// The menu order differs from the persisted wire codes.
+export const QUALITY_LOCKED: number = 5;
+export const QUALITY_MODES: Array<number> = [0, 1, QUALITY_LOCKED, 2, 3];
+
+export function qualityKey(mode: number): string {
+  if (mode === 1) return 'quality.high';
+  if (mode === QUALITY_LOCKED) return 'quality.locked';
+  if (mode === 2) return 'quality.balanced';
+  if (mode === 3) return 'quality.smooth';
+  return 'quality.auto';
+}
+
 export class AppPreferences {
   language: string = 'auto';
   // 'auto' | 'desktop' | 'mobile'
   layoutMode: string = 'auto';
-  // 0=Auto, 1=High, 2=Balanced, 3=Smooth, 4=Low
+  // 0=Auto, 1=High, 2=Balanced, 3=Smooth, 4=Low, 5=Locked original
   qualityMode: number = 0;
   preferHevc: boolean = false;
   audioEnabled: boolean = true;

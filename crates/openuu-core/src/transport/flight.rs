@@ -24,6 +24,7 @@ pub(super) struct Flight {
     last_write: Option<Instant>,
     last_ack: Option<Instant>,
     timing: RelayTiming,
+    direct_rtt: Option<Duration>,
 }
 
 /// Arrival intervals minus send intervals reveal growth of the *forward*
@@ -81,6 +82,11 @@ pub(super) enum Permit {
 }
 
 impl Flight {
+    // State::select replaces the entire flight when changing paths.
+    pub fn set_direct_rtt(&mut self, ms: u32) {
+        self.direct_rtt = (ms != 0).then(|| Duration::from_millis(ms.min(500).into()));
+    }
+
     pub fn relay_delay(&mut self, now: Instant, rtt: Duration, rx_us: u64) -> Option<Duration> {
         self.timing.sample(now, rtt, rx_us)
     }
@@ -168,10 +174,13 @@ impl Flight {
         // not justify interrupting playback, even with substantial jitter.
         let mut bytes = 0usize;
         let mut largest_idr = 0usize;
+        let mut delta_bytes = 0usize;
         for sent in self.sent.iter().filter(|f| f.window == frame.window_id) {
             bytes += sent.bytes;
             if sent.key {
                 largest_idr = largest_idr.max(sent.bytes);
+            } else {
+                delta_bytes += sent.bytes;
             }
         }
         if bytes < 16 * 1024 {
@@ -182,6 +191,24 @@ impl Flight {
         let slack = if first.key { 110 } else { 28 };
         let mut soft = floor + (floor / 4).max(Duration::from_millis(slack));
         let burst = bytes.saturating_add(frame.payload.len());
+        if let Some(rtt) = self.direct_rtt {
+            // A cold direct path may first echo a large IDR. Its full
+            // serialization delay is not the baseline for the next GOP.
+            soft = soft.min(rtt + Duration::from_millis(320));
+            if largest_idr > 0
+                && !frame.is_keyframe()
+                && burst <= 224 * 1024
+                && delta_bytes + frame.payload.len() <= 16 * 1024
+            {
+                // A resize can land behind an unconfirmed delta. Only
+                // tiny dependent frames get this grace, measured from the
+                // oldest outstanding frame. DirectBacklog still cuts a
+                // stalled sender independently of these echo deadlines.
+                let base = rtt.min(floor + Duration::from_millis(100));
+                soft = soft
+                    .max((base * 3 + Duration::from_millis(60)).min(Duration::from_millis(1300)));
+            }
+        }
         let detail_rtt = detail.map(|d| d.rtt);
         if let Some(rtt) = detail_rtt.filter(|_| burst <= 96 * 1024) {
             soft = soft.max(rtt + Duration::from_millis(35));
@@ -257,7 +284,8 @@ impl Flight {
         let draining = self
             .last_ack
             .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(65));
-        if late < soft || (draining && late < floor + Duration::from_millis(275)) {
+        let drain_base = self.direct_rtt.map_or(floor, |rtt| floor.min(rtt));
+        if late < soft || (draining && late < drain_base + Duration::from_millis(275)) {
             return Permit::Send;
         }
         let deadline = soft + Duration::from_millis(if first.key { 245 } else { 130 });

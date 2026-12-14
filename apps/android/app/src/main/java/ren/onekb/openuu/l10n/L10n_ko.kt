@@ -30,6 +30,8 @@ internal val l10nStrings_ko: Map<String, String> = buildMap(520) {
     put("quality.auto.detail", "스마트 자동 화질 (지연 시간에 맞춰 자동 조절)")
     put("quality.high", "원본")
     put("quality.high.detail", "초선명 HD (최대 2560p · 60fps)")
+    put("quality.locked", "원본 고정")
+    put("quality.locked.detail", "원본 해상도를 유지하고 대역폭이 부족하면 프레임 속도를 낮춥니다.")
     put("quality.balanced", "균형")
     put("quality.balanced.detail", "선명도와 속도 균형 (1080p · 45fps)")
     put("quality.smooth", "부드럽게")

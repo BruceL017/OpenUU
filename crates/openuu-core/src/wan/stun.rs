@@ -104,6 +104,29 @@ struct Request {
     answered: bool,
 }
 
+// A split-tunnel router can send one STUN destination through a different
+// public exit. Keep the fastest reply for normal NAT (including changing
+// ports on the same IP). On conflicting IPs use the remaining race time
+// to check for an exact match from an independent destination.
+fn have_mapping(samples: &mut [Sample]) -> bool {
+    if samples.len() < 2 {
+        return false;
+    }
+    if samples[0].addr.ip() == samples[1].addr.ip() {
+        return true;
+    }
+    let last = samples.len() - 1;
+    if let Some(other) = samples[..last]
+        .iter()
+        .position(|s| s.addr == samples[last].addr)
+    {
+        samples.swap(0, other);
+        samples.swap(1, last);
+        return true;
+    }
+    false
+}
+
 fn accept_reply(requests: &mut [Request], source: SocketAddr, bytes: &[u8]) -> Option<Sample> {
     let (sequence, req) = requests
         .iter_mut()
@@ -169,7 +192,7 @@ async fn collect(
     let start = Instant::now();
     let mut deadline = start + limit;
     let mut buf = [0u8; 2048];
-    while samples.len() < 2 && (!lookups.is_empty() || samples.len() < requests.len()) {
+    while !lookups.is_empty() || samples.len() < requests.len() {
         tokio::select! {
             biased;
             _ = sleep_until(deadline) => break,
@@ -178,10 +201,10 @@ async fn collect(
                 let Some(sample) = accept_reply(&mut requests, from, &buf[..n]) else { continue };
                 if samples.is_empty() {
                     tracing::debug!(server = %sample.server,
-                        elapsed_ms = start.elapsed().as_millis() as u64, "selected STUN server");
+                        elapsed_ms = start.elapsed().as_millis() as u64, "first valid STUN reply");
                 }
                 samples.push(sample);
-                if second_reply_grace.is_zero() { break; }
+                if second_reply_grace.is_zero() || have_mapping(&mut samples) { break; }
                 deadline = deadline.min(Instant::now() + second_reply_grace);
             }
             result = lookups.join_next(), if !lookups.is_empty() => {
@@ -210,6 +233,26 @@ async fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_exit_prefers_an_exact_pair_but_port_changes_keep_send_order() {
+        let sample = |addr: &str, sequence| Sample {
+            addr: addr.parse().unwrap(),
+            sequence,
+            server: format!("server-{sequence}"),
+        };
+        let mut split = vec![sample("203.0.113.1:1234", 0), sample("203.0.113.2:3456", 1)];
+        assert!(!have_mapping(&mut split));
+        split.push(sample("203.0.113.2:9797", 2));
+        assert!(!have_mapping(&mut split));
+        split.push(sample("203.0.113.2:3456", 3));
+        assert!(have_mapping(&mut split));
+        assert_eq!(split[0].sequence, 1);
+        assert_eq!(split[0].addr, split[1].addr);
+        let mut symmetric = [sample("203.0.113.3:1235", 1), sample("203.0.113.3:1234", 0)];
+        assert!(have_mapping(&mut symmetric));
+        assert_eq!(symmetric[0].sequence, 1);
+    }
 
     // Run explicitly on each affected network. Never print the public mapping.
     #[tokio::test]

@@ -1838,7 +1838,7 @@ private fun SessionControlSheet(
                 }
             }
 
-            // Stream Quality Selector (Auto / High / Balanced / Smooth / Low)
+            // Stream quality
             Surface(
                 color = WsElevatedBg,
                 shape = RoundedCornerShape(10.dp),
@@ -1875,39 +1875,15 @@ private fun SessionControlSheet(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(WsBarBg)
-                            .padding(2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        StreamQualityPreset.entries.forEach { preset ->
-                            val selected = streamQualityPreset == preset
-                            Surface(
-                                onClick = { onSelectQuality(preset) },
-                                color = if (selected) WsKeycapBg else Color.Transparent,
-                                shape = RoundedCornerShape(6.dp),
-                                border = if (selected) BorderStroke(0.5.dp, WsPopoverBorder) else null,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 6.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = preset.shortLabel,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) WsTextPrimary else WsTextMuted,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
-
+                    StreamQualitySelector(
+                        current = streamQualityPreset,
+                        onSelect = onSelectQuality,
+                        background = WsBarBg,
+                        selection = WsKeycapBg,
+                        border = WsPopoverBorder,
+                        primary = WsTextPrimary,
+                        secondary = WsTextMuted
+                    )
                     Text(
                         text = streamQualityPreset.detailLabel,
                         fontSize = 11.sp,

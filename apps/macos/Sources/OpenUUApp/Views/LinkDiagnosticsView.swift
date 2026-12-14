@@ -1301,10 +1301,10 @@ struct LinkDiagnosticsView: View {
                 title: L10n.t("diag.btn_lock_high"),
                 icon: "sparkles",
                 recommended: evaluated.recommendHighClarityPreset,
-                active: activeMode == .high,
+                active: activeMode == .locked,
                 stretch: stretch
             ) {
-                state.applyDiagQualityOptimization(mode: .high, preferHEVC: true)
+                state.applyDiagQualityOptimization(mode: .locked, preferHEVC: true)
             }
             presetButton(
                 title: L10n.t("diag.btn_smooth_anti_lag"),

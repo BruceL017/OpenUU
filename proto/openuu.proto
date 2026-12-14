@@ -183,7 +183,7 @@ message AudioControlRequest {
 }
 
 message StreamQualityRequest {
-  uint32 quality_mode = 1;     // 0 = Auto, 1 = High, 2 = Balanced, 3 = Smooth, 4 = Low
+  uint32 quality_mode = 1;     // 0 = Auto, 1 = High, 2 = Balanced, 3 = Smooth, 4 = Low, 5 = Locked Original
   uint32 max_long_edge = 2;    // 0 = Auto, otherwise max encoded pixel long edge (e.g. 2560, 1920, 1280, 960)
   uint32 max_fps = 3;          // 0 = Auto, otherwise max FPS cap (e.g. 60, 45, 30, 24)
   uint32 max_bitrate_kbps = 4; // 0 = Auto, otherwise max bitrate cap in kbps

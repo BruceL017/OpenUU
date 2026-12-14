@@ -14,8 +14,8 @@ use crate::bridge::{BridgeEvent, CoreBridge};
 use crate::media::audio_player::AudioStreamPlayer;
 use crate::media::video_decoder::VideoStreamDecoder;
 use crate::models::{
-    ControlEvent, EncodedVideoPacket, RemoteAppSummary, WindowTopologyItem, FULL_DESKTOP_BUNDLE_ID,
-    FULL_DESKTOP_WINDOW_ID,
+    ClientStreamQualityConfig, ControlEvent, EncodedVideoPacket, RemoteAppSummary,
+    WindowTopologyItem, FULL_DESKTOP_BUNDLE_ID, FULL_DESKTOP_WINDOW_ID,
 };
 
 #[derive(Debug, Clone)]
@@ -96,7 +96,7 @@ impl RemotePeerSession {
             peer_os: String::new(),
             link_mode: "lan".to_string(),
             rtt_ms: 0,
-            quality_mode: initial_quality_mode,
+            quality_mode: ClientStreamQualityConfig::preset(initial_quality_mode).mode,
             audio_enabled: true,
             mute_host: false,
             apps: Vec::new(),
@@ -146,15 +146,8 @@ impl RemotePeerSession {
                         let _ = sess_worker
                             .ui_tx
                             .try_send(SessionUiEvent::StatusChanged("Connected".to_string()));
+                        Self::send_quality(&sess_worker.bridge, sess_worker.quality_mode(), false);
                         let _ = sess_worker.bridge.request_app_list(true);
-                        let q_mode = sess_worker
-                            .state
-                            .lock()
-                            .map(|g| g.quality_mode)
-                            .unwrap_or(0);
-                        let _ = sess_worker
-                            .bridge
-                            .send_stream_quality(q_mode, 0, 0, 0, false, false);
                     }
                     Err(err) => {
                         sess_worker.closed.store(true, Ordering::Relaxed);
@@ -229,14 +222,23 @@ impl RemotePeerSession {
         }
     }
 
+    pub fn quality_mode(&self) -> u32 {
+        self.state.lock().map(|g| g.quality_mode).unwrap_or(0)
+    }
+
+    fn send_quality(bridge: &CoreBridge, mode: u32, hevc_unsupported: bool) {
+        let q = ClientStreamQualityConfig::preset(mode);
+        let _ = bridge.send_stream_quality(
+            q.mode, q.max_long_edge, q.max_fps, q.max_bitrate_kbps, q.prefer_hevc, hevc_unsupported,
+        );
+    }
+
     pub fn set_quality_mode(&self, mode: u32) {
-        let hevc_unsupported = false;
+        let mode = ClientStreamQualityConfig::preset(mode).mode;
         if let Ok(mut st) = self.state.lock() {
             st.quality_mode = mode;
         }
-        let _ = self
-            .bridge
-            .send_stream_quality(mode, 0, 0, 0, false, hevc_unsupported);
+        Self::send_quality(&self.bridge, mode, false);
     }
 
     pub fn set_audio_preferences(&self, enabled: bool, mute_host: bool) {
@@ -307,7 +309,7 @@ impl RemotePeerSession {
             }),
             Arc::new(move |wid| {
                 let q_mode = st_hevc.lock().map(|g| g.quality_mode).unwrap_or(0);
-                let _ = br_hevc.send_stream_quality(q_mode, 0, 0, 0, false, true);
+                Self::send_quality(&br_hevc, q_mode, true);
                 let _ = br_hevc.request_keyframe(wid);
             }),
         ))

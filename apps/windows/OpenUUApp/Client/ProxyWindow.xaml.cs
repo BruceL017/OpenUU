@@ -1527,7 +1527,7 @@ public partial class ProxyWindow : Window
         {
             string qLabel = QualityModeShortLabel(_qualityMode);
             _detachedQualityBtn.Content = $"{qLabel} ▾";
-            _detachedQualityBtn.Foreground = _qualityMode == 1
+            _detachedQualityBtn.Foreground = _qualityMode is 1 or StreamQualityModes.Locked
                 ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(96, 165, 250))
                 : new SolidColorBrush(System.Windows.Media.Color.FromRgb(226, 232, 240));
             _detachedQualityBtn.ToolTip = L10n.F("proxy.quality_btn_tip", qLabel, QualityModeDetailLabel(_qualityMode));
@@ -1688,6 +1688,7 @@ public partial class ProxyWindow : Window
     private static string QualityModeShortLabel(uint mode) => mode switch
     {
         1 => L10n.T("quality.high"),
+        StreamQualityModes.Locked => L10n.T("quality.locked"),
         2 => L10n.T("quality.balanced"),
         3 => L10n.T("quality.smooth"),
         4 => L10n.T("quality.low"),
@@ -1697,6 +1698,7 @@ public partial class ProxyWindow : Window
     private static string QualityModeDetailLabel(uint mode) => mode switch
     {
         1 => L10n.T("quality.high.detail"),
+        StreamQualityModes.Locked => L10n.T("quality.locked.detail"),
         2 => L10n.T("quality.balanced.detail"),
         3 => L10n.T("quality.smooth.detail"),
         4 => L10n.T("quality.low.detail"),
@@ -1707,7 +1709,7 @@ public partial class ProxyWindow : Window
     {
         string qLabel = QualityModeShortLabel(_qualityMode);
         QualityBtn.Content = $"{qLabel} ▾";
-        QualityBtn.Foreground = _qualityMode == 1
+        QualityBtn.Foreground = _qualityMode is 1 or StreamQualityModes.Locked
             ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(96, 165, 250))
             : new SolidColorBrush(System.Windows.Media.Color.FromRgb(226, 232, 240));
         QualityBtn.ToolTip = L10n.F("proxy.quality_btn_tip", qLabel, QualityModeDetailLabel(_qualityMode));
@@ -1715,7 +1717,7 @@ public partial class ProxyWindow : Window
 
     public void SetQualityMode(uint mode)
     {
-        _qualityMode = mode <= 4 ? mode : 0u;
+        _qualityMode = StreamQualityModes.Normalize(mode);
         UpdateQualityButtonVisuals();
         SyncDetachedBarContent();
     }
@@ -1732,9 +1734,8 @@ public partial class ProxyWindow : Window
             StaysOpen = false
         };
 
-        for (uint m = 0; m <= 4; m++)
+        foreach (uint modeVal in new uint[] { 0, 1, StreamQualityModes.Locked, 2, 3, 4 })
         {
-            uint modeVal = m;
             var item = new WpfMenuItem
             {
                 Header = $"{QualityModeShortLabel(modeVal)}  —  {QualityModeDetailLabel(modeVal)}",

@@ -212,7 +212,7 @@ public sealed class AppState : ObservableBase, IDisposable
         get => _defaultQualityMode;
         set
         {
-            uint clamped = value <= 4 ? value : 0u;
+            uint clamped = StreamQualityModes.Normalize(value);
             if (SetField(ref _defaultQualityMode, clamped))
             {
                 _prefs.DefaultQualityMode = clamped;
@@ -746,7 +746,7 @@ public sealed class AppState : ObservableBase, IDisposable
         _muteHostAudioDuringRemote = _prefs.MuteHostAudio;
         _dynamicResolutionBoost = _prefs.DynamicRes;
         _targetFps = _prefs.TargetFps is 30 or 45 or 60 ? _prefs.TargetFps : 45;
-        _defaultQualityMode = _prefs.DefaultQualityMode <= 4 ? _prefs.DefaultQualityMode : 0u;
+        _defaultQualityMode = StreamQualityModes.Normalize(_prefs.DefaultQualityMode);
         _showDebugHud = _prefs.DebugHud;
         _mapCtrlToMacCommand = _prefs.MapCtrlToMacCommand;
         _captureScheme = string.IsNullOrWhiteSpace(_prefs.CaptureScheme) ? "main" : _prefs.CaptureScheme;
@@ -2714,6 +2714,7 @@ public sealed class AppState : ObservableBase, IDisposable
         string modeLabel = mode switch
         {
             1 => L10n.T("diag.preset_high_name"),
+            StreamQualityModes.Locked => L10n.T("quality.locked"),
             3 => L10n.T("diag.preset_smooth_name"),
             2 => L10n.T("diag.preset_balanced_name"),
             _ => L10n.T("diag.preset_auto_name")

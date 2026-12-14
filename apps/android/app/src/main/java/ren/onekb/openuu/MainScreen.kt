@@ -1872,38 +1872,15 @@ private fun SettingsAndLogsSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(tr("settings.default_quality"), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(BgObsidian)
-                            .padding(2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        StreamQualityPreset.entries.forEach { preset ->
-                            val selected = streamQualityPreset == preset
-                            Surface(
-                                onClick = { viewModel.setStreamQualityPreset(preset) },
-                                color = if (selected) SurfaceElevated else Color.Transparent,
-                                shape = RoundedCornerShape(6.dp),
-                                border = if (selected) BorderStroke(0.5.dp, BorderHairline) else null,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 6.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = preset.shortLabel,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) TextPrimary else TextSecondary,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    StreamQualitySelector(
+                        current = streamQualityPreset,
+                        onSelect = viewModel::setStreamQualityPreset,
+                        background = BgObsidian,
+                        selection = SurfaceElevated,
+                        border = BorderHairline,
+                        primary = TextPrimary,
+                        secondary = TextSecondary
+                    )
                     Text(
                         text = streamQualityPreset.detailLabel,
                         fontSize = 11.sp,

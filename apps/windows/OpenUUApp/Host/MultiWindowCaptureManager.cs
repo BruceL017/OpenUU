@@ -101,7 +101,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
         {
             if (_networkTier == value) return;
             _networkTier = value;
-            if (value != StreamNetworkTier.WanRelay) _relayBudget = null;
+            _relayBudget = null;
             AudioStreamer.SetNetworkTier(value);
             foreach (var eng in _engines.Values)
                 eng.NetworkTier = value;
@@ -137,7 +137,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
         get => _relayBudget;
         set
         {
-            if (_networkTier != StreamNetworkTier.WanRelay || _relayBudget == value) return;
+            if (_networkTier == StreamNetworkTier.Lan || _relayBudget == value) return;
             _relayBudget = value;
             // The core already accounts for the number of active windows.
             foreach (var eng in _engines.Values)

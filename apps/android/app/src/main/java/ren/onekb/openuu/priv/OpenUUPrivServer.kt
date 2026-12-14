@@ -32,6 +32,7 @@ import ren.onekb.openuu.MacKeyCodes
 import ren.onekb.openuu.MacModifiers
 import ren.onekb.openuu.OpenUUConstants
 import ren.onekb.openuu.ScreenCaptureEncoder
+import ren.onekb.openuu.lockedFrameRate
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -153,6 +154,8 @@ object OpenUUPrivServer {
     private var activeBitrateBps: Int = 4_500_000
     @Volatile
     private var activePreferHevc: Boolean = false
+    @Volatile
+    private var activeLocked: Boolean = false
     @Volatile
     private var activeBaseDpi: Int = DEFAULT_APP_BASE_DPI
 
@@ -387,8 +390,9 @@ object OpenUUPrivServer {
                 val reqHeight = obj.optInt("height", DEFAULT_APP_WINDOW_HEIGHT)
                 val reqDpi = obj.optInt("dpi", activeBaseDpi)
                 val maxEdge = obj.optInt("max_long_edge", activeMaxLongEdge).coerceIn(640, 2560)
-                val fps = obj.optInt("fps", activeFps).coerceIn(15, 60)
-                val bitrate = obj.optInt("bitrate", activeBitrateBps).coerceIn(350_000, 12_000_000)
+                activeLocked = obj.optBoolean("locked", false)
+                val fps = obj.optInt("fps", activeFps).coerceIn(if (activeLocked) 1 else 15, 60)
+                val bitrate = obj.optInt("bitrate", activeBitrateBps).coerceIn(if (activeLocked) 100_000 else 350_000, 12_000_000)
                 val preferHevc = obj.optBoolean("prefer_hevc", activePreferHevc)
                 activeMaxLongEdge = maxEdge
                 activeFps = fps
@@ -425,8 +429,9 @@ object OpenUUPrivServer {
             }
             "update_quality" -> {
                 val nextEdge = obj.optInt("max_long_edge", activeMaxLongEdge).coerceIn(640, 2560)
-                val nextFps = obj.optInt("fps", activeFps).coerceIn(15, 60)
-                val nextBps = obj.optInt("bitrate", activeBitrateBps).coerceIn(350_000, 12_000_000)
+                activeLocked = obj.optBoolean("locked", false)
+                val nextFps = obj.optInt("fps", activeFps).coerceIn(if (activeLocked) 1 else 15, 60)
+                val nextBps = obj.optInt("bitrate", activeBitrateBps).coerceIn(if (activeLocked) 100_000 else 350_000, 12_000_000)
                 val nextHevc = obj.optBoolean("prefer_hevc", activePreferHevc)
                 activeMaxLongEdge = nextEdge
                 activeFps = nextFps
@@ -634,8 +639,8 @@ object OpenUUPrivServer {
                 height = candH,
                 reportedWidth = nominalW,
                 reportedHeight = nominalH,
-                fps = fps.coerceIn(15, 60),
-                bitrateBps = bitrateBps.coerceIn(350_000, 12_000_000),
+                fps = if (activeLocked) lockedFrameRate(candW, candH, bitrateBps, fps) else fps,
+                bitrateBps = bitrateBps,
                 preferHevc = preferHevc,
                 useSyntheticFrames = false,
                 onEncodedPacket = { codec, flags, ptsUs, w, h, bytes ->
@@ -816,8 +821,9 @@ object OpenUUPrivServer {
         val snapshot = synchronized(windowsLock) { windowsById.values.toList() }
         if (snapshot.isEmpty()) return
         val targetMaxEdge = activeMaxLongEdge
-        val targetFps = activeFps.coerceIn(15, 60)
-        val targetBps = activeBitrateBps.coerceIn(350_000, 12_000_000)
+        val targetBps = activeBitrateBps
+        val fpsCap = activeFps
+        val locked = activeLocked
         val targetHevc = activePreferHevc
 
         for (win in snapshot) {
@@ -829,6 +835,7 @@ object OpenUUPrivServer {
                 effectiveEdge
             )
             val candDpi = kotlin.math.round(win.baseDpi * scale).toInt().coerceIn(100, 480)
+            val targetFps = if (locked) lockedFrameRate(candW, candH, targetBps, fpsCap) else fpsCap
             if (candW == win.width &&
                 candH == win.height &&
                 win.encoder.fps == targetFps &&
@@ -924,7 +931,7 @@ object OpenUUPrivServer {
                 height = candH,
                 reportedWidth = nominalW,
                 reportedHeight = nominalH,
-                fps = activeFps.coerceIn(15, 60),
+                fps = if (activeLocked) lockedFrameRate(candW, candH, activeBitrateBps, activeFps) else activeFps,
                 bitrateBps = activeBitrateBps,
                 preferHevc = activePreferHevc,
                 useSyntheticFrames = false,

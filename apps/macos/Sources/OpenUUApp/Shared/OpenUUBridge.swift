@@ -610,12 +610,13 @@ final class OpenUUBridge: @unchecked Sendable {
         preferHEVC: Bool = true,
         hevcUnsupported: Bool = false
     ) {
+        let locked = qualityMode == StreamQualityMode.locked.rawValue
         _ = openuu_send_stream_quality(
             runtime,
             qualityMode,
-            maxLongEdge,
-            maxFPS,
-            maxBitrateKbps,
+            locked && maxLongEdge == 0 ? 2560 : maxLongEdge,
+            locked && maxFPS == 0 ? 60 : maxFPS,
+            locked && maxBitrateKbps == 0 ? 8500 : maxBitrateKbps,
             preferHEVC && !hevcUnsupported,
             hevcUnsupported
         )

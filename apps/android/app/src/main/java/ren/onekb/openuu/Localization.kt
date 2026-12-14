@@ -686,6 +686,8 @@ object L10n {
         "quality.auto.detail" to Entry("智能降画质提速（随网络延迟自动调节）", "智慧降畫質提速（隨網路延遲自動調節）", "Smart adaptive quality (adjusts to latency)"),
         "quality.high" to Entry("原画", "原畫", "Original"),
         "quality.high.detail" to Entry("高清锐利（最高 2560P · 60帧）", "高清銳利（最高 2560P · 60fps）", "Crisp HD (up to 2560p · 60fps)"),
+        "quality.locked" to Entry("锁原画", "鎖原畫", "Locked"),
+        "quality.locked.detail" to Entry("固定原画分辨率，带宽不足时降低帧率", "固定原畫解析度，頻寬不足時降低幀率", "Keep the original resolution and reduce frame rate when bandwidth drops."),
         "quality.balanced" to Entry("均衡", "均衡", "Balanced"),
         "quality.balanced.detail" to Entry("清晰均衡（1080P · 45帧）", "清晰均衡（1080P · 45fps）", "Balanced clarity (1080p · 45fps)"),
         "quality.smooth" to Entry("流畅", "流暢", "Smooth"),

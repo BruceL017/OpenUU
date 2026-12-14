@@ -919,8 +919,8 @@ async fn probe_stun_with_grace(preferred_v4_port: u16, grace: Duration) -> StunP
     let mut external_addrs = Vec::new();
     let mut symmetric_nat = false;
     if let Some(first) = observations.first() {
-        // The first validated binding wins, including DNS resolution time.
-        // A later response must never displace it, even if sent earlier.
+        // Normally the first validated binding wins. On conflicting exit
+        // IPs the race prefers an exact pair observed on this same socket.
         external_addrs.push(first.addr);
         if let Some(other) = observations.get(1).filter(|s| s.addr != first.addr) {
             symmetric_nat = true;

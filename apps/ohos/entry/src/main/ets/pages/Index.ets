@@ -21,6 +21,9 @@ import {
   FileTransferStatus,
   FULL_DESKTOP_WINDOW_ID,
   GroupChatTabModel,
+  QUALITY_LOCKED,
+  QUALITY_MODES,
+  qualityKey,
   RemoteAppSummary,
   RemoteAppWindowBrief,
   SavedDevice,
@@ -471,7 +474,7 @@ struct Index {
   private segLabels(kind: string): Array<string> {
     if (kind === 'apps') return [this.t('apps.running'), this.t('apps.installed')];
     if (kind === 'layout') return ['自动适配', '桌面多窗口', '移动自适应'];
-    if (kind === 'quality') return ['自动', '高清', '均衡', '流畅'];
+    if (kind === 'quality') return QUALITY_MODES.map((mode: number) => this.t(qualityKey(mode)));
     return ['Stable', 'Beta'];
   }
 
@@ -482,7 +485,7 @@ struct Index {
       if (this.prefLayoutMode === 'mobile') return 2;
       return 0;
     }
-    if (kind === 'quality') return this.prefQualityMode;
+    if (kind === 'quality') return QUALITY_MODES.indexOf(this.prefQualityMode);
     return this.prefUpdateChannel === 'beta' ? 1 : 0;
   }
 
@@ -496,7 +499,7 @@ struct Index {
       s.prefs.layoutMode = idx === 1 ? 'desktop' : (idx === 2 ? 'mobile' : 'auto');
       s.savePreferences();
     } else if (kind === 'quality') {
-      s.prefs.qualityMode = idx;
+      s.prefs.qualityMode = QUALITY_MODES[idx];
       s.savePreferences();
       s.applyStreamAndAudioPreferences();
     } else {
@@ -2122,15 +2125,26 @@ struct Index {
           tone: 'violet'
         })
 
-        Row({ space: 10 }) {
-          Text('默认画质档位')
+        Column({ space: 6 }) {
+          Text(this.t('set.quality'))
             .fontSize(13)
             .fontColor(C_TEXT_PRI)
-            .layoutWeight(1)
-          this.Segmented('quality')
+          Scroll() {
+            this.Segmented('quality')
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .width('100%')
+          .align(Alignment.TopStart)
+          if (this.prefQualityMode === QUALITY_LOCKED) {
+            Text(this.t('quality.locked.detail'))
+              .fontSize(12)
+              .fontColor(C_TEXT_SEC)
+          }
         }
+        .alignItems(HorizontalAlign.Start)
+        .padding({ top: 8, bottom: 8 })
         .width('100%')
-        .height(52)
 
         Divider().strokeWidth(0.8).color(C_BORDER)
 

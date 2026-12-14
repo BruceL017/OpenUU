@@ -10,7 +10,7 @@ using OpenUU.Shared;
 /// and encodes into low-latency Annex-B H.264 / HEVC via <c>openuu_win_media.dll</c>.
 /// </summary>
 public sealed record ClientStreamQualityConfig(
-    uint Mode = 0, // 0=Auto, 1=High, 2=Balanced, 3=Smooth, 4=Low
+    uint Mode = 0, // 0=Auto, 1=High, 2=Balanced, 3=Smooth, 4=Low, 5=Locked Original
     int MaxLongEdge = 0,
     int MaxFps = 0,
     int MaxBitrateKbps = 0,
@@ -18,7 +18,7 @@ public sealed record ClientStreamQualityConfig(
     bool HevcUnsupported = false
 );
 
-// Host-local relay limits. Client preferences survive both budget changes and P2P upgrades.
+// Host-local WAN limits. Client preferences survive both budget changes and P2P upgrades.
 internal sealed record RelayStreamBudget(int MaxLongEdge, int MaxFps, int MaxBitrateKbps)
 {
     public static RelayStreamBudget? FromEvent(ControlEventMessage evt)
@@ -106,19 +106,27 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
             {
                 _clientQuality = value;
                 _reconfigRequested = true;
-                if (_relayBudget == null) _forceKeyframe = true;
+                if (ActiveBudget == null) _forceKeyframe = true;
+                else _congestionLevel = 0;
             }
         }
     }
+
+    // Constrained direct paths share the transport callback. Keep the sample
+    // for a later switch into locked mode without changing other presets.
+    private RelayStreamBudget? ActiveBudget =>
+        _networkTier == StreamNetworkTier.WanRelay ||
+        (_networkTier == StreamNetworkTier.WanDirect && _clientQuality.Mode == StreamQualityModes.Locked)
+            ? _relayBudget : null;
 
     internal RelayStreamBudget? RelayBudget
     {
         get => _relayBudget;
         set
         {
-            if (_networkTier != StreamNetworkTier.WanRelay || _relayBudget == value) return;
-            if (value != null) _congestionLevel = 0;
+            if (_networkTier == StreamNetworkTier.Lan || _relayBudget == value) return;
             _relayBudget = value;
+            if (ActiveBudget != null) _congestionLevel = 0;
         }
     }
 
@@ -126,7 +134,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
     {
         bool relay = _networkTier == StreamNetworkTier.WanRelay;
         int maxLevel = relay ? 3 : 2;
-        if (_relayBudget == null && !_isFloatingPopover && _congestionLevel < maxLevel)
+        if (ActiveBudget == null && !_isFloatingPopover && _congestionLevel < maxLevel)
         {
             _congestionLevel = Math.Min(maxLevel, _congestionLevel + 1);
             _reconfigRequested = true;
@@ -162,7 +170,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
             if (_networkTier != value)
             {
                 _networkTier = value;
-                if (value != StreamNetworkTier.WanRelay) _relayBudget = null;
+                _relayBudget = null;
                 _reconfigRequested = true;
             }
         }
@@ -318,7 +326,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 encH = Math.Max(128, ((int)MathF.Ceiling(encH * popScale)) & ~1);
             }
         }
-        else
+        else if (q.Mode != StreamQualityModes.Locked)
         {
             targetMaxPx = dynRes
                 ? tier switch
@@ -347,7 +355,11 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 targetMaxPx = MathF.Min(targetMaxPx, Math.Max(640, q.MaxLongEdge));
         }
 
-        if (budget != null)
+        if (q.Mode == StreamQualityModes.Locked)
+            targetMaxPx = q.MaxLongEdge > 0
+                ? Math.Clamp(q.MaxLongEdge, 64, StreamQualityModes.LockedLongEdge)
+                : StreamQualityModes.LockedLongEdge;
+        else if (budget != null)
             targetMaxPx = MathF.Min(targetMaxPx, budget.MaxLongEdge);
         float maxPhysEdge = Math.Max(encW, encH);
         if (maxPhysEdge > targetMaxPx)
@@ -371,15 +383,15 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         };
         cap = q.Mode switch
         {
-            1 => Math.Min(cap, 60),
+            1 or StreamQualityModes.Locked => Math.Min(cap, 60),
             2 => Math.Min(cap, 45),
             3 => Math.Min(cap, 30),
             4 => Math.Min(cap, 24),
             _ => congLevel >= 2 ? Math.Min(cap, 24) : cap
         };
         if (q.MaxFps > 0)
-            cap = Math.Min(cap, Math.Max(15, q.MaxFps));
-        return Math.Max(15, cap);
+            cap = Math.Min(cap, Math.Max(q.Mode == StreamQualityModes.Locked ? 1 : 15, q.MaxFps));
+        return cap;
     }
 
     private static int ComputeBitrate(int width, int height, int fps, StreamNetworkTier tier, uint rttMs, int congLevel, ClientStreamQualityConfig q)
@@ -395,7 +407,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         };
         bps = q.Mode switch
         {
-            1 => Math.Min(
+            1 or StreamQualityModes.Locked => Math.Min(
                 tier switch
                 {
                     StreamNetworkTier.Lan => 16_000_000,
@@ -529,7 +541,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
 
                 var tier = _networkTier;
                 bool relay = tier == StreamNetworkTier.WanRelay;
-                var budget = relay ? _relayBudget : null;
+                var budget = ActiveBudget;
                 // With a live budget the core has already reacted to queue delay and RTT.
                 // Keep legacy adaptation available for sessions without budget feedback.
                 uint rtt = budget == null ? _linkRttMs : 0;
@@ -556,12 +568,22 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 reportedH = dims.ReportedH;
                 int bitrate = ComputeBitrate(dims.EncW, dims.EncH, effFps, tier, rtt, cong, q);
                 if (budget != null) bitrate = Math.Min(bitrate, budget.MaxBitrateKbps * 1000);
+                bool locked = q.Mode == StreamQualityModes.Locked;
+                if (locked && tier != StreamNetworkTier.Lan)
+                {
+                    // Reserve 0.08 bits per pixel per frame before the native encoder's rate floors.
+                    long pixels = (long)dims.EncW * dims.EncH;
+                    int detailFps = (int)(bitrate * 100L / (pixels * 8L));
+                    effFps = Math.Min(effFps, Math.Max(1, detailFps));
+                }
                 bool wantHevc = !q.HevcUnsupported && !_isFloatingPopover && (tier.PrefersHevc() || q.PreferHevc || q.Mode is 3 or 4);
                 byte preferredCodec = wantHevc ? (byte)2 : (byte)1;
                 // Match the native MFT's bitrate floor and compare the requested codec, since
                 // an unavailable HEVC encoder may have fallen back to H.264.
-                if (relay) bitrate = Math.Max(500_000, bitrate);
-                bool shapeChanged = dims.EncW != activeEncW || dims.EncH != activeEncH || effFps != activeFps;
+                if (relay || locked) bitrate = Math.Max(500_000, bitrate);
+                // Windows MFT accepts at least 15 fps. Pace capture separately below that.
+                int encoderFps = locked ? Math.Max(15, effFps) : effFps;
+                bool shapeChanged = dims.EncW != activeEncW || dims.EncH != activeEncH || encoderFps != activeFps;
                 // A bitrate-only update can keep the current transform and its reference frames.
                 // Drivers that require a rebuild get immediate cuts but no rapid bounce back.
                 if (budget == null)
@@ -576,7 +598,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     else
                         nextRateRebuildIncreaseMs = frameStartMs + 2000;
                 }
-                bool reconfigure = relay
+                bool reconfigure = relay || locked
                     ? bitrate != activeBitrate || preferredCodec != activePreferredCodec
                     : _reconfigRequested;
 
@@ -594,7 +616,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     }
                     activeEncW = dims.EncW;
                     activeEncH = dims.EncH;
-                    activeFps = effFps;
+                    activeFps = encoderFps;
                     activeBitrate = bitrate;
                     activePreferredCodec = preferredCodec;
                     encoder = OpenUUNativeMethods.openuu_encoder_create(
@@ -759,7 +781,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     }
                 }
 
-                int intervalMs = Math.Max(15, 1000 / Math.Max(1, activeFps));
+                int intervalMs = Math.Max(15, 1000 / Math.Max(1, effFps));
                 int elapsedMs = (int)(sw.ElapsedMilliseconds - frameStartMs);
                 int sleepMs = intervalMs - elapsedMs;
                 if (sleepMs > 1)

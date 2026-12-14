@@ -13,7 +13,7 @@ use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 
 use crate::models::{
-    ClientStreamQualityConfig, StreamNetworkTier, VIDEO_CODEC_H264, VIDEO_CODEC_HEVC,
+    ClientStreamQualityConfig, StreamNetworkTier, LOCKED_ORIGINAL, VIDEO_CODEC_H264, VIDEO_CODEC_HEVC,
     VIDEO_FLAG_KEYFRAME,
 };
 
@@ -66,13 +66,14 @@ pub fn compute_stream_params(
     let mut enc_w = native_w;
     let mut enc_h = native_h;
 
+    let locked = q.mode == LOCKED_ORIGINAL;
     if is_popover {
         if enc_w < 128 || enc_h < 128 {
             let scale = (128.0f32 / enc_w as f32).max(128.0f32 / enc_h as f32);
             enc_w = (((enc_w as f32 * scale).ceil() as u32).max(128)) & !1;
             enc_h = (((enc_h as f32 * scale).ceil() as u32).max(128)) & !1;
         }
-    } else {
+    } else if !locked {
         let mut target_max_px: f32 = if dyn_res {
             match tier {
                 StreamNetworkTier::Lan => 3200.0,
@@ -130,10 +131,15 @@ pub fn compute_stream_params(
         }
     }
 
-    // Popovers bypass normal dimension selection, but share the relay ceiling.
-    if is_popover && tier == StreamNetworkTier::WanRelay && q.max_long_edge > 0 {
+    // Locked streams use only source size and the viewer's preset. Other
+    // popovers bypass normal dimension selection, but share the relay ceiling.
+    if locked || (is_popover && tier == StreamNetworkTier::WanRelay && q.max_long_edge > 0) {
         let edge = enc_w.max(enc_h);
-        let limit = q.max_long_edge.max(640);
+        let limit = if locked {
+            if q.max_long_edge == 0 { 2560 } else { q.max_long_edge.clamp(64, 2560) }
+        } else {
+            q.max_long_edge.max(640)
+        };
         if edge > limit {
             let scale = limit as f32 / edge as f32;
             enc_w = ((enc_w as f32 * scale).round() as u32).max(64) & !1;
@@ -160,16 +166,15 @@ pub fn compute_stream_params(
         }
     };
     fps = match q.mode {
-        1 => fps.min(60),
+        1 | LOCKED_ORIGINAL => fps.min(60),
         2 => fps.min(45),
         3 => fps.min(30),
         4 => fps.min(24),
         _ => if cong_level >= 2 { fps.min(24) } else { fps },
     };
     if q.max_fps > 0 {
-        fps = fps.min(q.max_fps.max(15));
+        fps = fps.min(q.max_fps.max(if locked { 1 } else { 15 }));
     }
-    fps = fps.max(15);
 
     let pixels = (enc_w as u64) * (enc_h as u64);
     let fps_factor = 0.25 + 0.75 * (fps.clamp(20, 60) as f64 / 60.0);
@@ -184,7 +189,7 @@ pub fn compute_stream_params(
             / 1000.0) as u32,
     };
     kbps = match q.mode {
-        1 => {
+        1 | LOCKED_ORIGINAL => {
             let hi_cap_kbps: u32 = match tier {
                 StreamNetworkTier::Lan => 16_000,
                 StreamNetworkTier::WanDirect => 10_000,
@@ -223,12 +228,18 @@ pub fn compute_stream_params(
     kbps = kbps.max(600);
     if q.max_bitrate_kbps > 0 {
         // Apply the ceiling last so a 500 kbit/s relay tier survives the normal floor.
-        let floor = if tier == StreamNetworkTier::WanRelay {
+        let floor = if locked {
+            1
+        } else if tier == StreamNetworkTier::WanRelay {
             350
         } else {
             600
         };
         kbps = kbps.min(q.max_bitrate_kbps.max(floor));
+    }
+    if locked && tier != StreamNetworkTier::Lan {
+        // Reserve 0.08 bits per pixel per frame. Reduce cadence before size.
+        fps = fps.min((kbps as u64 * 12_500 / pixels).max(1) as u32);
     }
 
     let want_hevc = !q.hevc_unsupported
@@ -725,6 +736,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn locked_original_keeps_dimensions_as_budget_and_path_change() {
+        use crate::models::RelayBudget;
+        let q = ClientStreamQualityConfig::preset(LOCKED_ORIGINAL);
+        assert_eq!((q.max_long_edge, q.max_fps, q.max_bitrate_kbps), (2560, 60, 8500));
+        let budget = RelayBudget { max_long_edge: 480, max_fps: 6, max_bitrate_kbps: 100 };
+        let constrained = budget.limit(q);
+        for tier in [StreamNetworkTier::WanRelay, StreamNetworkTier::WanDirect] {
+            for dynamic in [false, true] {
+                let stream = |w, h, cfg| {
+                    compute_stream_params(1920., 1080., w, h, 60, false, dynamic, tier, 410, 3, cfg)
+                };
+                let slow = stream(3840, 2160, constrained);
+                let fast = stream(3840, 2160, q);
+                assert_eq!((slow.enc_w, slow.enc_h), (2560, 1440));
+                assert_eq!((fast.enc_w, fast.enc_h), (slow.enc_w, slow.enc_h));
+                assert_eq!((slow.fps, slow.bitrate_kbps), (1, 100));
+                assert!(fast.fps > slow.fps && fast.bitrate_kbps <= 8500);
+                let small = stream(800, 600, constrained);
+                assert_eq!((small.enc_w, small.enc_h), (800, 600));
+                let limited = stream(1920, 1080, ClientStreamQualityConfig {
+                    max_long_edge: 1280, max_fps: 3, ..q
+                });
+                assert_eq!((limited.enc_w, limited.enc_h, limited.fps), (1280, 720, 3));
+            }
+        }
+        let lan = compute_stream_params(1920., 1080., 3840, 2160, 60, false, true,
+            StreamNetworkTier::Lan, 0, 0, q);
+        assert_eq!((lan.enc_w, lan.enc_h, lan.fps), (2560, 1440, 60));
+        assert_eq!(budget.limit(ClientStreamQualityConfig::preset(1)).max_long_edge, 480);
+    }
+
+    #[test]
     #[ignore = "requires GStreamer videotestsrc and H.264 plugins"]
     fn live_pipeline_adapts_without_reopening_the_source() {
         gst::init().unwrap();
@@ -777,7 +820,16 @@ mod tests {
             bitrate_kbps: 500,
             ..initial
         };
-        for next in [low, initial] {
+        let locked = compute_stream_params(
+            640., 360., 640, 360, 30, false, true, StreamNetworkTier::WanRelay, 410, 0,
+            crate::models::RelayBudget {
+                max_long_edge: 480,
+                max_fps: 6,
+                max_bitrate_kbps: 100,
+            }.limit(ClientStreamQualityConfig::preset(LOCKED_ORIGINAL)),
+        );
+        assert_eq!((locked.enc_w, locked.enc_h, locked.fps), (640, 360, 5));
+        for next in [low, locked, initial] {
             apply_pipewire_params(&pipe, &params, next);
             assert!((0..12).any(|_| sample_width() == next.enc_w as i32));
             let enc = pipe.by_name("codec").unwrap();

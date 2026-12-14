@@ -215,7 +215,7 @@ int32_t openuu_send_audio_control(
 );
 
 /// Send adaptive or manual video stream quality preference (Client -> Host).
-/// `quality_mode`: 0=Auto, 1=High, 2=Balanced, 3=Smooth, 4=Low.
+/// `quality_mode`: 0=Auto, 1=High, 2=Balanced, 3=Smooth, 4=Low, 5=Locked Original.
 /// Pass 0 for `max_long_edge` / `max_fps` / `max_bitrate_kbps` to use preset/auto defaults.
 /// Set `hevc_unsupported` to true when the client cannot decode HEVC so the Host locks to H.264.
 int32_t openuu_send_stream_quality(
