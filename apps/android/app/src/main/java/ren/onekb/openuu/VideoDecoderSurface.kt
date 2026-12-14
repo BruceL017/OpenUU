@@ -7,11 +7,67 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+
+/** Decoder-thread only. Dropping even one reference requires a successfully queued IDR. */
+internal class DecoderRecovery(
+    private val nowMs: () -> Long,
+    private val request: () -> Unit,
+    private val schedule: (Long) -> Unit,
+    private val cancel: () -> Unit
+) {
+    private var waiting = true
+    private var pending = false
+    private var nextRequestMs = 0L
+
+    fun reset() {
+        waiting = true
+        nextRequestMs = 0L
+        cancelPending()
+    }
+
+    private fun cancelPending() {
+        if (pending) cancel()
+        pending = false
+    }
+
+    fun canQueue(isIdr: Boolean) = isIdr || !waiting
+
+    fun onCodecStarted() {
+        // A restart can happen while the previous loss is still waiting for its retry.
+        waiting = true
+    }
+
+    fun onQueued(isIdr: Boolean) {
+        if (!isIdr) return
+        waiting = false
+        cancelPending()
+    }
+
+    fun onLoss() {
+        waiting = true
+        if (pending) return
+        val now = nowMs()
+        if (now < nextRequestMs) {
+            pending = true
+            schedule(nextRequestMs - now)
+        } else {
+            nextRequestMs = now + 350L
+            request()
+        }
+    }
+
+    fun onRetry() {
+        if (!pending) return
+        pending = false
+        onLoss()
+    }
+}
 
 class VideoDecoderSurface(
     private val isPopover: Boolean = false,
@@ -59,7 +115,21 @@ class VideoDecoderSurface(
     private val pendingPackets = ArrayDeque<PendingEncodedPacket>(8)
     private var drainScheduled = false
     private var pendingResync = false
-    private var lastResyncRequestMs = 0L
+    private val retryResync: Runnable = object : Runnable {
+        override fun run() { recovery.onRetry() }
+    }
+    private val recovery = DecoderRecovery(
+        nowMs = SystemClock::uptimeMillis,
+        request = { if (!released.get() && surface?.isValid == true) onRequestKeyframe() },
+        schedule = { handler.postDelayed(retryResync, it) },
+        cancel = { handler.removeCallbacks(retryResync) }
+    )
+
+    private fun recoverLostReference() {
+        cancelFirstFrameFlush()
+        cachedGop.clear()
+        recovery.onLoss()
+    }
 
     private var surface: Surface? = null
     private var codec: MediaCodec? = null
@@ -74,7 +144,6 @@ class VideoDecoderSurface(
     private var cachedSps: ByteArray? = null
     private var cachedPps: ByteArray? = null
     private val cachedGop = ArrayList<CachedEncodedFrame>(8)
-    private var waitingForKeyframe: Boolean = true
     private var firstFrameNotified: Boolean = false
     private var firstFrameBumpCount: Int = 0
     private var lastQueuedPtsUs: Long = 0L
@@ -188,6 +257,7 @@ class VideoDecoderSurface(
             if (released.get()) return@post
             if (newSurface == null) {
                 surface = null
+                recovery.reset()
                 cancelFirstFrameFlush()
                 cancelTailDrain()
                 stopAndReleaseCodec()
@@ -203,11 +273,11 @@ class VideoDecoderSurface(
             cancelFirstFrameFlush()
             cancelTailDrain()
             stopAndReleaseCodec()
-            waitingForKeyframe = true
+            recovery.reset()
 
             if (configuredCodecType != 0 && configuredWidth > 0 && configuredHeight > 0 && hasCachedCsd(configuredCodecType)) {
                 if (configureCodecLocked(configuredCodecType, configuredWidth, configuredHeight)) {
-                    replayCachedGopLocked()
+                    if (!replayCachedGopLocked()) return@post
                 }
             }
             onRequestKeyframe()
@@ -227,14 +297,7 @@ class VideoDecoderSurface(
                     nextPacket = pendingPackets.removeFirst()
                 }
             }
-            if (needResync) {
-                waitingForKeyframe = true
-                val now = System.currentTimeMillis()
-                if (now - lastResyncRequestMs >= 350L) {
-                    lastResyncRequestMs = now
-                    onRequestKeyframe()
-                }
-            }
+            if (needResync) recoverLostReference()
             val pkt = nextPacket ?: break
             processFrameOnThread(pkt.codecType, pkt.flags, pkt.timestampUs, pkt.width, pkt.height, pkt.data)
         }
@@ -259,7 +322,7 @@ class VideoDecoderSurface(
             configuredHeight = 0
             actualDecodedWidth = 0
             actualDecodedHeight = 0
-            waitingForKeyframe = true
+            recovery.reset()
             firstFrameNotified = false
             totalDecodedFrames = 0L
             lastQueuedPtsUs = 0L
@@ -313,6 +376,7 @@ class VideoDecoderSurface(
         handler.post {
             cancelFirstFrameFlush()
             cancelTailDrain()
+            recovery.reset()
             surface = null
             cachedGop.clear()
             stopAndReleaseCodec()
@@ -320,23 +384,26 @@ class VideoDecoderSurface(
         }
     }
 
-    private fun replayCachedGopLocked() {
-        val activeCodec = codec ?: return
-        if (cachedGop.isEmpty()) return
+    private fun replayCachedGopLocked(): Boolean {
+        val activeCodec = codec ?: return true
+        if (cachedGop.isEmpty()) return true
         for (frame in cachedGop) {
-            if (waitingForKeyframe) {
-                if (!frame.isIdr) continue
-                waitingForKeyframe = false
-            }
+            if (!recovery.canQueue(frame.isIdr)) continue
             try {
-                queueRawSliceLocked(activeCodec, frame.data, frame.timestampUs, frame.isIdr)
+                if (!queueRawSliceLocked(activeCodec, frame.data, frame.timestampUs, frame.isIdr)) {
+                    recoverLostReference()
+                    return false
+                }
+                recovery.onQueued(frame.isIdr)
                 drainOutputLocked(activeCodec, frame.codecType, frame.width, frame.height)
             } catch (e: Throwable) {
                 Log.w(TAG, "Cached GOP replay error", e)
-                break
+                recoverLostReference()
+                return false
             }
         }
         scheduleFirstFrameFlushIfNeeded()
+        return true
     }
 
     private fun queueRawSliceLocked(
@@ -345,9 +412,14 @@ class VideoDecoderSurface(
         timestampUs: Long,
         isIdr: Boolean
     ): Boolean {
-        val inIdx = activeCodec.dequeueInputBuffer(12_000L)
+        var inIdx = activeCodec.dequeueInputBuffer(12_000L)
+        if (inIdx < 0) {
+            // A full output queue can hold all the decoder's input slots during a burst.
+            drainOutputLocked(activeCodec, configuredCodecType, configuredWidth, configuredHeight)
+            inIdx = activeCodec.dequeueInputBuffer(0L)
+        }
         if (inIdx < 0) return false
-        val inputBuf = activeCodec.getInputBuffer(inIdx) ?: return false
+        val inputBuf = checkNotNull(activeCodec.getInputBuffer(inIdx))
         inputBuf.clear()
         return if (inputBuf.capacity() < data.size) {
             Log.w(TAG, "Frame larger than MediaCodec input buffer (${data.size} > ${inputBuf.capacity()})")
@@ -356,9 +428,9 @@ class VideoDecoderSurface(
         } else {
             inputBuf.put(data)
             val safePts = if (timestampUs > lastQueuedPtsUs) timestampUs else (lastQueuedPtsUs + 1_000L)
-            lastQueuedPtsUs = safePts
             val bufFlags = if (isIdr) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
             activeCodec.queueInputBuffer(inIdx, 0, data.size, safePts, bufFlags)
+            lastQueuedPtsUs = safePts
             true
         }
     }
@@ -480,25 +552,21 @@ class VideoDecoderSurface(
             }
         }
 
-        if (!hasSlice) return
-
-        if (waitingForKeyframe) {
-            if (!isIdr) {
-                return
-            }
-            waitingForKeyframe = false
-        }
+        if (!hasSlice || !recovery.canQueue(isIdr)) return
 
         val activeCodec = codec ?: return
         val nowMs = System.currentTimeMillis()
         if (statsWindowStartMs == 0L) {
             statsWindowStartMs = nowMs
         }
-        statsBytesInWindow += data.size
-
         try {
             cancelTailDrain()
-            queueRawSliceLocked(activeCodec, data, timestampUs, isIdr)
+            if (!queueRawSliceLocked(activeCodec, data, timestampUs, isIdr)) {
+                recoverLostReference()
+                return
+            }
+            recovery.onQueued(isIdr)
+            statsBytesInWindow += data.size
             val queueEmpty = synchronized(pendingLock) { pendingPackets.isEmpty() }
             drainOutputLocked(activeCodec, codecType, safeW, safeH, waitOnEmptyQueue = queueEmpty)
             scheduleFirstFrameFlushIfNeeded()
@@ -508,8 +576,7 @@ class VideoDecoderSurface(
             cancelFirstFrameFlush()
             cancelTailDrain()
             stopAndReleaseCodec()
-            waitingForKeyframe = true
-            onRequestKeyframe()
+            recoverLostReference()
         }
     }
 
@@ -753,7 +820,7 @@ class VideoDecoderSurface(
         configuredCodecType = codecType
         configuredWidth = width
         configuredHeight = height
-        waitingForKeyframe = true
+        recovery.onCodecStarted()
         lastQueuedPtsUs = 0L
         lastRenderedPtsUs = 0L
         Log.i(TAG, "Configured $mime decoder ${width}x${height} (${started.name}) popover=$isPopover")

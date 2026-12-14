@@ -78,6 +78,66 @@ struct RelayStreamBudget: Equatable, Sendable {
     }
 }
 
+/// Rust can replace a connection without disconnecting its predecessor first.
+/// Rotate on the callback thread, before queued MainActor work can send old media.
+final class HostCaptureGeneration: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64 = 0
+
+    var current: UInt64 { lock.withLock { value } }
+
+    /// Only use for the nonblocking Rust media/topology queue writes. The Rust
+    /// session lock is released before on_status advances this generation.
+    func sendIfCurrent(_ session: UInt64, _ send: () -> Void) {
+        lock.withLock {
+            if value == session { send() }
+        }
+    }
+
+    @discardableResult
+    func advance() -> UInt64 {
+        lock.withLock {
+            value &+= 1
+            return value
+        }
+    }
+}
+
+/// A resolution change costs a new encoder, an IDR and a decoder reconfiguration.
+/// Accept lower limits immediately. A sustained rise can skip intermediate sizes.
+struct RelayResizePolicy {
+    private(set) var pending: RelayStreamBudget?
+
+    mutating func apply(_ budget: RelayStreamBudget?, previous: RelayStreamBudget?) -> RelayStreamBudget? {
+        guard let budget, let previous, budget.maxLongEdge > previous.maxLongEdge else {
+            pending = nil
+            return budget
+        }
+        pending = budget
+        return RelayStreamBudget(maxLongEdge: previous.maxLongEdge,
+                                 maxFPS: budget.maxFPS, maxBitrateKbps: budget.maxBitrateKbps)
+    }
+
+    mutating func finish() -> RelayStreamBudget? {
+        defer { pending = nil }
+        return pending
+    }
+}
+
+/// Bound recovery by a round trip plus decoder time. The transport already
+/// throttles loss reports. Coalesce duplicate surface requests in this interval.
+struct RelayKeyframePolicy {
+    private var lastForced: TimeInterval?
+
+    mutating func submitted(at now: TimeInterval) { lastForced = now }
+
+    func wait(at now: TimeInterval, rttMs: UInt32) -> TimeInterval {
+        guard let lastForced else { return 0 }
+        let interval = min(0.9, max(0.4, 0.2 + Double(rttMs) / 1000))
+        return max(0, lastForced + interval - now)
+    }
+}
+
 /// Keep all relay thresholds together so a change in any limit triggers a live update.
 struct RelayRTTProfile: Equatable, Sendable {
     private let thresholdMs: UInt32
@@ -164,6 +224,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var forceNextKeyframe = true
     private var currentFilter: SCContentFilter?
     private var currentConfig: SCStreamConfiguration?
+    private var updatingConfig = false
+    private var configDirty = false
+    private var relayStatsStart: TimeInterval = 0
+    private var relayStatsBytes = 0
+    private var relayStatsFrames = 0
+    private var relayStatsIDRs = 0
     private var currentFPS: Int = 60
     private var lastTrackedSize: CGSize = .zero
     private(set) var isFloatingPopover: Bool = false
@@ -181,8 +247,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var rateControl = CaptureRateControl(isRelay: false)
     private var congestionLevel: Int { rateControl.level }
     private var rateUpdate: DispatchWorkItem?
-    private var lastCongestionKeyframeTime: CFTimeInterval = 0
-    private var deferredCongestionKeyframeWorkItem: DispatchWorkItem?
+    private var relayResize = RelayResizePolicy()
+    private var pendingResize: DispatchWorkItem?
+    private var keyframePolicy = RelayKeyframePolicy()
+    private var pendingKeyframe: DispatchWorkItem?
+    private var encoderGeneration: UInt64 = 0
     private var activeEncoderRequestedHEVC: Bool = false
     private var prefersHEVC: Bool {
         !clientQuality.hevcUnsupported && !isFloatingPopover && (
@@ -277,7 +346,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
 
             if clientQuality.maxLongEdge > 0 {
-                targetMaxPx = min(targetMaxPx, CGFloat(max(640, clientQuality.maxLongEdge)))
+                let minimum = activeRelayBudget == nil ? 640 : 480
+                targetMaxPx = min(targetMaxPx, CGFloat(max(minimum, clientQuality.maxLongEdge)))
             }
 
             let maxNativeEdge = max(1.0, max(nativeW, nativeH))
@@ -322,9 +392,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
 
         if clientQuality.maxFPS > 0 {
-            tierCap = min(tierCap, max(15, clientQuality.maxFPS))
+            tierCap = min(tierCap, max(activeRelayBudget == nil ? 15 : 6, clientQuality.maxFPS))
         }
-        return min(max(15, tierCap), activeRelayBudget?.maxFPS ?? 60)
+        if let budget = activeRelayBudget { return min(tierCap, budget.maxFPS) }
+        return max(15, tierCap)
     }
 
     func startCapture(
@@ -599,7 +670,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             lastEncodedPixelBuffer = nil
             idleRefineWorkItem?.cancel()
             idleRefineWorkItem = nil
-            resizeDropBudget = 6
+            resizeDropBudget = networkTier == .wanRelay ? max(1, fps / 6) : 6
         }
         if isFloatingPopover {
             self.pixelCropRect = nil
@@ -612,9 +683,48 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         cfg.width = encW
         cfg.height = encH
         self.invalidateAllEncoders()
-        try? self.activateEncoder(width: Int32(encW), height: Int32(encH), fps: fps)
-        Task {
-            try? await stream.updateConfiguration(cfg)
+        do {
+            try activateEncoder(width: Int32(encW), height: Int32(encH), fps: fps)
+        } catch {
+            OpenUULogger.shared.error("CAPTURE", "encoder resize failed code=\((error as NSError).code)")
+            stream.stopCapture(completionHandler: nil)
+            self.stream(stream, didStopWithError: error)
+            return
+        }
+        applyStreamConfiguration(stream, cfg)
+        if resized, networkTier == .wanRelay {
+            // Static desktops need not send another damage event after a resize.
+            let generation = encoderGeneration
+            captureQueue.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
+                guard let self, self.encoderGeneration == generation, self.lastEncodedPixelBuffer == nil else { return }
+                self.requestKeyframeOnQueue()
+            }
+        }
+    }
+
+    /// Never let an earlier, slower upgrade finish after a bandwidth drop.
+    /// Changes made during an outstanding update are applied in one follow-up.
+    private func applyStreamConfiguration(_ stream: SCStream, _ cfg: SCStreamConfiguration, retry: Bool = true) {
+        if updatingConfig {
+            configDirty = true
+            return
+        }
+        updatingConfig = true
+        configDirty = false
+        stream.updateConfiguration(cfg) { [weak self] error in
+            let code = (error as NSError?)?.code
+            self?.captureQueue.async { [weak self] in
+                guard let self, self.stream === stream else { return }
+                self.updatingConfig = false
+                if let code {
+                    OpenUULogger.shared.warn("CAPTURE", "stream configuration failed code=\(code)")
+                }
+                if self.configDirty {
+                    self.applyStreamConfiguration(stream, cfg)
+                } else if code != nil && retry {
+                    self.applyStreamConfiguration(stream, cfg, retry: false)
+                }
+            }
         }
     }
 
@@ -637,10 +747,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             if (previousTier == .wanRelay) != (tier == .wanRelay) {
                 // A live fallback needs the same slow start as a new relay session.
                 // On a direct upgrade, retire relay timers without losing a pending IDR.
-                let needsKeyframe = self.deferredCongestionKeyframeWorkItem != nil
-                self.deferredCongestionKeyframeWorkItem?.cancel()
-                self.deferredCongestionKeyframeWorkItem = nil
-                self.lastCongestionKeyframeTime = 0
+                let needsKeyframe = self.pendingKeyframe != nil
+                self.clearRelayTimers()
                 self.resetRateControl()
                 self.reconcileLiveStreamParameters()
                 if needsKeyframe { self.requestKeyframeOnQueue() }
@@ -667,11 +775,40 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
     }
 
+    private func clearRelayTimers() {
+        pendingKeyframe?.cancel()
+        pendingKeyframe = nil
+        keyframePolicy = RelayKeyframePolicy()
+        pendingResize?.cancel()
+        pendingResize = nil
+        relayResize = RelayResizePolicy()
+        relayStatsStart = 0
+        relayStatsBytes = 0
+        relayStatsFrames = 0
+        relayStatsIDRs = 0
+    }
+
     func setRelayBudget(_ budget: RelayStreamBudget?) {
         captureQueue.async { [weak self] in
-            guard let self, self.networkTier == .wanRelay, self.relayBudget != budget else { return }
-            let switchingController = (self.relayBudget == nil) != (budget == nil)
-            self.relayBudget = budget
+            guard let self, self.networkTier == .wanRelay else { return }
+            let immediate = self.relayResize.apply(budget, previous: self.relayBudget)
+            if self.relayResize.pending == nil {
+                self.pendingResize?.cancel()
+                self.pendingResize = nil
+            } else if self.pendingResize == nil {
+                let resize = DispatchWorkItem { [weak self] in
+                    guard let self, self.networkTier == .wanRelay else { return }
+                    self.pendingResize = nil
+                    guard let next = self.relayResize.finish() else { return }
+                    self.relayBudget = next
+                    self.reconcileLiveStreamParameters()
+                }
+                self.pendingResize = resize
+                self.captureQueue.asyncAfter(deadline: .now() + .seconds(2), execute: resize)
+            }
+            guard immediate != self.relayBudget else { return }
+            let switchingController = (self.relayBudget == nil) != (immediate == nil)
+            self.relayBudget = immediate
             if switchingController { self.resetRateControl() }
             self.reconcileLiveStreamParameters()
         }
@@ -712,30 +849,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 self.scheduleRateUpdate()
             }
 
-            if self.networkTier == .wanRelay {
-                // Coalesce recovery IDRs on TCP relay (at most 1 per 3s) to prevent IDR storms
-                // from repeatedly saturating a collapsed TCP cwnd while never stranding the decoder.
-                let now = CFAbsoluteTimeGetCurrent()
-                let elapsed = now - self.lastCongestionKeyframeTime
-                if elapsed >= 3.0 {
-                    self.deferredCongestionKeyframeWorkItem?.cancel()
-                    self.deferredCongestionKeyframeWorkItem = nil
-                    self.lastCongestionKeyframeTime = now
-                    self.requestKeyframeOnQueue()
-                } else if self.deferredCongestionKeyframeWorkItem == nil {
-                    let delayMs = max(200, Int(((3.0 - elapsed) * 1000.0).rounded()))
-                    let deferred = DispatchWorkItem { [weak self] in
-                        guard let self else { return }
-                        self.deferredCongestionKeyframeWorkItem = nil
-                        self.lastCongestionKeyframeTime = CFAbsoluteTimeGetCurrent()
-                        self.requestKeyframeOnQueue()
-                    }
-                    self.deferredCongestionKeyframeWorkItem = deferred
-                    self.captureQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: deferred)
-                }
-            } else {
-                self.requestKeyframeOnQueue()
-            }
+            self.requestKeyframeOnQueue()
         }
     }
 
@@ -765,9 +879,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 )
             }
             if fpsChanged, let stream, let cfg = currentConfig {
-                Task {
-                    try? await stream.updateConfiguration(cfg)
-                }
+                self.applyStreamConfiguration(stream, cfg)
             }
         }
     }
@@ -788,13 +900,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     fps: effFPS
                 )
             }
-            Task {
-                try? await stream.updateConfiguration(cfg)
-            }
+            self.applyStreamConfiguration(stream, cfg)
         }
     }
 
-    private func applyDynamicBitrateProperties(session: VTCompressionSession, width: Int32, height: Int32, fps: Int) {
+    func applyDynamicBitrateProperties(session: VTCompressionSession, width: Int32, height: Int32, fps: Int) {
         let targetBitrate = computeTargetBitrate(width: width, height: height, fps: fps)
         let burstMultiplier: Double = if networkTier == .wanRelay {
             1.15
@@ -802,14 +912,17 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             1.6
         }
         let peakBytesPerSec = min(
-            max(50_000, Int(Double(targetBitrate) / 8.0 * burstMultiplier)),
+            max(activeRelayBudget == nil ? 50_000 : 12_500, Int(Double(targetBitrate) / 8.0 * burstMultiplier)),
             activeRelayBudget.map { $0.maxBitrateKbps * 125 } ?? Int.max
         )
         let dataRateLimits = [peakBytesPerSec as CFNumber, 1 as CFNumber] as CFArray
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
+        let fpsStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: (fps * 60) as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: targetBitrate as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits)
+        let rateStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: targetBitrate as CFNumber)
+        let peakStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits)
+        if fpsStatus != noErr || rateStatus != noErr || peakStatus != noErr {
+            OpenUULogger.shared.warn("CAPTURE", "VT limits status fps=\(fpsStatus) average=\(rateStatus) peak=\(peakStatus)")
+        }
     }
 
     func computeTargetBitrate(width: Int32, height: Int32, fps: Int) -> Int {
@@ -867,11 +980,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
 
         if clientQuality.maxBitrateKbps > 0 {
-            bps = min(bps, max(350_000, clientQuality.maxBitrateKbps * 1_000))
+            bps = min(bps, max(activeRelayBudget == nil ? 350_000 : 100_000, clientQuality.maxBitrateKbps * 1_000))
         }
-        let target = max(networkTier == .wanRelay ? 280_000 : 350_000, bps)
-        if let budget = activeRelayBudget { return min(target, budget.maxBitrateKbps * 1_000) }
-        return target
+        if let budget = activeRelayBudget { return min(bps, budget.maxBitrateKbps * 1_000) }
+        return max(networkTier == .wanRelay ? 280_000 : 350_000, bps)
     }
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: any Error) {
@@ -890,6 +1002,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     private func invalidateAllEncoders() {
+        encoderGeneration &+= 1
         for session in encoderCache.values {
             VTCompressionSessionInvalidate(session)
         }
@@ -906,7 +1019,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         presentationTimeStamp: CMTime,
         frameProperties: CFDictionary?
     ) -> OSStatus {
-        VTCompressionSessionEncodeFrame(
+        let generation = encoderGeneration
+        let status = VTCompressionSessionEncodeFrame(
             session,
             imageBuffer: imageBuffer,
             presentationTimeStamp: presentationTimeStamp,
@@ -915,8 +1029,20 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             infoFlagsOut: nil
         ) { [weak self] status, _, sampleBuffer in
             guard status == noErr, let sampleBuffer, let self else { return }
-            self.handleEncodedSampleBuffer(sampleBuffer)
+            // Do not emit a delayed VT callback after a resize, stop or codec change.
+            let wrapped = SendableSampleBuffer(value: sampleBuffer)
+            self.captureQueue.async { [weak self] in
+                guard let self, self.encoderGeneration == generation,
+                      self.stream != nil, !self.streamPaused else { return }
+                self.handleEncodedSampleBuffer(wrapped.value)
+            }
         }
+        if status == noErr, frameProperties != nil, networkTier == .wanRelay {
+            keyframePolicy.submitted(at: ProcessInfo.processInfo.systemUptime)
+            pendingKeyframe?.cancel()
+            pendingKeyframe = nil
+        }
+        return status
     }
 
     func setStreamPaused(_ paused: Bool) {
@@ -937,7 +1063,20 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     private func requestKeyframeOnQueue() {
-        guard !self.streamPaused else { return }
+        guard !streamPaused, stream != nil else { return }
+        if networkTier == .wanRelay {
+            let wait = keyframePolicy.wait(at: ProcessInfo.processInfo.systemUptime, rttMs: linkRTTMs)
+            if wait > 0 {
+                guard pendingKeyframe == nil else { return }
+                let item = DispatchWorkItem { [weak self] in
+                    self?.pendingKeyframe = nil
+                    self?.requestKeyframeOnQueue()
+                }
+                pendingKeyframe = item
+                captureQueue.asyncAfter(deadline: .now() + wait, execute: item)
+                return
+            }
+        }
         self.forceNextKeyframe = true
         // Static windows and right-click context menus stop emitting SCStream frames once painted (.idle).
         // Immediately re-encode the latest captured buffer as an IDR keyframe so newly attached client surfaces
@@ -977,28 +1116,26 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     func stopCapture() async {
-        currentFilter = nil
-        currentConfig = nil
         let activeStream: SCStream? = captureQueue.sync {
             let cur = self.stream
             self.stream = nil
-            return cur
-        }
-        if let activeStream {
-            try? await activeStream.stopCapture()
-        }
-        captureQueue.sync {
+            self.currentFilter = nil
+            self.currentConfig = nil
+            self.updatingConfig = false
+            self.configDirty = false
             self.rateUpdate?.cancel()
             self.rateUpdate = nil
             self.rateControl = CaptureRateControl(isRelay: false)
-            self.deferredCongestionKeyframeWorkItem?.cancel()
-            self.deferredCongestionKeyframeWorkItem = nil
-            self.lastCongestionKeyframeTime = 0
+            self.clearRelayTimers()
             self.idleRefineWorkItem?.cancel()
             self.idleRefineWorkItem = nil
             self.lastEncodedPixelBuffer = nil
             self.croppedPixelBuffer = nil
             self.invalidateAllEncoders()
+            return cur
+        }
+        if let activeStream {
+            try? await activeStream.stopCapture()
         }
     }
 
@@ -1082,7 +1219,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen else { return }
+        guard type == .screen, self.stream === stream else { return }
         encodeCapturedSampleBuffer(sampleBuffer, ignoreIdleStatus: false)
     }
 
@@ -1186,7 +1323,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
         // Schedule a single post-motion low-QP refinement P-frame 180ms after screen motion stops so text
         // snaps back to full Retina sharpness once fast scrolling/animation settles.
-        if !isFloatingPopover {
+        if !isFloatingPopover && (activeRelayBudget?.maxFPS ?? 60) > 10 {
             idleRefineWorkItem?.cancel()
             let item = DispatchWorkItem { [weak self] in
                 guard let self,
@@ -1280,9 +1417,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 if #available(macOS 14.0, *), !cfg.shouldBeOpaque {
                     cfg.shouldBeOpaque = true
                     self.forceNextKeyframe = true
-                    Task {
-                        try? await stream.updateConfiguration(cfg)
-                    }
+                    self.applyStreamConfiguration(stream, cfg)
                 }
             }
             return
@@ -1496,6 +1631,29 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let ptsUS = pts.isValid && pts.timescale > 0 ? UInt64(max(0, pts.seconds * 1_000_000)) : 0
         let flags: UInt8 = isKeyframe ? 0x01 : 0x00
         let wireCodec: UInt8 = isHEVC ? 2 : 1
+        if networkTier == .wanRelay, !isFloatingPopover, let formatDesc {
+            let now = ProcessInfo.processInfo.systemUptime
+            let size = CMVideoFormatDescriptionGetDimensions(formatDesc)
+            if isKeyframe {
+                let fps = effectiveTargetFPS(baseFPS: currentFPS)
+                let kbps = computeTargetBitrate(width: size.width, height: size.height, fps: fps) / 1000
+                OpenUULogger.shared.info("CAPTURE", "relay IDR encoded=\(size.width)x\(size.height) fps_cap=\(fps) target_kbps=\(kbps) bytes=\(annexB.count) rtt_ms=\(linkRTTMs)")
+            }
+            if relayStatsStart == 0 { relayStatsStart = now }
+            relayStatsFrames += 1
+            relayStatsBytes += annexB.count
+            if isKeyframe { relayStatsIDRs += 1 }
+            let duration = now - relayStatsStart
+            if duration >= 5 {
+                let fps = Int((Double(relayStatsFrames) / duration).rounded())
+                let kbps = Int(Double(relayStatsBytes) * 0.008 / duration)
+                OpenUULogger.shared.info("CAPTURE", "relay encoded=\(size.width)x\(size.height) fps=\(fps) kbps=\(kbps) idr_count=\(relayStatsIDRs) interval_ms=\(Int(duration * 1000))")
+                relayStatsStart = now
+                relayStatsFrames = 0
+                relayStatsBytes = 0
+                relayStatsIDRs = 0
+            }
+        }
         onEncodedFrame?(wireCodec, flags, targetWindowID, ptsUS, encodedWidth, encodedHeight, annexB)
     }
 }

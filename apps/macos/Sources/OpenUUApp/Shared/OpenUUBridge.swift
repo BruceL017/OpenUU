@@ -727,11 +727,13 @@ final class OpenUUBridge: @unchecked Sendable {
         }
     }
 
-    func sendWindowTopology(_ items: [WindowTopologyItem]) {
+    func sendWindowTopology(_ items: [WindowTopologyItem], generation: HostCaptureGeneration, session: UInt64) {
         guard let data = try? JSONEncoder().encode(items),
               let json = String(data: data, encoding: .utf8) else { return }
         json.withCString { ptr in
-            _ = openuu_send_window_topology_json(runtime, ptr)
+            generation.sendIfCurrent(session) {
+                _ = openuu_send_window_topology_json(runtime, ptr)
+            }
         }
     }
 

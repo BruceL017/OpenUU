@@ -52,6 +52,8 @@ final class MultiWindowCaptureManager {
         var nextRetryAt: CFAbsoluteTime
     }
 
+    private var retired = false
+    private var resumeTargets: [UInt32: String] = [:]
     private var sharedBundleIDs: Set<String> = []
     private var primaryWindowByBundle: [String: UInt32] = [:]
     private var suppressedWindows: [UInt32: SuppressedWindowState] = [:]
@@ -182,8 +184,8 @@ final class MultiWindowCaptureManager {
     }
 
     func handleCongestion(windowID: UInt32) {
-        if windowID != 0, let engine = engines[windowID] {
-            engine.handleCongestion()
+        if windowID != 0 {
+            engines[windowID]?.handleCongestion()
         } else {
             for engine in engines.values {
                 engine.handleCongestion()
@@ -191,7 +193,19 @@ final class MultiWindowCaptureManager {
         }
     }
 
-    init() {
+    init(replacing old: MultiWindowCaptureManager? = nil) {
+        // An already open viewer may only send RequestKeyframe on reconnect.
+        // Retain identifiers only. Never move buffers, encoders or topology.
+        if let old, !old.retired {
+            if old.isSharingFullDesktop {
+                resumeTargets[Self.fullDesktopWindowID] = Self.fullDesktopBundleID
+            }
+            for window in old.lastAppWindows where old.engines[window.windowID] != nil {
+                let bundle = window.owningApplication?.bundleIdentifier
+                resumeTargets[window.windowID] = old.canonicalSharedBundleID(for: bundle)
+            }
+            old.retire()
+        }
         audioStreamer.onEncodedAudio = { [weak self] codec, flags, channels, sampleRate, ptsUS, data in
             self?.onEncodedAudio?(codec, flags, channels, sampleRate, ptsUS, data)
         }
@@ -239,10 +253,12 @@ final class MultiWindowCaptureManager {
 
     /// Start (or add) sharing an app by its bundle ID (requested by Client or selected on Host).
     func addSharedApp(bundleID: String) async {
-        guard !bundleID.isEmpty else { return }
+        guard !retired, !bundleID.isEmpty else { return }
+        discardResumeTargets()
         if await ensureDisplayAwakeForCapture?() == true {
             screensCurrentlyAsleep = false
         }
+        guard !retired else { return }
         if bundleID == Self.fullDesktopBundleID {
             await startFullDesktopSharing()
             return
@@ -347,7 +363,7 @@ final class MultiWindowCaptureManager {
     }
 
     private func startFullDesktopSharing() async {
-        guard !isStartingFullDesktop else { return }
+        guard !retired, !isStartingFullDesktop else { return }
         isStartingFullDesktop = true
         defer { isStartingFullDesktop = false }
         if await ensureDisplayAwakeForCapture?() == true {
@@ -372,6 +388,7 @@ final class MultiWindowCaptureManager {
                 if let existing = engines.removeValue(forKey: Self.fullDesktopWindowID) {
                     await existing.stopCapture()
                 }
+                guard !retired else { return }
                 let engine = ScreenCaptureEngine()
                 engine.dynamicResolutionEnabled = dynamicResolutionEnabled
                 engine.networkTier = networkTier
@@ -403,11 +420,16 @@ final class MultiWindowCaptureManager {
                 }
                 publishTopology(from: lastAppWindows, force: true)
                 try await engine.startDesktopCapture(display: display, windowID: Self.fullDesktopWindowID, fps: targetFPS)
+                guard !retired else {
+                    await engine.stopCapture()
+                    return
+                }
                 lastFullDesktopStartedAt = CFAbsoluteTimeGetCurrent()
-                OpenUULogger.shared.info("CAPTURE", "started full_desktop display=\(display.displayID) res=\(display.width)x\(display.height) fps=\(targetFPS) attempt=\(attempt + 1)")
+                OpenUULogger.shared.info("CAPTURE", "started full_desktop logical=\(display.width)x\(display.height) requested_fps=\(targetFPS) attempt=\(attempt + 1)")
                 onStatus?(L10n.f("log.host_desktop_started", display.width, display.height))
                 return
             } catch {
+                guard !retired else { return }
                 lastError = error.localizedDescription
                 engines.removeValue(forKey: Self.fullDesktopWindowID)
                 OpenUULogger.shared.warn("CAPTURE", "startFullDesktopSharing attempt=\(attempt + 1) failed error=\(error.localizedDescription)")
@@ -528,6 +550,7 @@ final class MultiWindowCaptureManager {
     }
 
     func stopWindow(windowID: UInt32) async {
+        resumeTargets.removeValue(forKey: windowID)
         if windowID == Self.fullDesktopWindowID {
             isSharingFullDesktop = false
             if let engine = engines.removeValue(forKey: Self.fullDesktopWindowID) {
@@ -638,9 +661,35 @@ final class MultiWindowCaptureManager {
         }
     }
 
+    func discardResumeTargets() {
+        resumeTargets.removeAll()
+    }
+
+    func requestClientKeyframe(windowID: UInt32) async {
+        guard !retired else { return }
+        // A new StartSession takes precedence over recovery of an existing viewer.
+        let targets = Set(resumeTargets.filter { windowID == 0 || $0.key == windowID }.values)
+        guard !targets.isEmpty else {
+            requestKeyframe(windowID: windowID)
+            return
+        }
+        resumeTargets = resumeTargets.filter { !targets.contains($0.value) }
+        if targets.contains(Self.fullDesktopBundleID) {
+            await startFullDesktopSharing()
+        }
+        let apps = targets.subtracting([Self.fullDesktopBundleID]).filter {
+            !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty
+        }
+        guard !retired, !apps.isEmpty else { return }
+        // Restore running windows only, without launching or focusing any app.
+        sharedBundleIDs.formUnion(apps)
+        await syncAppWindows(forcePublish: true)
+        ensurePolling()
+    }
+
     func requestKeyframe(windowID: UInt32) {
-        if windowID != 0, let engine = engines[windowID] {
-            engine.requestKeyframe()
+        if windowID != 0 {
+            engines[windowID]?.requestKeyframe()
         } else {
             requestAllKeyframes()
         }
@@ -706,6 +755,14 @@ final class MultiWindowCaptureManager {
         }
     }
 
+    /// A retired manager cannot be reused, even when a pending ScreenCaptureKit
+    /// start or app action finishes after another client has connected.
+    func retire() {
+        guard !retired else { return }
+        retired = true
+        Task { await stopAll() }
+    }
+
     func stopAll() async {
         pollTask?.cancel()
         pollTask = nil
@@ -739,7 +796,7 @@ final class MultiWindowCaptureManager {
     }
 
     private func ensurePolling() {
-        guard pollTask == nil else { return }
+        guard !retired, pollTask == nil else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(750))
@@ -788,6 +845,10 @@ final class MultiWindowCaptureManager {
             fps: targetFPS,
             treatAsFloatingPopover: !isNormalWindow
         )
+        guard !retired else {
+            await engine.stopCapture()
+            return
+        }
         engines[window.windowID] = engine
         // Link and encoder limits may have changed while ScreenCaptureKit started.
         engine.setNetworkTier(networkTier, rttMs: linkRTTMs)
@@ -1217,6 +1278,7 @@ final class MultiWindowCaptureManager {
     }
 
     private func syncAppWindows(forcePublish: Bool) async {
+        guard !retired else { return }
         guard !sharedBundleIDs.isEmpty else {
             audioStreamer.updateScope(isFullDesktop: isSharingFullDesktop, sharedBundleIDs: sharedBundleIDs)
             minimizedWindows.removeAll()
@@ -1609,6 +1671,7 @@ final class MultiWindowCaptureManager {
         //    (including floating popovers such as WeChat's search dropdown, which expands dynamically while typing).
         var startedAny = false
         for win in appWindows {
+            guard !retired else { return }
             if trackedIDs.contains(win.windowID) {
                 engines[win.windowID]?.updateWindowLogicalSize(win.frame.size)
                 continue
@@ -1632,8 +1695,9 @@ final class MultiWindowCaptureManager {
             }
         }
 
-        // Re-request keyframes when newly added so Client renders immediately
-        if forcePublish {
+        // A topology refresh alone is not a decoder reset. New relay encoders
+        // already start with an IDR and the client can request one per surface.
+        if forcePublish && networkTier != .wanRelay {
             for engine in engines.values {
                 engine.requestKeyframe()
             }

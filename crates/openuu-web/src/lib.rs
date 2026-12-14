@@ -904,7 +904,7 @@ fn report_relay_delivery(tx: &mpsc::WeakUnboundedSender<Vec<u8>>, estimated_kbps
     let env = pb::ControlEnvelope {
         seq: 0,
         payload: Some(pb::control_envelope::Payload::RelayDelivery(
-            pb::RelayDelivery { estimated_kbps },
+            pb::RelayDelivery { estimated_kbps, ..Default::default() },
         )),
     };
     if let Ok(framed) = encode_framed_control(&env) {
@@ -1347,7 +1347,7 @@ mod interop_tests {
             env.payload,
             Some(pb::control_envelope::Payload::RelayDelivery(
                 pb::RelayDelivery {
-                    estimated_kbps: 3200
+                    estimated_kbps: 3200, ..
                 }
             ))
         ));

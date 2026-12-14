@@ -64,6 +64,10 @@ message ControlEnvelope {
 
 message RelayDelivery {
   uint32 estimated_kbps = 1; // Payload rate during frame delivery, excluding capture idle time
+  // Native relay receivers echo a completed frame. PTS is an opaque token,
+  // scoped to one window, not a clock shared with the sender.
+  uint32 window_id = 2;
+  optional uint64 received_timestamp_us = 3;
 }
 
 message Hello {

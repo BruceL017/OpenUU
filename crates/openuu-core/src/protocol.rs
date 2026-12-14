@@ -205,6 +205,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_relay_feedback_and_new_echoes_are_wire_compatible() {
+        #[derive(Clone, PartialEq, prost::Message)]
+        struct LegacyDelivery {
+            #[prost(uint32, tag = "1")]
+            estimated_kbps: u32,
+        }
+        let old = LegacyDelivery { estimated_kbps: 500 };
+        let decoded = pb::RelayDelivery::decode(old.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(decoded.received_timestamp_us, None);
+        let new = pb::RelayDelivery {
+            window_id: 77,
+            received_timestamp_us: Some(0),
+            ..decoded
+        };
+        let encoded = new.encode_to_vec();
+        assert_eq!(LegacyDelivery::decode(encoded.as_slice()).unwrap(), old);
+        assert_eq!(pb::RelayDelivery::decode(encoded.as_slice()).unwrap(), new);
+    }
+
+    #[test]
     fn roundtrip_video_frame() {
         let frame = VideoFrame {
             codec: VideoCodec::Hevc,

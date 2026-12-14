@@ -2,8 +2,10 @@
 // swiftc -swift-version 6 Sources/OpenUUApp/Host/ScreenCaptureEngine.swift \
 //   Sources/OpenUUApp/Shared/{OpenUULogger,Localization}.swift Sources/OpenUUApp/Shared/L10n/*.swift \
 //   Tests/RelayStreamPolicyTests.swift -o /tmp/openuu-relay-tests && /tmp/openuu-relay-tests
+// Optional local VT property roundtrip: /tmp/openuu-relay-tests --video-toolbox
 
 import Foundation
+import VideoToolbox
 
 @main
 enum RelayStreamPolicyTests {
@@ -24,6 +26,18 @@ enum RelayStreamPolicyTests {
         engine.relayBudget = RelayStreamBudget(maxLongEdge: 1600, maxFPS: 25, maxBitrateKbps: 3200)
         precondition(settings() == (1600, 900, 25, 3_200_000))
 
+        // A sharp drop over a cellular relay must override every user preset,
+        // including manual quality and a disabled dynamic-resolution option.
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 480, maxFPS: 6, maxBitrateKbps: 100)
+        for dynamic in [true, false] {
+            engine.dynamicResolutionEnabled = dynamic
+            for mode in StreamQualityMode.allCases {
+                engine.clientQuality = ClientStreamQualityConfig(mode: mode)
+                precondition(settings() == (480, 270, 6, 100_000))
+                let portrait = engine.effectiveEncodeDimensions(for: CGSize(width: 1080, height: 1920))
+                precondition(portrait == (270, 480))
+            }
+        }
         engine.dynamicResolutionEnabled = false
         engine.relayBudget = RelayStreamBudget(maxLongEdge: 960, maxFPS: 15, maxBitrateKbps: 500)
         for mode in StreamQualityMode.allCases {
@@ -31,6 +45,8 @@ enum RelayStreamPolicyTests {
             let (w, h, fps, bps) = settings()
             precondition(w == 960 && h == 540 && fps == 15 && bps <= 500_000)
         }
+        engine.clientQuality = ClientStreamQualityConfig(mode: .high, maxLongEdge: 480, maxFPS: 6, maxBitrateKbps: 100)
+        precondition(settings() == (480, 270, 6, 100_000))
         engine.clientQuality = ClientStreamQualityConfig(mode: .high, maxLongEdge: 800, maxFPS: 18, maxBitrateKbps: 420)
         precondition(settings() == (800, 450, 15, 420_000))
         engine.relayBudget = RelayStreamBudget(maxLongEdge: 0, maxFPS: 0, maxBitrateKbps: 0)
@@ -46,8 +62,92 @@ enum RelayStreamPolicyTests {
         precondition(settings() == (3200, 1800, 60, 16_000_000))
     }
 
+    static func checkRecovery() {
+        let generation = HostCaptureGeneration()
+        let first = generation.advance()
+        var delivered = [Int]()
+        func emit(_ generationID: UInt64, _ frame: Int) {
+            generation.sendIfCurrent(generationID) { delivered.append(frame) }
+        }
+        emit(first, 1)
+        let second = generation.advance() // replacement without a disconnect
+        emit(first, 2) // delayed callback from the old encoder
+        emit(second, 3)
+        generation.advance() // disconnect
+        emit(second, 4)
+        precondition(delivered == [1, 3])
+
+        var recovery = RelayKeyframePolicy()
+        precondition(recovery.wait(at: 0, rttMs: 300) == 0)
+        recovery.submitted(at: 1)
+        precondition(recovery.wait(at: 1.25, rttMs: 300) == 0.25)
+        precondition(recovery.wait(at: 1.5, rttMs: 300) == 0)
+        precondition(recovery.wait(at: 1, rttMs: 2_000) <= 0.9)
+        precondition(recovery.wait(at: 2, rttMs: 2_000) == 0)
+
+        var policy = RelayResizePolicy()
+        let low = RelayStreamBudget(maxLongEdge: 480, maxFPS: 6, maxBitrateKbps: 100)!
+        let mid = RelayStreamBudget(maxLongEdge: 960, maxFPS: 15, maxBitrateKbps: 500)!
+        let high = RelayStreamBudget(maxLongEdge: 1600, maxFPS: 25, maxBitrateKbps: 3200)!
+        precondition(policy.apply(mid, previous: nil) == mid)
+        precondition(policy.apply(low, previous: mid) == low)
+        let interim = policy.apply(mid, previous: low)
+        precondition(interim == RelayStreamBudget(maxLongEdge: 480, maxFPS: 15, maxBitrateKbps: 500))
+        precondition(policy.apply(high, previous: interim)?.maxLongEdge == 480)
+        precondition(policy.finish() == high && policy.pending == nil)
+        precondition(policy.apply(high, previous: low)?.maxLongEdge == 480)
+        precondition(policy.apply(low, previous: low) == low && policy.finish() == nil)
+        _ = policy.apply(high, previous: mid)
+        precondition(policy.apply(nil, previous: mid) == nil && policy.finish() == nil)
+    }
+
+    // Optional check against the local encoder. No screen or window data.
+    static func checkVideoToolbox() {
+        let engine = ScreenCaptureEngine()
+        engine.networkTier = .wanRelay
+        let weak = RelayStreamBudget(maxLongEdge: 480, maxFPS: 6, maxBitrateKbps: 100)!
+        let fast = RelayStreamBudget(maxLongEdge: 960, maxFPS: 15, maxBitrateKbps: 500)!
+        var tested = 0
+        for codec in [kCMVideoCodecType_H264, kCMVideoCodecType_HEVC] {
+            var encoder: VTCompressionSession?
+            let status = VTCompressionSessionCreate(
+                allocator: nil, width: 480, height: 270, codecType: codec,
+                encoderSpecification: nil, imageBufferAttributes: nil,
+                compressedDataAllocator: nil, outputCallback: nil,
+                refcon: nil, compressionSessionOut: &encoder
+            )
+            guard status == noErr, let encoder else {
+                print("VideoToolbox unavailable for codec=\(codec), status=\(status)")
+                continue
+            }
+            defer { VTCompressionSessionInvalidate(encoder) }
+            func get(_ property: CFString) -> CFTypeRef? {
+                var value: Unmanaged<CFTypeRef>?
+                let result = withUnsafeMutablePointer(to: &value) { pointer in
+                    VTSessionCopyProperty(encoder, key: property, allocator: nil, valueOut: pointer)
+                }
+                precondition(result == noErr)
+                return value?.takeRetainedValue()
+            }
+            for budget in [fast, weak, fast, weak] {
+                engine.relayBudget = budget
+                engine.applyDynamicBitrateProperties(session: encoder, width: 480, height: 270, fps: budget.maxFPS)
+                precondition(get(kVTCompressionPropertyKey_ExpectedFrameRate) as? Int == budget.maxFPS)
+                precondition(get(kVTCompressionPropertyKey_AverageBitRate) as? Int == budget.maxBitrateKbps * 1000)
+                let limits = get(kVTCompressionPropertyKey_DataRateLimits) as? [Int]
+                precondition(limits == [budget.maxBitrateKbps * 125, 1])
+            }
+            tested += 1
+            let label = codec == kCMVideoCodecType_H264 ? "H.264" : "HEVC"
+            print("VideoToolbox \(label) accepted 480x270 6fps 100kbps and live bitrate changes")
+        }
+        if tested == 0 { exit(1) }
+    }
+
     static func main() {
+        if CommandLine.arguments.contains("--video-toolbox") { checkVideoToolbox() }
         checkBudget()
+        checkRecovery()
         // Every RTT boundary must produce a change, even if only one limit moves.
         for ms: UInt32 in 0...400 {
             let profile = RelayRTTProfile.resolve(ms)

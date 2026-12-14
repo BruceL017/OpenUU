@@ -43,7 +43,8 @@ final class AppState: ObservableObject {
     let diagBridge = OpenUUBridge()
     var updater = AppUpdater()
     var communityFeed = CommunityFeedManager()
-    let captureManager = MultiWindowCaptureManager()
+    private var captureManager = MultiWindowCaptureManager()
+    private let hostCaptureGeneration = HostCaptureGeneration()
     let inputInjector = InputInjector()
     let sleepPreventer = SleepPreventer()
     let dockProxyManager = DockProxyManager()
@@ -519,14 +520,23 @@ final class AppState: ObservableObject {
     }
 
     private func setupHostCallbacks() {
+        let generation = hostCaptureGeneration
         hostBridge.onStatus = { [weak self] msg in
+            let connected = msg.hasPrefix("client connected:")
+            let disconnected = msg == "client disconnected"
+            let session = (connected || disconnected) ? generation.advance() : generation.current
             // Use FIFO DispatchQueue.main.async so synchronous state resets on `client connected:`
             // always execute strictly before subsequent `stream_quality` / `start_session` control events.
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self else { return }
+                    guard let self, generation.current == session else { return }
                     self.statusLog = L10n.f("log.host_prefix", L10n.translateCoreMessage(msg))
-                    if msg.hasPrefix("client connected:") {
+                    if connected {
+                        // A killed client may reconnect before the old QUIC connection times out.
+                        // Keep the user's apps and viewport grace, but wait for fresh stream requests.
+                        self.captureManager = MultiWindowCaptureManager(replacing: self.captureManager)
+                        self.configureCaptureManager(session: session)
+                        self.activeStreamCount = 0
                         self.hasActiveHostClient = true
                         self.isHostSessionPhysicalLan = false
                         self.sleepPreventer.wakeDisplay(force: true)
@@ -535,18 +545,16 @@ final class AppState: ObservableObject {
                         self.mobileViewportCoordinator.cancelDisconnectGrace()
                         self.clientRequestedAudioEnabled = true
                         self.clientRequestedMuteHost = nil
-                        self.captureManager.setRelayBudget(nil)
-                        self.captureManager.clientQuality = .default
                         self.syncHostAudioPreferences()
                         self.refreshIdentitySnapshot()
                         self.clipboardSync.start()
                         self.notificationMonitor.start()
-                        self.captureManager.requestAllKeyframes()
                         Task { @MainActor in
                             _ = await self.sleepPreventer.ensureDisplayAwake()
+                            guard generation.current == session else { return }
                             await self.pushHostAppListToClient()
                         }
-                    } else if msg.contains("disconnected") {
+                    } else if disconnected {
                         self.hasActiveHostClient = false
                         self.isHostSessionPhysicalLan = false
                         self.isVirtualDisplayFallbackForWan = false
@@ -557,15 +565,11 @@ final class AppState: ObservableObject {
                         self.lastHostLinkTier = nil
                         self.lastHostLinkRTT = 0
                         self.hostLinkBadge = ""
-                        self.captureManager.setLink(.lan, rttMs: 0)
-                        self.captureManager.clientQuality = .default
                         self.notificationMonitor.stop()
                         if self.connectedHostCount == 0 {
                             self.clipboardSync.stop()
                         }
-                        Task { @MainActor in
-                            await self.stopAllHostStreams()
-                        }
+                        self.stopAllHostStreams()
                     }
                 }
             }
@@ -573,6 +577,7 @@ final class AppState: ObservableObject {
 
         hostBridge.onControlEvent = { [weak self] evt in
             guard let self else { return }
+            let session = generation.current
             switch evt.type {
             case "link_quality":
                 let modeRaw = evt.link_mode ?? "lan"
@@ -581,6 +586,7 @@ final class AppState: ObservableObject {
                 let tier = StreamNetworkTier(rawValue: modeRaw) ?? .lan
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
+                        guard generation.current == session else { return }
                         self.hasActiveHostClient = true
                         self.isHostSessionPhysicalLan = physLan
                         self.updateHostPowerAssertions()
@@ -596,6 +602,7 @@ final class AppState: ObservableObject {
                 let budget = RelayStreamBudget(maxLongEdge: Int(edge), maxFPS: Int(fps), maxBitrateKbps: Int(kbps))
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
+                        guard generation.current == session else { return }
                         self.captureManager.setRelayBudget(budget)
                     }
                 }
@@ -612,6 +619,7 @@ final class AppState: ObservableObject {
                 )
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
+                        guard generation.current == session else { return }
                         self.captureManager.clientQuality = cfg
                     }
                 }
@@ -619,6 +627,7 @@ final class AppState: ObservableObject {
                 let winID = evt.window_id ?? 0
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
+                        guard generation.current == session else { return }
                         self.captureManager.handleCongestion(windowID: winID)
                     }
                 }
@@ -626,6 +635,7 @@ final class AppState: ObservableObject {
                 let includeInstalled = evt.include_installed ?? false
                 DispatchQueue.main.async {
                     Task { @MainActor in
+                        guard generation.current == session else { return }
                         await self.pushHostAppListToClient(includeInstalled: includeInstalled)
                     }
                 }
@@ -647,6 +657,7 @@ final class AppState: ObservableObject {
                 let forceRestoreAll = evt.force_restore_all ?? false
                 DispatchQueue.main.async {
                     Task { @MainActor in
+                        guard generation.current == session else { return }
                         await self.mobileViewportCoordinator.handleViewportRequest(
                             enabled: enabled,
                             canvasWidthPt: cw,
@@ -665,6 +676,7 @@ final class AppState: ObservableObject {
                             forceRestoreAll: forceRestoreAll,
                             keepDesktopVirtualDisplay: self.effectiveUseVirtualDisplay
                         )
+                        guard generation.current == session else { return }
                         // In-place physical screen fitting never relocates open windows onto a virtual display.
                         self.inputInjector.setMobileViewportTarget(
                             onlyMobileWindow: false,
@@ -684,6 +696,7 @@ final class AppState: ObservableObject {
                 let winID = evt.window_id ?? 0
                 DispatchQueue.main.async {
                     Task { @MainActor in
+                        guard generation.current == session else { return }
                         await self.appLibraryCatalog.handleAppAction(
                             action: action,
                             bundleID: bid,
@@ -700,11 +713,14 @@ final class AppState: ObservableObject {
                 let targetWin = evt.window_id ?? 0
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
+                        guard generation.current == session else { return }
+                        self.captureManager.discardResumeTargets()
                         self.captureManager.isRelocationPaused = false
                         if self.effectiveUseVirtualDisplay {
                             self.inputInjector.setVirtualDisplayID(self.virtualDisplayManager.displayID)
                         }
                         Task { @MainActor in
+                            guard generation.current == session else { return }
                             if targetWin != 0 {
                                 await self.captureManager.focusAndShareSpecificWindow(bundleID: bid, windowID: targetWin)
                             } else {
@@ -716,23 +732,27 @@ final class AppState: ObservableObject {
             case "stop_session":
                 if let winID = evt.window_id {
                     Task { @MainActor in
+                        guard generation.current == session else { return }
                         await self.captureManager.stopWindow(windowID: winID)
                     }
                 }
             case "request_keyframe":
                 let targetWinID = evt.window_id ?? 0
                 Task { @MainActor in
+                    guard generation.current == session else { return }
                     if SleepPreventer.isMainDisplayAsleep() {
                         _ = await self.sleepPreventer.ensureDisplayAwake()
+                        guard generation.current == session else { return }
                         await self.captureManager.handleDisplayDidWake()
-                    } else {
-                        self.captureManager.requestKeyframe(windowID: targetWinID)
+                        guard generation.current == session else { return }
                     }
+                    await self.captureManager.requestClientKeyframe(windowID: targetWinID)
                 }
             case "audio_control":
                 let enabled = evt.audio_enabled ?? true
                 let muteHost = evt.mute_host
                 Task { @MainActor in
+                    guard generation.current == session else { return }
                     self.clientRequestedAudioEnabled = enabled
                     self.clientRequestedMuteHost = muteHost
                     self.syncHostAudioPreferences()
@@ -764,29 +784,72 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func setupSharedManagers() {
+    private func configureCaptureManager(session: UInt64) {
+        let generation = hostCaptureGeneration
         let hBridge = hostBridge
         captureManager.onEncodedFrame = { codec, flags, winID, pts, w, h, data in
-            hBridge.sendVideoFrame(
-                codec: codec,
-                flags: flags,
-                windowID: winID,
-                timestampUS: pts,
-                width: w,
-                height: h,
-                data: data
-            )
+            generation.sendIfCurrent(session) {
+                hBridge.sendVideoFrame(
+                    codec: codec,
+                    flags: flags,
+                    windowID: winID,
+                    timestampUS: pts,
+                    width: w,
+                    height: h,
+                    data: data
+                )
+            }
         }
         captureManager.onEncodedAudio = { codec, flags, channels, sampleRate, ptsUS, data in
-            hBridge.sendAudioFrame(
-                codec: codec,
-                flags: flags,
-                channels: channels,
-                sampleRate: sampleRate,
-                timestampUS: ptsUS,
-                data: data
-            )
+            generation.sendIfCurrent(session) {
+                hBridge.sendAudioFrame(
+                    codec: codec,
+                    flags: flags,
+                    channels: channels,
+                    sampleRate: sampleRate,
+                    timestampUS: ptsUS,
+                    data: data
+                )
+            }
         }
+        captureManager.onTopologyChanged = { [weak self] items in
+            guard let self, generation.current == session else { return }
+            self.activeStreamCount = items.count
+            self.hostBridge.sendWindowTopology(items, generation: generation, session: session)
+            if let firstNormal = items.first(where: { $0.kind == 0 }),
+               self.mobileViewportCoordinator.activeSpec?.enabled == true,
+               self.mobileViewportCoordinator.activeSpec?.targetWindowID == 0 {
+                Task { @MainActor [weak self] in
+                    guard generation.current == session else { return }
+                    await self?.mobileViewportCoordinator.fitNewlyAdoptedWindowIfNeeded(windowID: firstNormal.window_id)
+                    guard generation.current == session else { return }
+                    await self?.captureManager.syncNow()
+                }
+            }
+        }
+        captureManager.virtualDisplayManager = virtualDisplayManager
+        captureManager.useVirtualDisplayMode = false
+        captureManager.dynamicResolutionEnabled = dynamicResolutionBoost
+        captureManager.targetFPS = targetFPS
+        captureManager.onStatus = { [weak self] msg in
+            guard generation.current == session else { return }
+            self?.statusLog = L10n.f("log.host_prefix", msg)
+        }
+        captureManager.onWindowContentInset = { [weak self] winID, inset in
+            guard generation.current == session else { return }
+            self?.inputInjector.setContentInset(for: winID, inset: inset)
+        }
+        let sp = sleepPreventer
+        captureManager.ensureDisplayAwakeForCapture = {
+            await sp.ensureDisplayAwake()
+        }
+        captureManager.isDisplayEffectivelyAsleep = {
+            sp.isDisplayEffectivelyAsleep()
+        }
+    }
+
+    private func setupSharedManagers() {
+        configureCaptureManager(session: hostCaptureGeneration.current)
         syncHostAudioPreferences()
         _ = mobileViewportCoordinator
         mobileViewportCoordinator.onWindowFitted = { [weak self] winID in
@@ -798,40 +861,10 @@ final class AppState: ObservableObject {
                 self?.mobileViewportCoordinator.restoreBeforeClosing(windowID: UInt32(winID))
             }
         }
-        captureManager.onTopologyChanged = { [weak self] items in
-            guard let self else { return }
-            self.activeStreamCount = items.count
-            self.hostBridge.sendWindowTopology(items)
-            if let firstNormal = items.first(where: { $0.kind == 0 }),
-               self.mobileViewportCoordinator.activeSpec?.enabled == true,
-               self.mobileViewportCoordinator.activeSpec?.targetWindowID == 0 {
-                Task { @MainActor [weak self] in
-                    await self?.mobileViewportCoordinator.fitNewlyAdoptedWindowIfNeeded(windowID: firstNormal.window_id)
-                    await self?.captureManager.syncNow()
-                }
-            }
-        }
-        captureManager.virtualDisplayManager = virtualDisplayManager
-        captureManager.useVirtualDisplayMode = false
-        captureManager.dynamicResolutionEnabled = dynamicResolutionBoost
-        captureManager.targetFPS = targetFPS
         virtualDisplayManager.onDisplayIDChanged = { [weak self] displayID in
             self?.inputInjector.setVirtualDisplayID(displayID)
         }
-        captureManager.onStatus = { [weak self] msg in
-            self?.statusLog = L10n.f("log.host_prefix", msg)
-        }
-        captureManager.onWindowContentInset = { [weak self] winID, inset in
-            self?.inputInjector.setContentInset(for: winID, inset: inset)
-        }
         let sp = sleepPreventer
-        captureManager.ensureDisplayAwakeForCapture = {
-            await sp.ensureDisplayAwake()
-        }
-        captureManager.isDisplayEffectivelyAsleep = {
-            sp.isDisplayEffectivelyAsleep()
-        }
-
         inputInjector.silentMode = silentClickMode
         inputInjector.hoverCursorSync = hoverCursorSync
         inputInjector.onUserInputActivity = {
@@ -1587,6 +1620,7 @@ final class AppState: ObservableObject {
     }
 
     func stopHostService() async {
+        hostCaptureGeneration.advance()
         hasActiveHostClient = false
         isHostSessionPhysicalLan = false
         isVirtualDisplayFallbackForWan = false
@@ -1609,10 +1643,9 @@ final class AppState: ObservableObject {
         statusLog = L10n.t("log.host_stopped")
     }
 
-    func stopAllHostStreams() async {
-        await captureManager.stopAll()
+    private func stopAllHostStreams() {
+        captureManager.retire()
         activeStreamCount = 0
-        hostBridge.sendWindowTopology([])
         if mobileViewportCoordinator.activeSpec?.enabled == true {
             mobileViewportCoordinator.scheduleDisconnectGraceRestore(
                 seconds: mobileViewportCoordinator.configuredDisconnectGraceSeconds,

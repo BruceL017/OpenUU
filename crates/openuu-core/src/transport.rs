@@ -1,4 +1,5 @@
 mod delivery;
+mod flight;
 mod relay_rate;
 mod video_queue;
 
@@ -593,6 +594,7 @@ type DiagWaiterMap =
 /// A live multiplexed QUIC session (used symmetrically by both Host and Client over LAN Quinn or WAN Iroh),
 /// with optional transparent WebRTC P2P data-plane upgrade (`str0m`) for browser clients.
 pub struct PeerSession {
+    pub(crate) switching_capture: std::sync::atomic::AtomicBool,
     backend: SessionBackend,
     webrtc_bridge: Arc<std::sync::RwLock<Option<WebRtcBridgeHandle>>>,
     control_in_tx: mpsc::Sender<(Bytes, bool)>,
@@ -2030,7 +2032,9 @@ fn spawn_session_loops(
                 continue;
             }
 
-            let write_timeout = match (backend_video_tx.relay_rtt_ms().is_some(), is_idr) {
+            let relay = backend_video_tx.relay_rtt_ms();
+            vid_in_rx.record_write(&pending, relay);
+            let write_timeout = match (relay.is_some(), is_idr) {
                 (true, false) => Duration::from_millis(1000),
                 (true, true) => Duration::from_millis(2000),
                 (false, false) => Duration::from_millis(2500),
@@ -2182,7 +2186,7 @@ fn spawn_session_loops(
                     match &env.payload {
                         Some(pb::control_envelope::Payload::RelayDelivery(report)) => {
                             if backend_for_ctrl_rx.relay_rtt_ms().is_some() {
-                                report_delivery(report.estimated_kbps);
+                                report_delivery(report);
                             }
                             continue;
                         }
@@ -2366,6 +2370,7 @@ fn spawn_session_loops(
     });
 
     let session = Arc::new(PeerSession {
+        switching_capture: std::sync::atomic::AtomicBool::new(false),
         backend,
         webrtc_bridge,
         control_in_tx: ctrl_in_tx,
@@ -2602,13 +2607,16 @@ struct VideoFeedback {
 }
 
 impl VideoFeedback {
-    fn record(&self, start_us: u64, end_us: u64, bytes: usize) {
+    fn record(&self, window_id: u32, timestamp_us: u64, start_us: u64, end_us: u64, bytes: usize) {
         let sample = self.meter.lock().unwrap().record(start_us, end_us, bytes);
-        let Some(estimated_kbps) = sample else { return };
         let env = pb::ControlEnvelope {
             seq: 0,
             payload: Some(pb::control_envelope::Payload::RelayDelivery(
-                pb::RelayDelivery { estimated_kbps },
+                pb::RelayDelivery {
+                    estimated_kbps: sample.unwrap_or_default(),
+                    window_id,
+                    received_timestamp_us: Some(timestamp_us),
+                },
             )),
         };
         // Feedback is expendable. Never block video or spawn a writer per frame.
@@ -2637,13 +2645,13 @@ async fn read_video_stream_loop(
         let mut payload = vec![0u8; payload_len];
         match stream {
             BackendRecvStream::Iroh(s)
-                if payload_len >= 3200 && feedback.backend.relay_rtt_ms().is_some() =>
+                if feedback.backend.relay_rtt_ms().is_some() =>
             {
                 let clock = || feedback.clock.elapsed().as_micros() as u64;
                 let Ok((start, end, bytes)) = delivery::read_payload(s, &mut payload, clock).await else {
                     break;
                 };
-                feedback.record(start, end, bytes);
+                feedback.record(window_id, timestamp_us, start, end, bytes);
             }
             _ => {
                 if stream.read_exact(&mut payload).await.is_err() {

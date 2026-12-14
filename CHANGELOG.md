@@ -4,6 +4,26 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.11.1-exp.2] - 2026-12-13
+
+### English
+
+This opt-in Beta focuses on video lag after reconnecting or losing bandwidth on a relay. The stable channel stays on v0.11.0.
+
+- Native clients acknowledge completed frames. When acknowledgements fall behind, the host pauses new video, lowers resolution, frame rate and bitrate, and requests a fresh keyframe if needed. Relay limits clear on a direct connection.
+- macOS isolates capture and encoder callbacks across sessions. Android recovers from decoder input loss and can retry a stalled connection to a recently used relay peer.
+- Update both ends for frame-level feedback. Older clients can still connect. On a very weak or jittery link, video may fall to 480 × 270 at 6 fps on a 16∶9 stream and take time to sharpen again.
+- Finish active sessions before installing. Android retains build number 1101. Check for exp.2 in the app after manually installing the APK. The macOS builds are development-signed and unnotarized. iOS and HarmonyOS require signing. The web client is a standalone ZIP. Verify downloads against SHA256SUMS.txt.
+
+### 简体中文
+
+本次为自愿安装的 Beta 测试版，重点减少中转重连和带宽突然下降时的视频积压。稳定通道仍为 v0.11.0。
+
+- 原生主控端会确认完整收帧。确认滞后时，被控端暂停追加视频，动态降低分辨率、帧率和码率，必要时请求新的关键帧。切回直连后解除中转限制。
+- macOS 隔离新旧会话的采集和编码回调。Android 改进解码器丢帧恢复，近期连接过的中转设备在建连停滞时可自动重试一次。
+- 建议两端一起升级以启用逐帧反馈，旧版仍可连接。网络很弱或抖动较大时，16∶9 画面可能降至 480 × 270、6 帧每秒，网络恢复后清晰度回升需要一定时间。
+- 请在远控会话结束后安装。Android 沿用构建号 1101，手动安装 APK 后可在应用内确认 exp.2。macOS 使用开发证书签名，未公证。iOS 和鸿蒙安装包需要自行签名。网页端提供独立 ZIP。请对照 SHA256SUMS.txt 核验下载文件。
+
 ## [v0.11.1-exp.1] - 2026-12-13
 
 ### English

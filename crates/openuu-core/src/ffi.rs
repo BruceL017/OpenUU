@@ -336,6 +336,23 @@ fn shared_identity_and_discovery(
     Some((id_arc, disc_arc, iroh_arc))
 }
 
+// A force-stopped controller can reopen before its previous relay route
+// times out. Reserve part of the normal dial budget for one fresh binding.
+fn recent_relay_peer(peer: &TrustedPeer, endpoint_id: &str, now_ms: u64) -> bool {
+    !endpoint_id.is_empty()
+        && peer.endpoint_id == endpoint_id
+        && !peer.last_relay_url.is_empty()
+        && now_ms.checked_sub(peer.last_connected_ms).is_some_and(|age| age < 300_000)
+}
+
+/// Serialize replacement and passive disconnect notifications per runtime.
+/// Callback code can send via the slot without acquiring the lifecycle lock.
+#[derive(Default)]
+struct SessionSlot {
+    current: Mutex<Option<Arc<PeerSession>>>,
+    lifecycle: Mutex<()>,
+}
+
 pub struct OpenUURuntime {
     tokio_rt: &'static Runtime,
     identity: Arc<Mutex<DeviceIdentity>>,
@@ -344,7 +361,7 @@ pub struct OpenUURuntime {
     shared_iroh: Arc<SharedIrohState>,
     host_iroh_lease: Mutex<Option<SharedIrohHostLease>>,
     host_stop_tx: Mutex<Option<watch::Sender<bool>>>,
-    active_session: Arc<Mutex<Option<Arc<PeerSession>>>>,
+    active_session: Arc<SessionSlot>,
     connect_attempt_seq: Arc<AtomicU64>,
     pending_connect_abort: Mutex<Option<tokio::task::AbortHandle>>,
     diag_attempt_seq: Arc<AtomicU64>,
@@ -1114,13 +1131,21 @@ fn emit_control_json(cb: Option<OpenUUControlCallback>, ctx: SendPtr, evt: &Cont
     }
 }
 
+// Closing a QUIC connection does not clear its already buffered callbacks.
+// A weak identity check lets old readers exit without extending session life.
+fn is_current_session<T>(slot: &Mutex<Option<Arc<T>>>, expected: &std::sync::Weak<T>) -> bool {
+    slot.lock().ok().is_some_and(|g| {
+        g.as_ref().is_some_and(|s| std::ptr::eq(Arc::as_ptr(s), expected.as_ptr()))
+    })
+}
+
 /// Installs `session` into `active_session` BEFORE emitting `connected_msg`, ensuring any immediate
 /// `openuu_send_app_list_json` / `openuu_request_app_list` triggered from `on_status` finds the live session,
 /// then spawns control/video/audio forwarders and periodic link-quality observers.
 fn attach_session_callbacks(
     session: Arc<PeerSession>,
     mut channels: IncomingChannels,
-    active_session: Arc<Mutex<Option<Arc<PeerSession>>>>,
+    active_session: Arc<SessionSlot>,
     audio_cb_slot: AudioCbSlot,
     on_control: Option<OpenUUControlCallback>,
     on_video: Option<OpenUUVideoCallback>,
@@ -1130,7 +1155,11 @@ fn attach_session_callbacks(
     disconnect_msg: &'static str,
     iroh_client_lease: Option<SharedIrohClientLease>,
 ) {
-    if let Ok(mut guard) = active_session.lock() {
+    // The host advances its capture generation synchronously in on_status.
+    // Do not let a retiring encoder write into the newly published session.
+    let lifecycle = active_session.lifecycle.lock().unwrap();
+    session.switching_capture.store(true, Ordering::Release);
+    if let Ok(mut guard) = active_session.current.lock() {
         if let Some(prev) = guard.replace(Arc::clone(&session)) {
             prev.close();
         }
@@ -1138,6 +1167,13 @@ fn attach_session_callbacks(
 
     if !connected_msg.is_empty() {
         emit_status(on_status, ctx, connected_msg);
+    }
+
+    session.switching_capture.store(false, Ordering::Release);
+    let identity = Arc::downgrade(&session);
+    let current = move |slot: &SessionSlot| is_current_session(&slot.current, &identity);
+    if !current(&active_session) {
+        return;
     }
 
     // Emit initial link quality immediately
@@ -1161,10 +1197,12 @@ fn attach_session_callbacks(
         last_budget = session.relay_budget_for(Some(initial_link.rtt_ms));
         emit_control_json(on_control, ctx, &ControlEventJson::RelayBudget(last_budget));
     }
+    drop(lifecycle);
     let session_alive = Arc::new(AtomicBool::new(true));
     let alive_ctrl = Arc::clone(&session_alive);
     let session_for_ctrl = Arc::clone(&session);
     let active_for_ctrl = Arc::clone(&active_session);
+    let current_ctrl = current.clone();
     tokio::spawn(async move {
         let _iroh_client_lease = iroh_client_lease;
         loop {
@@ -1174,15 +1212,13 @@ fn attach_session_callbacks(
                     if let Some(cb) = on_control {
                         let json = envelope_to_json(&env);
                         if let Ok(cstr) = CString::new(json) {
+                            if !current_ctrl(&active_for_ctrl) { break; }
                             cb(ctx.as_ptr(), cstr.as_ptr());
                         }
                     }
                 }
                 window_id = session_for_ctrl.congestion_hint() => {
-                    let active = active_for_ctrl.lock().ok().is_some_and(|guard| {
-                        guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &session_for_ctrl))
-                    });
-                    if active {
+                    if current_ctrl(&active_for_ctrl) {
                         emit_control_json(on_control, ctx, &ControlEventJson::CongestionHint { window_id });
                     }
                 }
@@ -1192,7 +1228,8 @@ fn attach_session_callbacks(
         // Only clear `active_session` and emit `disconnect_msg` if THIS session is still the
         // active one. A replaced session (or one already closed via `openuu_disconnect` /
         // `openuu_stop_host`) must not emit a spurious disconnect that tears down a live successor.
-        let was_active = active_for_ctrl
+        let _lifecycle = active_for_ctrl.lifecycle.lock().unwrap();
+        let was_active = active_for_ctrl.current
             .lock()
             .ok()
             .map(|mut guard| {
@@ -1213,8 +1250,13 @@ fn attach_session_callbacks(
         }
     });
 
+    let active_for_video = Arc::clone(&active_session);
+    let current_video = current.clone();
     tokio::spawn(async move {
         while let Some(frame) = channels.video_rx.recv().await {
+            if !current_video(&active_for_video) {
+                break;
+            }
             if let Some(cb) = on_video {
                 cb(
                     ctx.as_ptr(),
@@ -1231,8 +1273,12 @@ fn attach_session_callbacks(
         }
     });
 
+    let active_for_audio = Arc::clone(&active_session);
     tokio::spawn(async move {
         while let Some(frame) = channels.audio_rx.recv().await {
+            if !current(&active_for_audio) {
+                break;
+            }
             let entry = audio_cb_slot.lock().ok().and_then(|g| *g);
             if let Some((cb, audio_ctx)) = entry {
                 cb(
@@ -1279,7 +1325,7 @@ fn attach_session_callbacks(
                 }
             }
             last_full_check = Instant::now();
-            let still_active = active_for_link
+            let still_active = active_for_link.current
                 .lock()
                 .ok()
                 .and_then(|g| g.as_ref().map(|cur| Arc::ptr_eq(cur, &session)))
@@ -1410,7 +1456,7 @@ pub unsafe extern "C" fn openuu_runtime_create(device_name: *const c_char) -> *m
             shared_iroh,
             host_iroh_lease: Mutex::new(None),
             host_stop_tx: Mutex::new(None),
-            active_session: Arc::new(Mutex::new(None)),
+            active_session: Arc::new(SessionSlot::default()),
             connect_attempt_seq: Arc::new(AtomicU64::new(0)),
             pending_connect_abort: Mutex::new(None),
             diag_attempt_seq: Arc::new(AtomicU64::new(0)),
@@ -1469,7 +1515,7 @@ pub unsafe extern "C" fn openuu_runtime_create_with_dir(
             shared_iroh,
             host_iroh_lease: Mutex::new(None),
             host_stop_tx: Mutex::new(None),
-            active_session: Arc::new(Mutex::new(None)),
+            active_session: Arc::new(SessionSlot::default()),
             connect_attempt_seq: Arc::new(AtomicU64::new(0)),
             pending_connect_abort: Mutex::new(None),
             diag_attempt_seq: Arc::new(AtomicU64::new(0)),
@@ -2109,7 +2155,7 @@ pub unsafe extern "C" fn openuu_start_host(
                                 Some(snap.clone())
                             });
                             if let Some(snap) = changed {
-                                if let Some(sess) = active_hb.lock().ok().and_then(|g| g.clone()) {
+                                if let Some(sess) = active_hb.current.lock().ok().and_then(|g| g.clone()) {
                                     sess.set_host_diag_snapshot(snap);
                                 }
                             }
@@ -3105,7 +3151,13 @@ unsafe fn openuu_connect_smart_inner(
         }
 
         let dial_timeout = Duration::from_secs(22);
-        let first_dial_timeout = if has_warm_ep {
+        let recent_reconnect = !has_warm_ep && resolved_ticket.as_ref().is_some_and(|ticket| {
+            !ticket.relay_urls.is_empty() && cur_id.trusted_peers.get(&ticket.device_id)
+                .is_some_and(|peer| recent_relay_peer(peer, &ticket.endpoint_id, now_epoch_ms()))
+        });
+        let first_dial_timeout = if recent_reconnect {
+            Duration::from_secs(8)
+        } else if has_warm_ep {
             Duration::from_secs(14)
         } else {
             dial_timeout
@@ -3251,6 +3303,8 @@ unsafe fn openuu_connect_smart_inner(
             return;
         }
 
+        // No application Hello or PIN has been sent on a failed dial.
+        let retry_cold_dial = recent_reconnect && winner.is_none();
         let mut direct_handshake_failed = false;
         let mut connect_res: crate::error::Result<(
             Arc<PeerSession>,
@@ -3413,7 +3467,7 @@ unsafe fn openuu_connect_smart_inner(
                     }
                 }
 
-                if refreshed_ticket || has_warm_ep || direct_handshake_failed {
+                if retry_cold_dial || refreshed_ticket || has_warm_ep || direct_handshake_failed {
                     if !is_current() {
                         return;
                     }
@@ -3425,8 +3479,13 @@ unsafe fn openuu_connect_smart_inner(
                     if let Ok((fresh_ep, retry_lease)) =
                         acquire_shared_iroh_for_client(&shared_iroh, &identity_arc).await
                     {
+                        let retry_timeout = if retry_cold_dial {
+                            dial_timeout - first_dial_timeout
+                        } else {
+                            dial_timeout
+                        };
                         connect_res = match tokio::time::timeout(
-                            dial_timeout,
+                            retry_timeout,
                             connect_via_iroh_with_progress(
                                 &fresh_ep,
                                 &cur_id,
@@ -3442,7 +3501,7 @@ unsafe fn openuu_connect_smart_inner(
                             }
                             Ok(Err(e)) => Err(e),
                             Err(_) => Err(crate::error::OpenUUError::Wan(
-                                "重试连接超时（22s）：请检查双方网络/代理或自建中继连通性".into(),
+                                format!("重试连接超时（{}s）：请检查双方网络/代理或自建中继连通性", retry_timeout.as_secs()),
                             )),
                         };
                     }
@@ -3568,7 +3627,7 @@ pub unsafe extern "C" fn openuu_disconnect(rt: *mut OpenUURuntime) {
     }
     let rt = &*rt;
     rt.cancel_in_flight_connect();
-    if let Ok(mut guard) = rt.active_session.lock() {
+    if let Ok(mut guard) = rt.active_session.current.lock() {
         if let Some(session) = guard.take() {
             session.close();
         }
@@ -3617,7 +3676,7 @@ pub unsafe extern "C" fn openuu_update_host_diag_state(
         if let Ok(mut g) = rt_ref.host_diag_state.write() {
             *g = snap.clone();
         }
-        if let Ok(g) = rt_ref.active_session.lock() {
+        if let Ok(g) = rt_ref.active_session.current.lock() {
             if let Some(sess) = g.as_ref() {
                 sess.set_host_diag_snapshot(snap);
             }
@@ -3704,7 +3763,7 @@ pub unsafe extern "C" fn openuu_diagnose_active_session(
             return -1;
         }
         let rt_ref = &*rt;
-        let Some(session) = rt_ref.active_session.lock().ok().and_then(|g| g.clone()) else {
+        let Some(session) = rt_ref.active_session.current.lock().ok().and_then(|g| g.clone()) else {
             return -3;
         };
         let shared_iroh = Arc::clone(&rt_ref.shared_iroh);
@@ -4380,7 +4439,7 @@ pub unsafe extern "C" fn openuu_stop_host(rt: *mut OpenUURuntime) {
     rt.host_running.store(false, Ordering::SeqCst);
     rt.stop_host_wan_signal_and_release_lease();
 
-    if let Ok(mut guard) = rt.active_session.lock() {
+    if let Ok(mut guard) = rt.active_session.current.lock() {
         if let Some(session) = guard.take() {
             session.close();
         }
@@ -4424,9 +4483,12 @@ pub unsafe extern "C" fn openuu_send_video_frame(
     let Ok(codec) = VideoCodec::try_from(codec) else {
         return -2;
     };
-    let Some(session) = rt.active_session.lock().ok().and_then(|g| g.clone()) else {
+    let Some(session) = rt.active_session.current.lock().ok().and_then(|g| g.clone()) else {
         return -3;
     };
+    if session.switching_capture.load(Ordering::Acquire) {
+        return 1;
+    }
     let payload = Bytes::copy_from_slice(slice::from_raw_parts(data, data_len));
     let frame = VideoFrame {
         codec,
@@ -4476,9 +4538,12 @@ pub unsafe extern "C" fn openuu_send_audio_frame(
     let Ok(codec) = AudioCodec::try_from(codec) else {
         return -2;
     };
-    let Some(session) = rt.active_session.lock().ok().and_then(|g| g.clone()) else {
+    let Some(session) = rt.active_session.current.lock().ok().and_then(|g| g.clone()) else {
         return -3;
     };
+    if session.switching_capture.load(Ordering::Acquire) {
+        return 1;
+    }
     let payload = Bytes::copy_from_slice(slice::from_raw_parts(data, data_len));
     let frame = AudioFrame {
         codec,
@@ -4541,9 +4606,14 @@ pub unsafe extern "C" fn openuu_send_stream_quality(
 }
 
 fn send_control_async(rt: &OpenUURuntime, payload: pb::control_envelope::Payload) -> i32 {
-    let Some(session) = rt.active_session.lock().ok().and_then(|g| g.clone()) else {
+    let Some(session) = rt.active_session.current.lock().ok().and_then(|g| g.clone()) else {
         return -3;
     };
+    if matches!(&payload, pb::control_envelope::Payload::WindowTopology(_))
+        && session.switching_capture.load(Ordering::Acquire)
+    {
+        return 1;
+    }
     let env = pb::ControlEnvelope {
         seq: rt.next_seq(),
         payload: Some(payload),
@@ -5097,7 +5167,7 @@ pub unsafe extern "C" fn openuu_send_file_blob(
         return -4;
     };
     let rt_ref = &*rt;
-    let session = match rt_ref.active_session.lock().ok().and_then(|g| g.clone()) {
+    let session = match rt_ref.active_session.current.lock().ok().and_then(|g| g.clone()) {
         Some(s) => s,
         None => return -5,
     };
@@ -5396,6 +5466,39 @@ mod tests {
     use std::any::Any;
     use std::sync::{mpsc as std_mpsc, LazyLock};
     use std::time::Duration;
+
+    #[test]
+    fn cold_reconnect_only_shortens_a_recent_matching_relay_dial() {
+        let peer = TrustedPeer {
+            endpoint_id: "known".into(),
+            last_relay_url: "https://relay.invalid".into(),
+            last_connected_ms: 1000,
+            device_id: String::new(),
+            device_name: String::new(),
+            device_code: String::new(),
+            cert_fingerprint: String::new(),
+            last_ticket: String::new(),
+            allow_inbound: false,
+        };
+        assert!(recent_relay_peer(&peer, "known", 1050));
+        assert!(!recent_relay_peer(&peer, "another", 1050));
+        assert!(!recent_relay_peer(&peer, "known", 900));
+        assert!(!recent_relay_peer(&peer, "known", 301_000));
+    }
+
+    #[test]
+    fn replaced_session_can_no_longer_dispatch_buffered_callbacks() {
+        let old = Arc::new(1);
+        let slot = Mutex::new(Some(old.clone()));
+        let current = Arc::downgrade(&old);
+        assert!(is_current_session(&slot, &current));
+        let new = Arc::new(1);
+        slot.lock().unwrap().replace(new.clone());
+        assert!(!is_current_session(&slot, &current));
+        assert!(is_current_session(&slot, &Arc::downgrade(&new)));
+        slot.lock().unwrap().take();
+        assert!(!is_current_session(&slot, &Arc::downgrade(&new)));
+    }
 
     static FFI_ENV_LOCK: Mutex<()> = Mutex::new(());
 
