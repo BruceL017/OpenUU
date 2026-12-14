@@ -21,6 +21,7 @@ final class HostAppLibraryCatalog {
     private var installedCache: [CachedInstalledApp] = []
     private var lastInstalledScanAt: CFAbsoluteTime = 0
     private var iconCacheByBundleID: [String: String] = [:]
+    private var compactIconCache: [String: String] = [:]
     private nonisolated(unsafe) var activationObserver: NSObjectProtocol?
 
     init() {
@@ -87,11 +88,40 @@ final class HostAppLibraryCatalog {
 
     func buildAppList(
         includeInstalled: Bool,
+        compactIcons: Bool = false,
         zoomCoordinator: MobileViewportCoordinator,
         virtualDisplayID: CGDirectDisplayID
     ) async -> [RemoteAppSummary] {
         let myPID = ProcessInfo.processInfo.processIdentifier
         let myBundleID = Bundle.main.bundleIdentifier ?? "ren.onekb.openuu"
+
+        // Icons share the reliable control stream with session setup. Bound the
+        // actual Base64 bytes per response without dropping any app or window.
+        // Keep live Dock icons out of the bundle cache as their contents change.
+        var remainingIconBytes = 32 * 1024
+        @MainActor func listIcon(_ bid: String, live: String? = nil, fallback: @autoclosure () -> NSImage?) -> String {
+            guard compactIcons else {
+                if let live, !live.isEmpty { return live }
+                return cachedIconB64(for: bid, rawIcon: fallback())
+            }
+            guard remainingIconBytes > 0 else { return "" }
+            let icon: String
+            if let live, let image = IconCompositor.decodeBase64PNG(live) {
+                icon = IconCompositor.encodeIconToBase64PNG(image, size: 32)
+            } else if let cached = compactIconCache[bid] {
+                icon = cached
+            } else {
+                icon = IconCompositor.encodeIconToBase64PNG(fallback(), size: 32)
+                if !icon.isEmpty && !bid.isEmpty { compactIconCache[bid] = icon }
+            }
+            guard icon.utf8.count <= remainingIconBytes else { return "" }
+            remainingIconBytes -= icon.utf8.count
+            return icon
+        }
+
+        // Reserve the first icon for the desktop entry even on a busy host.
+        let desktopIcon = NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: L10n.t("device.full_desktop_a11y"))
+        let desktopB64 = listIcon(MultiWindowCaptureManager.fullDesktopBundleID, fallback: desktopIcon)
 
         // 1. Gather front-to-back CG window Z-order + bounds across all Spaces
         let allCG = (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
@@ -239,7 +269,7 @@ final class HostAppLibraryCatalog {
 
             let isZoomable = MobileZoomBook.isZoomable(bid)
             let zoomSteps = Int32(zoomCoordinator.currentZoomSteps(for: bid, deviceKind: zoomCoordinator.activeSpec?.deviceKind ?? "phone"))
-            let iconB64 = cachedIconB64(for: bid, rawIcon: app.icon)
+            let iconB64 = listIcon(bid, fallback: app.icon)
 
             let summary = RemoteAppSummary(
                 bundle_id: bid,
@@ -287,12 +317,8 @@ final class HostAppLibraryCatalog {
                 runningBundleIDs.insert(bid)
                 let pid = first.window.owningApplication?.processID ?? 0
                 let live = liveIcons[first.windowID]
-                let iconB64: String
-                if let lb = live?.iconB64, !lb.isEmpty {
-                    iconB64 = lb
-                } else {
-                    iconB64 = cachedIconB64(for: bid, rawIcon: NSRunningApplication(processIdentifier: pid)?.icon)
-                }
+                let iconB64 = listIcon(bid, live: live?.iconB64,
+                                       fallback: NSRunningApplication(processIdentifier: pid)?.icon)
                 let displayName: String = {
                     if let dt = live?.dockTitle, !dt.isEmpty { return dt }
                     if bid.localizedCaseInsensitiveContains("AppEx") && !first.title.isEmpty { return first.title }
@@ -359,8 +385,6 @@ final class HostAppLibraryCatalog {
         }
 
         // 4. Insert Full Desktop entry at index 0
-        let desktopIcon = NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: L10n.t("device.full_desktop_a11y"))
-        let desktopB64 = cachedIconB64(for: MultiWindowCaptureManager.fullDesktopBundleID, rawIcon: desktopIcon)
         let hostName = Host.current().localizedName ?? "Mac"
         let desktopEntry = RemoteAppSummary(
             bundle_id: MultiWindowCaptureManager.fullDesktopBundleID,

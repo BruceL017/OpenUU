@@ -1533,6 +1533,7 @@ async fn complete_host_handshake(
 /// never establish or replace an active session on the Host.
 pub struct PendingClientTransport {
     backend: Option<SessionBackend>,
+    iroh_endpoint: Option<iroh::Endpoint>,
     host_cert_fp: Option<String>,
     host_endpoint_id: Option<String>,
 }
@@ -1618,6 +1619,14 @@ impl PendingClientTransport {
         )
         .await?;
 
+        // Only a winning, paired client may request more traversal rounds.
+        // A losing dial, a failed PIN or a one-shot diagnostic must not do so.
+        if !diagnostic_only {
+            if let (Some(ep), Some(conn)) = (self.iroh_endpoint.take(), session.iroh_connection()) {
+                tokio::spawn(crate::wan::retry::maintain(ep, conn.clone()));
+            }
+        }
+
         Ok((
             session,
             channels,
@@ -1689,6 +1698,7 @@ pub async fn dial_host_pinned(
     let host_cert_fp = extract_quinn_peer_cert_fingerprint(&conn);
     Ok(PendingClientTransport {
         backend: Some(SessionBackend::Quinn(conn)),
+        iroh_endpoint: None,
         host_cert_fp,
         host_endpoint_id: None,
     })
@@ -1821,6 +1831,7 @@ where
     let host_endpoint_id = conn.remote_id().to_string();
     Ok(PendingClientTransport {
         backend: Some(SessionBackend::Iroh(conn)),
+        iroh_endpoint: Some(endpoint.clone()),
         host_cert_fp: None,
         host_endpoint_id: Some(host_endpoint_id),
     })

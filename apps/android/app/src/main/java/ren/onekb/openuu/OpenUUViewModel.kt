@@ -142,6 +142,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
 
     private val _linkBadge = MutableStateFlow("")
     val linkBadge: StateFlow<String> = _linkBadge.asStateFlow()
+    private val routeOptimization = RouteOptimization(viewModelScope)
+    internal val routeNotice = routeOptimization.notice
 
     private val _discoveredPeers = MutableStateFlow<List<DiscoveredPeer>>(emptyList())
     val discoveredPeers: StateFlow<List<DiscoveredPeer>> = _discoveredPeers.asStateFlow()
@@ -872,7 +874,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     fun connectSmart(target: String, defaultPort: Int = OpenUUConstants.DEFAULT_PORT, pin: String = "") {
         val cleanTarget = DeviceBookRepository.sanitizeTargetForUse(target)
         if (cleanTarget.isEmpty() || runtimeHandle == 0L) return
-        clearWindowTrackingState()
+        clearConnectionTracking()
         val msg = L10n.t("vm.connecting_to", cleanTarget)
         _connectionPhase.value = ConnectionPhase.Connecting(msg)
         _statusMessage.value = msg
@@ -888,7 +890,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     fun connectDirect(hostIp: String, port: Int, pin: String) {
         val cleanIp = hostIp.trim()
         if (cleanIp.isEmpty() || runtimeHandle == 0L) return
-        clearWindowTrackingState()
+        clearConnectionTracking()
         val msg = L10n.t("vm.connecting_to", "$cleanIp:$port")
         _connectionPhase.value = ConnectionPhase.Connecting(msg)
         _statusMessage.value = msg
@@ -916,7 +918,11 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         appendLog(L10n.t("vm.log_user_disc"))
     }
 
-    private fun clearWindowTrackingState() {
+    private fun clearConnectionTracking() {
+        routeOptimization.reset()
+        _linkMode.value = ""
+        _linkRttMs.value = 0
+        _linkBadge.value = ""
         knownNormalWindowIds.clear()
         hadPriorTopology = false
         userPausedAtLauncher = false
@@ -1064,7 +1070,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     private fun resetSessionState() {
         audioPlayer.stop()
         resetMainStream(0)
-        clearWindowTrackingState()
+        clearConnectionTracking()
         releaseAllPopoverDecoders()
         _remoteApps.value = emptyList()
         _remoteWindows.value = emptyList()
@@ -1072,9 +1078,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         _activePopovers.value = emptyList()
         _showAppLauncher.value = true
         _manualFullscreen.value = false
-        _linkMode.value = ""
-        _linkRttMs.value = 0
-        _linkBadge.value = ""
         _remotePeerOs.value = ""
         userOverrodeTouchModeInSession = false
         _hasLoadedInstalledApps.value = false
@@ -2386,6 +2389,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
                     }
                     _linkMode.value = evt.linkMode
                     _linkRttMs.value = evt.rttMs
+                    if (_connectionPhase.value.isConnected) {
+                        routeOptimization.onLinkMode(evt.linkMode)
+                    }
                     refreshLocalizedLinkBadge()
                     if (_streamQualityPreset.value == StreamQualityPreset.AUTO) {
                         syncStreamQualityToHost(force = false)

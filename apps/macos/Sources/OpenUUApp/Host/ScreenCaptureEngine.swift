@@ -446,10 +446,26 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
         if let budget = activeTransportBudget {
             if let bps = originalRelayBitrate, budget.maxLongEdge > 960, encodedPixels > 960 * 540 {
-                // Aim for 0.09 bits/pixel/frame on moving HD content. Limit the
-                // reduction to a quarter of the tier's fps and respect lower caps.
-                let detailFPS = Int((Double(bps) / (Double(encodedPixels) * 0.09)).rounded())
-                tierCap = min(tierCap, max(15, budget.maxFPS * 3 / 4, detailFPS))
+                // The transport already paces 1080p24 at 3.5 Mbps and
+                // 1440p36/40 at 6.9/8 Mbps. Don't trim the frame rate twice.
+                // Check usable bitrate so a lower client limit still applies.
+                if bps >= 6_900_000 || (bps == 3_500_000 && budget.maxFPS == 24) {
+                    return min(tierCap, budget.maxFPS)
+                }
+                // Spend more bits per frame on text over moving video. Keep
+                // small windows and bitrate probes at the old size responsive.
+                if budget.maxLongEdge == 1280 && budget.maxBitrateKbps == 750 {
+                    tierCap = min(tierCap, 10)
+                } else if budget.maxLongEdge >= 1280 && (1100...2700).contains(budget.maxBitrateKbps) {
+                    let detailFPS = Int((Double(bps) / (Double(encodedPixels) * 0.105)).rounded())
+                    tierCap = min(tierCap, max(12, min(18, detailFPS)))
+                } else {
+                    let detailFPS = Int((Double(bps) / (Double(encodedPixels) * 0.09)).rounded())
+                    // Keep at least the adjacent 3.5 Mbps tier's cadence
+                    // when upgrading from 1080p24 to 4.3 Mbps.
+                    let floorFPS = bps >= 4_300_000 ? 24 : 15
+                    tierCap = min(tierCap, max(floorFPS, budget.maxFPS * 3 / 4, detailFPS))
+                }
             }
             return min(tierCap, budget.maxFPS)
         }

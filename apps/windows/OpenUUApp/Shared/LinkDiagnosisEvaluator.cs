@@ -465,7 +465,7 @@ public static class LinkDiagnosisEvaluator
     private static readonly string[] StunDomains =
     {
         "stun.chat.bilibili.com", "stun.cloudflare.com", "stun.relay.metered.ca",
-        "stun.douyucdn.cn", "stun.sipgate.net"
+        "stun.douyucdn.cn", "stun.sipgate.net", "openuu-relay.1kb.ren"
     };
 
     public static (List<string> Suffixes, List<string> ExactDomains, List<string> IpCidrs) CollectDirectDomains(

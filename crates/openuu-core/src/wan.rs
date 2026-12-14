@@ -36,8 +36,10 @@ pub(crate) const STUN_SERVERS: &[&str] = &[
     "stun.relay.metered.ca:80",
     "stun.douyucdn.cn:18000",
     "stun.sipgate.net:10000",
+    "openuu-relay.1kb.ren:3478",
 ];
 pub(crate) mod stun;
+pub(crate) mod retry;
 const STUN_MAGIC_COOKIE: u32 = 0x2112_A442;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1187,7 +1189,11 @@ pub fn wan_quic_config() -> Result<QuicTransportConfig> {
     Ok(QuicTransportConfig::builder()
         .initial_mtu(1200)
         .min_mtu(1200)
-        .initial_rtt(Duration::from_millis(40))
+        // Noq also derives the UDP punch retransmission timer from this
+        // estimate. With 40 ms all nine probes are exhausted in ~512 ms,
+        // sometimes before the peer receives the request over a busy relay.
+        // Cover ~1.54 s without adding probes or delaying the first one.
+        .initial_rtt(Duration::from_millis(120))
         .keep_alive_interval(Duration::from_secs(3))
         .max_idle_timeout(Some(idle_timeout))
         // Iroh uses this window for both relay and direct paths. At high

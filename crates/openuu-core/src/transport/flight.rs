@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use super::relay_rate::DetailFlight;
 use crate::protocol::VideoFrame;
 
 const HISTORY: usize = 96;
@@ -35,6 +36,7 @@ struct RelayTiming {
     next_min: Option<i128>,
     epoch: Option<Instant>,
     reverse_peak: Option<(Instant, Duration)>,
+    last_base: Option<(Instant, Duration)>,
 }
 
 impl RelayTiming {
@@ -61,6 +63,7 @@ impl RelayTiming {
             return None;
         }
         let base = rtt.saturating_sub(extra);
+        self.last_base = Some((now, base));
         if self.reverse_peak.is_none_or(|(at, peak)| {
             base >= peak || now.saturating_duration_since(at) > Duration::from_secs(2)
         }) {
@@ -84,6 +87,22 @@ impl Flight {
 
     pub fn forget(&mut self, window: u32) {
         self.sent.retain(|f| f.window != window);
+    }
+
+    // On a severely delayed relay the first echo can arrive many seconds
+    // late, or fall out of the history before establishing an RTT floor.
+    // Reset only this window and replace its stale chain with a fresh IDR.
+    pub fn expire_unconfirmed(&mut self, window: u32, now: Instant) -> bool {
+        if !self.sent.iter().any(|f| {
+            f.window == window && now.saturating_duration_since(f.at) >= Duration::from_millis(1500)
+        }) {
+            return false;
+        }
+        self.forget(window);
+        if self.sent.is_empty() {
+            self.floor = None;
+        }
+        true
     }
 
     pub fn record(&mut self, frame: &VideoFrame, now: Instant) {
@@ -123,7 +142,12 @@ impl Flight {
         Some((delay, bytes))
     }
 
-    pub fn permit(&mut self, frame: &VideoFrame, now: Instant) -> Permit {
+    pub fn permit(
+        &mut self,
+        frame: &VideoFrame,
+        now: Instant,
+        detail: Option<DetailFlight>,
+    ) -> Permit {
         if self
             .last_write
             .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(2))
@@ -142,12 +166,14 @@ impl Flight {
         // At the low tiers the price of an extra IDR exceeds several
         // frames. Cellular ACKs can arrive in bursts. A few KiB alone do
         // not justify interrupting playback, even with substantial jitter.
-        let bytes: usize = self
-            .sent
-            .iter()
-            .filter(|f| f.window == frame.window_id)
-            .map(|f| f.bytes)
-            .sum();
+        let mut bytes = 0usize;
+        let mut largest_idr = 0usize;
+        for sent in self.sent.iter().filter(|f| f.window == frame.window_id) {
+            bytes += sent.bytes;
+            if sent.key {
+                largest_idr = largest_idr.max(sent.bytes);
+            }
+        }
         if bytes < 16 * 1024 {
             return Permit::Send;
         }
@@ -155,7 +181,39 @@ impl Flight {
         // Hold following deltas before declaring that IDR lost.
         let slack = if first.key { 110 } else { 28 };
         let mut soft = floor + (floor / 4).max(Duration::from_millis(slack));
-        if let Some((at, peak)) = self.timing.reverse_peak {
+        let burst = bytes.saturating_add(frame.payload.len());
+        let detail_rtt = detail.map(|d| d.rtt);
+        if let Some(rtt) = detail_rtt.filter(|_| burst <= 96 * 1024) {
+            soft = soft.max(rtt + Duration::from_millis(35));
+            // A small flight may include a resize IDR behind an earlier
+            // delta. A fast minimum echo should not cut this chain in half.
+            if (first.key && first.bytes <= 64 * 1024) || (burst <= 48 * 1024 && floor < rtt) {
+                soft = soft.max(rtt * 2);
+            }
+        }
+        // The peak can expire between two ACKs. During that gap keep the
+        // latest valid measurement instead of falling back to a much older
+        // minimum. The next ACK starts a new peak interval as usual.
+        let reverse = self.timing.reverse_peak.map(|(at, peak)| {
+            if detail_rtt.is_some() && now.saturating_duration_since(at) >= Duration::from_secs(2) {
+                self.timing.last_base.unwrap_or((at, peak))
+            } else {
+                (at, peak)
+            }
+        });
+        if let Some((at, peak)) = reverse {
+            // A quiet desktop can leave QUIC with a cold congestion window.
+            // A resize IDR may need two additional round trips. Only allow
+            // tiny deltas behind that one keyframe, never a growing backlog.
+            if detail_rtt.is_some()
+                && first.key
+                && first.bytes <= 36 * 1024
+                && bytes - first.bytes + frame.payload.len() <= 4096
+                && now.saturating_duration_since(at) < Duration::from_secs(3)
+            {
+                let base = peak.min(floor + Duration::from_millis(300));
+                soft = soft.max(base + (base * 2).min(Duration::from_millis(740)));
+            }
             // ACK batching must not reset a healthy reference chain. A cold
             // resize IDR can take a second congestion window after tiny deltas.
             // Bound this grace by time and in-flight bytes, even on silence.
@@ -163,6 +221,31 @@ impl Flight {
             if now.saturating_duration_since(at) < Duration::from_secs(2) && bytes <= 384 * 1024 {
                 let base = peak.min(floor + Duration::from_millis(300));
                 soft = soft.max(base + Duration::from_millis(35));
+                // A fixed byte cutoff makes a high bitrate stream look
+                // stalled even when the entire forward path is clear. Bound
+                // the grace by the encoder's actual budget (kb/s * ms / 8)
+                // plus one frame. A timed-out or growing forward queue has
+                // no detail allowance, regardless of the requested quality.
+                if let Some(detail) = detail {
+                    let jitter = base.saturating_sub(floor) / 2;
+                    // A first ACK burst can arrive before we have measured
+                    // its peak. Allow a round trip and a half of variation,
+                    // with a hard time ceiling even on very slow routes.
+                    let window = (peak.max(detail.rtt) + jitter.max(detail.rtt + detail.rtt / 2))
+                        .min(Duration::from_millis(820));
+                    let flight = detail.kbps as usize * window.as_millis() as usize / 8;
+                    let frame_room = (detail.kbps as usize * 100 / 8)
+                        .clamp(16 * 1024, 48 * 1024)
+                        .max(largest_idr.min(72 * 1024));
+                    // A 175/300 kbps recovery probe also needs a full
+                    // feedback window. Otherwise a pause in reverse ACKs
+                    // can repeatedly tear down the same tiny stream.
+                    if detail.kbps >= 175 && burst <= (flight + frame_room).min(384 * 1024) {
+                        soft = soft.max(window);
+                    } else if burst <= 64 * 1024 {
+                        soft = soft.max((base + jitter).min(Duration::from_millis(700)));
+                    }
+                }
                 if first.key && first.bytes <= 48 * 1024 && bytes <= 72 * 1024 {
                     soft = soft.max(base + base.min(Duration::from_millis(380)));
                 }

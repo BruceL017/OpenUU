@@ -51,6 +51,7 @@ final class AppState: ObservableObject {
     let virtualDisplayManager = VirtualDisplayManager()
     lazy var mobileViewportCoordinator = MobileViewportCoordinator(virtualDisplayManager: virtualDisplayManager)
     let appLibraryCatalog = HostAppLibraryCatalog()
+    private var requestedRunningAppsSession: UInt64?
     let clipboardSync = ClipboardSyncManager()
     let notificationMonitor = NotificationBadgeMonitor()
     let clientNotificationManager = ClientNotificationManager.shared
@@ -539,6 +540,7 @@ final class AppState: ObservableObject {
                         self.activeStreamCount = 0
                         self.hasActiveHostClient = true
                         self.isHostSessionPhysicalLan = false
+                        self.lastHostLinkTier = nil
                         self.sleepPreventer.wakeDisplay(force: true)
                         self.updateHostPowerAssertions()
                         self.reconcileEffectiveCaptureScheme(reason: "client_connected")
@@ -552,7 +554,7 @@ final class AppState: ObservableObject {
                         Task { @MainActor in
                             _ = await self.sleepPreventer.ensureDisplayAwake()
                             guard generation.current == session else { return }
-                            await self.pushHostAppListToClient()
+                            await self.pushHostAppListToClient(session: session, unsolicited: true)
                         }
                     } else if disconnected {
                         self.hasActiveHostClient = false
@@ -636,7 +638,8 @@ final class AppState: ObservableObject {
                 DispatchQueue.main.async {
                     Task { @MainActor in
                         guard generation.current == session else { return }
-                        await self.pushHostAppListToClient(includeInstalled: includeInstalled)
+                        if !includeInstalled { self.requestedRunningAppsSession = session }
+                        await self.pushHostAppListToClient(session: session, includeInstalled: includeInstalled)
                     }
                 }
             case "mobile_viewport":
@@ -685,7 +688,7 @@ final class AppState: ObservableObject {
                         self.captureManager.onMobileViewportTargetReceived(enabled: enabled, targetWindowID: targetWinID)
                         await self.captureManager.syncNow()
                         if zoomDelta != 0 {
-                            await self.pushHostAppListToClient(includeInstalled: false)
+                            await self.pushHostAppListToClient(session: session)
                         }
                     }
                 }
@@ -705,7 +708,7 @@ final class AppState: ObservableObject {
                             captureManager: self.captureManager,
                             zoomCoordinator: self.mobileViewportCoordinator
                         )
-                        await self.pushHostAppListToClient(includeInstalled: false)
+                        await self.pushHostAppListToClient(session: session)
                     }
                 }
             case "start_session":
@@ -2158,16 +2161,31 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func pushHostAppListToClient(includeInstalled: Bool = false) async {
+    private func pushHostAppListToClient(session: UInt64, includeInstalled: Bool = false, unsolicited: Bool = false) async {
+        // A controller can request the running list while the display wakes or
+        // ScreenCaptureKit enumerates windows. Only suppress our own greeting,
+        // never an explicit refresh or a response to an app / zoom action.
+        let compact = !includeInstalled && (lastHostLinkTier == nil || lastHostLinkTier == .wanRelay)
+        let greeting = compact && unsolicited
+        guard hostCaptureGeneration.current == session,
+              !greeting || requestedRunningAppsSession != session else { return }
         let apps = await appLibraryCatalog.buildAppList(
             includeInstalled: includeInstalled,
+            compactIcons: compact,
             zoomCoordinator: mobileViewportCoordinator,
             virtualDisplayID: virtualDisplayManager.displayID
         )
+        guard hostCaptureGeneration.current == session,
+              !greeting || requestedRunningAppsSession != session else { return }
         notificationMonitor.updateWatchedApps(
             apps.filter { !$0.is_installed_only && $0.bundle_id != MultiWindowCaptureManager.fullDesktopBundleID }
                 .map { ($0.bundle_id, $0.name) }
         )
+        if compact {
+            let iconBytes = apps.reduce(0) { $0 + ($1.icon_png_b64?.utf8.count ?? 0) }
+            let jsonBytes = (try? JSONEncoder().encode(apps).count) ?? 0
+            OpenUULogger.shared.info("HOST", "app_list compact=true count=\(apps.count) icon_b64_bytes=\(iconBytes) json_bytes=\(jsonBytes)")
+        }
         hostBridge.sendAppList(apps)
     }
 

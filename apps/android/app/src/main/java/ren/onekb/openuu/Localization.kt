@@ -1040,6 +1040,9 @@ object L10n {
         "vm.log_file_recv" to Entry("收到远程文件: %s", "收到遠端檔案: %s", "Received remote file: %s"),
 
         // RemoteWorkspaceView
+        "ws.route_optimizing" to Entry("线路优化中", "線路最佳化中", "Optimizing route"),
+        "ws.route_success" to Entry("优化成功", "最佳化成功", "Route optimized"),
+        "ws.route_failed" to Entry("优化失败", "最佳化失敗", "Optimization failed"),
         "ws.toast_mode" to Entry("已切换至 %s", "已切換至 %s", "Switched to %s"),
         "ws.toast_close_ctx" to Entry("已关闭右键菜单", "已關閉右鍵選單", "Closed context menu"),
         "ws.toast_exit_fs" to Entry("已退出全屏", "已結束全螢幕", "Exited fullscreen"),

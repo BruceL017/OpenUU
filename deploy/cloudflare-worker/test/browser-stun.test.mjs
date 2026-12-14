@@ -92,15 +92,16 @@ test("a fast session retains alternate ports and the fastest two responders win"
     "stun:stun.relay.metered.ca:80",
     "stun:stun.douyucdn.cn:18000",
     "stun:stun.sipgate.net:10000",
+    "stun:openuu-relay.1kb.ren:3478",
   ]);
   selector.warmup();
   await Promise.resolve();
   advance(42);
-  peers[4].emit();
-  assert.deepEqual(selector.urls(), [urls[4], ...urls.slice(0, 4)]);
+  peers[5].emit();
+  assert.deepEqual(selector.urls(), [urls[5], ...urls.slice(0, 5)]);
   advance(10);
   peers[2].emit();
-  assert.deepEqual(selector.urls(), [urls[4], urls[2]]);
+  assert.deepEqual(selector.urls(), [urls[5], urls[2]]);
   assert.ok(peers.every((p) => p.closed));
 });
 
@@ -219,7 +220,7 @@ test("the session preserves TURN and sends the offer before unbundled trickle ca
   client.irohSession = { send_control_json: (msg) => sent.push(JSON.parse(msg)), close() {} };
   await client.startWebRtcUpgrade({ url: " turn:example.org:3478 ", username: "u", credential: "p" });
   const [stun, turn] = client.pc.config.iceServers;
-  assert.equal(stun.urls.length, 5);
+  assert.equal(stun.urls.length, 6);
   assert.ok(stun.urls.every((url) => url.startsWith("stun:")));
   assert.deepEqual(turn, { urls: "turn:example.org:3478", username: "u", credential: "p" });
   assert.deepEqual(sent.map((msg) => msg.kind), [0, 2]);

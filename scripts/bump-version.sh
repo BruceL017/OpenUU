@@ -79,7 +79,7 @@ replace_in("crates/openuu-linux/Cargo.toml", [
 for lock_rel in ["Cargo.lock", "crates/openuu-linux/Cargo.lock"]:
     replace_in(lock_rel, [
         (
-            r'(^\[\[package\]\]\nname\s*=\s*"openuu-(?:core|cli|relay|web|linux)"\nversion\s*=\s*")[0-9]+\.[0-9]+\.[0-9]+(")',
+            r'(^\[\[package\]\]\nname\s*=\s*"openuu-(?:core|cli|coord|relay|web|linux)"\nversion\s*=\s*")[0-9]+\.[0-9]+\.[0-9]+(")',
             rf'\g<1>{ver}\2',
         ),
     ])

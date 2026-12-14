@@ -6,27 +6,45 @@ use iroh::{
 };
 use iroh_relay::server::{RelayConfig as ServerRelay, Server, ServerConfig};
 use openuu_core::{
+    error::OpenUUError,
     identity::DeviceIdentity,
     protocol::{pb, VideoCodec, VideoFrame, VIDEO_FLAG_KEYFRAME},
     transport::{
-        accept_iroh_session, connect_via_iroh, init_crypto, IncomingChannels, PeerSession,
-        RelayBudget,
+        accept_iroh_incoming_handshake, accept_iroh_session, connect_via_iroh, init_crypto,
+        IncomingChannels, PeerSession, RelayBudget,
     },
     wan::{wan_quic_config, LinkMode, PinRateLimiter, ALPN_OPENUU},
 };
-use std::{net::Ipv4Addr, time::Duration};
-use tokio::time::timeout;
+use std::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    time::Duration,
+};
+use tokio::{net::UdpSocket, sync::oneshot, time::timeout};
 
 async fn endpoint(id: &DeviceIdentity, url: RelayUrl) -> Endpoint {
+    bind_endpoint(id, url, Ipv4Addr::LOCALHOST.into(), None).await
+}
+
+async fn bind_endpoint(
+    id: &DeviceIdentity,
+    url: RelayUrl,
+    ip: IpAddr,
+    external: Option<SocketAddr>,
+) -> Endpoint {
     // HTTP reachability of this one loopback relay is needed to select it as
     // home relay. No QUIC address discovery, gateway or captive portal probes.
     let mut report = NetReportConfig::minimal();
     report.https_probes = true;
-    Endpoint::builder(presets::Minimal)
+    let builder = Endpoint::builder(presets::Minimal)
         .clear_address_lookup()
         .clear_ip_transports()
-        .bind_addr((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
+        .bind_addr(SocketAddr::new(ip, 0))
+        .unwrap();
+    let builder = match external {
+        Some(addr) => builder.external_addr(addr),
+        None => builder,
+    };
+    builder
         .portmapper_config(PortmapperConfig::Disabled)
         .net_report_config(report)
         .relay_mode(RelayMode::Custom(RelayMap::from_iter([RelayConfig::new(
@@ -162,4 +180,145 @@ async fn relay_only_address_upgrades_without_reconnecting() {
     host.close();
     client.close();
     tokio::join!(a.close(), b.close());
+}
+
+// The host and client bind different loopback families so they can only
+// reach each other via the relay or this pair of simulated NAT mappings.
+// Drop the initial probes. Opening the gate changes no advertised address,
+// so iroh cannot rediscover the path from an address-change notification.
+async fn udp_gate(v4: UdpSocket, v6: UdpSocket, mut open: oneshot::Receiver<()>) {
+    let (mut a, mut b) = (vec![0; 65535], vec![0; 65535]);
+    let mut passing = false;
+    loop {
+        tokio::select! {
+            result = &mut open, if !passing => {
+                if result.is_err() { return; }
+                passing = true;
+            }
+            n = v4.recv(&mut a) => {
+                let n = n.unwrap();
+                if passing { v6.send(&a[..n]).await.unwrap(); }
+            }
+            n = v6.recv(&mut b) => {
+                let n = n.unwrap();
+                if passing { v4.send(&b[..n]).await.unwrap(); }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn blocked_udp_retries_without_hello_then_upgrades_the_original_session() {
+    init_crypto();
+    let mut config = ServerConfig::default();
+    config.relay = Some(ServerRelay::new((Ipv4Addr::LOCALHOST, 0)));
+    let server = Server::spawn(config).await.unwrap();
+    let url: RelayUrl = format!("http://{}/", server.http_addr().unwrap())
+        .parse()
+        .unwrap();
+    let host_id = DeviceIdentity::ephemeral("retry-host").unwrap();
+    let client_id = DeviceIdentity::ephemeral("retry-client").unwrap();
+    let v4 = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let v6 = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
+    let (a, b) = tokio::join!(
+        bind_endpoint(
+            &host_id,
+            url.clone(),
+            Ipv4Addr::LOCALHOST.into(),
+            Some(v6.local_addr().unwrap())
+        ),
+        bind_endpoint(
+            &client_id,
+            url.clone(),
+            Ipv6Addr::LOCALHOST.into(),
+            Some(v4.local_addr().unwrap())
+        )
+    );
+    v4.connect(a.bound_sockets()[0]).await.unwrap();
+    v6.connect(b.bound_sockets()[0]).await.unwrap();
+    let (open, gate) = oneshot::channel();
+    let worker = tokio::spawn(udp_gate(v4, v6, gate));
+    let limiter = PinRateLimiter::default();
+    let target = EndpointAddr::new(a.id()).with_relay_url(url);
+    let (host, client) = timeout(Duration::from_secs(10), async {
+        tokio::join!(a.online(), b.online());
+        tokio::join!(
+            accept_iroh_session(&a, &host_id, Some("123456"), &limiter),
+            connect_via_iroh(&b, &client_id, target, "123456")
+        )
+    })
+    .await
+    .expect("paired session over loopback relay");
+    let (host, mut host_rx, ..) = host.unwrap();
+    let (client, mut client_rx, ..) = client.unwrap();
+    let peers = [&host, &client];
+    let ids = peers.map(|peer| peer.iroh_connection().unwrap().stable_id());
+    let key = b.id().to_string();
+    // A normal Hello would either record a failure or clear this counter.
+    assert_eq!(limiter.record_failure(&key).0, 1);
+    let mut open = Some(open);
+    for round in 0..2 {
+        for peer in peers {
+            assert_eq!(peer.link_telemetry().mode, LinkMode::WanRelay);
+        }
+        timeout(
+            Duration::from_secs(3),
+            exchange(&host, &mut host_rx, &client, &mut client_rx, 2 + round),
+        )
+        .await
+        .expect("original relay must still carry control and video");
+
+        // No explicit probe here. Only the paired client's production retry
+        // task can create these extra connections, well before the 60s check.
+        let incoming = timeout(Duration::from_secs(14), a.accept())
+            .await
+            .expect("missing automatic traversal retry")
+            .expect("host endpoint closed");
+        let attempts = b.metrics().socket.holepunch_attempts.get();
+        assert!(attempts > 0);
+        if round == 1 {
+            open.take().unwrap().send(()).unwrap();
+        }
+        let result = timeout(
+            Duration::from_secs(6),
+            accept_iroh_incoming_handshake(incoming, &host_id, Some("123456"), &limiter),
+        )
+        .await
+        .expect("probe should release the host handshake slot");
+        assert!(matches!(result, Err(OpenUUError::PreHandshakeClosed(_))));
+        assert!(b.metrics().socket.holepunch_attempts.get() > attempts);
+    }
+    assert_eq!(limiter.record_failure(&key).0, 2);
+    for (peer, id) in peers.into_iter().zip(ids) {
+        let conn = peer.iroh_connection().unwrap();
+        assert_eq!(conn.stable_id(), id);
+        let mut paths = conn.paths_stream();
+        timeout(
+            Duration::from_secs(5),
+            paths.wait_any(|p| p.is_ip() && p.is_selected()),
+        )
+        .await
+        .expect("no direct path after opening UDP")
+        .expect("session closed during path upgrade");
+    }
+    assert_eq!(host.relay_budget(), RelayBudget::default());
+    // Leave the relay available beyond the next (12 s) retry interval.
+    // A direct path must not keep creating auxiliary connections.
+    assert!(timeout(Duration::from_secs(14), a.accept()).await.is_err());
+    timeout(Duration::from_secs(5), server.shutdown())
+        .await
+        .expect("local relay shutdown")
+        .unwrap();
+    let sent = a.metrics().socket.send_ipv4.get();
+    timeout(
+        Duration::from_secs(5),
+        exchange(&host, &mut host_rx, &client, &mut client_rx, 4),
+    )
+    .await
+    .expect("the original session should work without the relay");
+    assert!(a.metrics().socket.send_ipv4.get() >= sent + 8192);
+    host.close();
+    client.close();
+    tokio::join!(a.close(), b.close());
+    worker.abort();
 }

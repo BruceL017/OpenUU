@@ -475,7 +475,7 @@ enum LinkDiagnosisEvaluator {
 
     private static let stunDomains = [
         "stun.chat.bilibili.com", "stun.cloudflare.com", "stun.relay.metered.ca",
-        "stun.douyucdn.cn", "stun.sipgate.net"
+        "stun.douyucdn.cn", "stun.sipgate.net", "openuu-relay.1kb.ren"
     ]
 
     static func collectDirectDomains(

@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -79,6 +80,8 @@ import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DesktopMac
@@ -99,6 +102,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -164,6 +168,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -598,6 +605,14 @@ fun RemoteWorkspaceView(
                             .graphicsLayer { alpha = 0.01f }
                     )
                 }
+
+                RouteOptimizationBadge(
+                    viewModel,
+                    Modifier.align(Alignment.BottomStart)
+                        .displayCutoutPadding()
+                        .navigationBarsPadding()
+                        .padding(12.dp)
+                )
             }
 
             AnimatedVisibility(
@@ -1075,6 +1090,51 @@ fun RemoteWorkspaceView(
 
     if (showGestureGuide) {
         GestureGuideDialog(onDismiss = { showGestureGuide = false })
+    }
+}
+
+@Composable
+private fun RouteOptimizationBadge(viewModel: OpenUUViewModel, modifier: Modifier) {
+    val notice by viewModel.routeNotice.collectAsState()
+    val state = notice ?: return
+    val (label, tint) = when (state) {
+        RouteNotice.OPTIMIZING -> tr("ws.route_optimizing") to WsTextPrimary
+        RouteNotice.SUCCEEDED -> tr("ws.route_success") to WsOnline
+        RouteNotice.TIMED_OUT -> tr("ws.route_failed") to Color(0xFFFF736B)
+    }
+    // Draw only. The user can still send taps and drags through this corner.
+    Row(
+        modifier = modifier
+            .background(Color(0xEB121215), CircleShape)
+            .border(0.5.dp, tint.copy(alpha = 0.24f), CircleShape)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (state == RouteNotice.OPTIMIZING) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+                color = Color(0xFF80C4FF)
+            )
+        } else {
+            Icon(
+                if (state == RouteNotice.SUCCEEDED) Icons.Rounded.CheckCircle else Icons.Rounded.Cancel,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+        Text(
+            label,
+            color = tint,
+            fontWeight = FontWeight.Medium,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

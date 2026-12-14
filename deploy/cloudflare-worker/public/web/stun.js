@@ -5,6 +5,7 @@ const STUN_SERVERS = [
   { provider: "metered", url: "stun:stun.relay.metered.ca:80" },
   { provider: "douyu", url: "stun:stun.douyucdn.cn:18000" },
   { provider: "sipgate", url: "stun:stun.sipgate.net:10000" },
+  { provider: "openuu", url: "stun:openuu-relay.1kb.ren:3478" },
 ];
 
 const PROBE_MS = 650;

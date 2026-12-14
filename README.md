@@ -121,7 +121,9 @@ The macOS, Windows and Linux apps are both controller and host, and ship in 10 l
    - **Over the internet**: enter the host's 9-digit device code and password, or paste its `openuu://` connection ticket.
 3. **Open a single app window or the full desktop.** Trusted devices reconnect without asking for the password again.
 
-**Automatic STUN selection.** The native core probes five providers in parallel on the same UDP socket. The first valid public mapping wins. A second reply helps check NAT behavior. The browser tests WebRTC candidates while connecting and prefers the two fastest responding providers. It keeps the result in memory for up to three minutes and discards it on network changes. If the checks are still running, the browser can start ICE with the full pool. The existing relay stays available during negotiation.
+**Automatic STUN selection.** The native core probes OpenUU (`openuu-relay.1kb.ren:3478`) and five third-party providers in parallel on the same UDP socket. The first valid public mapping wins. A second reply helps check NAT behavior. The browser tests WebRTC candidates while connecting and prefers the two fastest responding providers. It keeps the result in memory for up to three minutes and discards it on network changes. If the checks are still running, the browser can start ICE with the full pool. The existing relay stays available during negotiation.
+
+**Automatic P2P upgrades.** Native controllers keep trying to establish a direct path while a relay carries the session. On Android, a lower-left indicator shows progress for up to 60 seconds. Success and timeout messages disappear after 3 seconds. A timeout leaves the relay connected and retries continue in the background.
 
 **Adaptive relay quality.** The receiver estimates available bandwidth from incoming video frames. The host combines this feedback with round-trip latency and queue pressure to adjust resolution, frame rate and bitrate. Active windows share the budget, subject to encoder minimums. User limits still apply, and switching back to a direct connection clears the relay limits. With older receivers the host steps through quality levels based on video demand, queue pressure and latency.
 
@@ -252,6 +254,8 @@ OpenUU works over the internet with the default public nodes, so you don't need 
 
 1. **Cloudflare Workers + D1**: serverless, fits in Cloudflare's free tier. See [`deploy/cloudflare-worker/README.md`](./deploy/cloudflare-worker/README.md).
 2. **Docker Compose on a VPS**: runs on a 1 vCPU / 1 GB server. See [`deploy/README.md`](./deploy/README.md).
+
+Self-hosting a relay does not change the public STUN pool. You do not need to run STUN or open UDP 3478 on your relay. Each STUN server you contact can see the source IP address and UDP port of the probe.
 
 The desktop app's **Network & Logs** tab has a built-in AI deployment prompt you can paste into Claude Code, Cursor or Antigravity to walk through the setup.
 

@@ -4,6 +4,28 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.0-exp.1] - 2026-12-14
+
+### English
+
+OpenUU v0.12.0-exp.1 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- Native controllers keep trying P2P while the session uses a relay. When a direct path becomes available, the existing session switches automatically. The first extra attempt starts after 8 seconds. Later waits increase to 30 seconds between attempts. Network restrictions can still keep a session on the relay.
+- Android shows a spinner in the lower left during optimization. A green success message or a red timeout message appears for 3 seconds. The indicator times out after 60 seconds, but retries continue and a later success is still shown.
+- Native clients and the standalone web client now include the OpenUU STUN service alongside five other providers. Native clients also refresh stale UDP mappings before reusing an idle connection.
+- macOS sends a smaller app list on slow links. Original quality can recover detail after video stalls and limits repeated resolution changes on a quiet desktop. Actual quality depends on the route and available bandwidth.
+- End active sessions before installing. Android uses build 1200. macOS builds are development-signed and unnotarized. Windows Beta packages may be unsigned. iOS and HarmonyOS need signing. The web client is a standalone ZIP. Verify files with SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.1 为自愿安装的 Beta 测试版。正式通道仍为 v0.11.0。
+
+- 原生控制端在中继期间持续尝试 P2P。直连可用后，原会话自动切换，无需重新连接。首次额外探测在 8 秒后启动，后续等待间隔逐步增加到 30 秒。网络条件受限时可能始终使用中继。
+- Android 在左下角显示「线路优化中」和转圈动画。成功后绿色提示显示 3 秒。等待 60 秒仍未直连，红色提示显示 3 秒。后台继续重试，稍后切换成功仍会提示。
+- 原生客户端和独立网页端将 OpenUU 自建 STUN 与另外五家服务一起探测。原生控制端复用空闲连接前还会检查并刷新过期的 UDP 映射。
+- macOS 在慢速线路上缩小应用列表的传输量。「原画」模式在视频积压缓解后逐步恢复细节，减少静态桌面反复切换分辨率。实际画质取决于线路和可用带宽。
+- 安装前请结束远控会话。Android 构建号为 1200。macOS 使用开发证书签名，未公证。Windows 测试包可能未签名。iOS 和鸿蒙需要自行签名。网页端提供独立 ZIP。请对照 SHA256SUMS.txt 核验文件。
+
 ## [v0.11.1-exp.4] - 2026-12-14
 
 ### English

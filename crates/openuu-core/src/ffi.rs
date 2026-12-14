@@ -108,6 +108,7 @@ impl RelayBindKey {
 }
 
 const STUN_REFRESH_INTERVAL: Duration = Duration::from_secs(180);
+const IDLE_CLIENT_STUN_MAX_AGE: Duration = Duration::from_secs(60);
 
 struct SharedIrohEntry {
     endpoint: iroh::Endpoint,
@@ -124,14 +125,23 @@ impl SharedIrohEntry {
         if shared.network_changed_since(self.probe_started) || self.forwarding_hint.is_some() {
             return false;
         }
-        // Retry a failed prewarm on demand, unless QAD or portmapping has
-        // since provided a usable IPv4 candidate.
-        !self.stun.external_addrs.is_empty()
-            || self.probe_started.elapsed() < STUN_REFRESH_INTERVAL
+        // A warm relay can outlive its idle UDP mapping even on the same network.
+        // Only refresh on demand, and never rotate a fixed host or a leased endpoint.
+        let max_age = if self.stun.external_addrs.is_empty() {
+            STUN_REFRESH_INTERVAL
+        } else if self.preferred_port != 0 || shared.is_in_use() {
+            return true;
+        } else {
+            IDLE_CLIENT_STUN_MAX_AGE
+        };
+        // QAD or port mapping can provide an independent candidate. Our own
+        // injected addresses also appear in endpoint.addr() and cannot prove freshness.
+        self.probe_started.elapsed() < max_age
             || self.endpoint.addr().ip_addrs().any(|a| {
                 a.is_ipv4()
                     && !is_lan_or_private_ip(a.ip())
                     && !crate::wan::is_unusable_direct_ip(a.ip())
+                    && !self.stun.external_addrs.contains(a)
             })
     }
 
@@ -1311,7 +1321,21 @@ fn attach_session_callbacks(
             Duration::from_secs(2)
         };
         loop {
-            tokio::time::sleep(poll_interval).await;
+            // Wake on a selected relay/IP change without increasing the
+            // background RTT polling rate. Ignore standby paths.
+            if let Some(conn) = session
+                .iroh_connection()
+                .filter(|_| !monitor_video && !session.is_webrtc_p2p_active())
+            {
+                let was_relay = last_mode == crate::wan::LinkMode::WanRelay;
+                let mut paths = conn.paths_stream();
+                let change = paths.wait_any(|p| p.is_selected() && p.is_relay() != was_relay);
+                if let Ok(None) = tokio::time::timeout(poll_interval, change).await {
+                    break;
+                }
+            } else {
+                tokio::time::sleep(poll_interval).await;
+            }
             if !session_alive.load(Ordering::Relaxed) {
                 break;
             }
@@ -6266,6 +6290,40 @@ mod tests {
         assert!(entry
             .update_public_ip("203.113.0.3".parse().unwrap())
             .is_none());
+        entry.endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn ffi_shared_iroh_expires_only_idle_client_stun_candidates() {
+        let shared = Arc::new(SharedIrohState::new());
+        let mut entry = local_iroh_entry().await;
+        entry.preferred_port = 0;
+        let mapped = "203.113.0.2:50123".parse().unwrap();
+        let mut watcher = entry.endpoint.watch_addr();
+        entry.endpoint.add_external_addr(mapped).await;
+        entry.stun.external_addrs.push(mapped);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !watcher.get().ip_addrs().any(|a| *a == mapped) {
+                watcher.updated().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(entry.can_reuse_idle(&shared));
+        entry.probe_started -= IDLE_CLIENT_STUN_MAX_AGE;
+        assert!(!entry.can_reuse_idle(&shared));
+
+        let client = SharedIrohClientLease::new(Arc::clone(&shared));
+        assert!(entry.can_reuse_idle(&shared));
+        drop(client);
+        let host = SharedIrohHostLease::new(Arc::clone(&shared));
+        assert!(entry.can_reuse_idle(&shared));
+        drop(host);
+        assert!(!entry.can_reuse_idle(&shared));
+
+        // The extra public address is now independently maintained by Iroh.
+        entry.stun.external_addrs.retain(|a| *a != mapped);
+        assert!(entry.can_reuse_idle(&shared));
         entry.endpoint.close().await;
     }
 

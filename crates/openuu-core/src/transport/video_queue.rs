@@ -312,24 +312,28 @@ impl Sender {
             let mut state = shared.state.lock().unwrap();
             // A late relay report must not constrain the new direct path.
             let direct = state.path == Some(LinkMode::WanDirect);
-            if !direct {
+            // Older peers send only the rate. With active frame tracking
+            // a late report from a replaced stream must match a live PTS.
+            let now = Instant::now();
+            if !direct
+                && (report.received_timestamp_us.is_none() || !state.rate.tracking_detail(now))
+            {
                 state.rate.report(report.estimated_kbps);
             }
             if let Some(pts) = report.received_timestamp_us {
-                let now = Instant::now();
                 if let Some((delay, bytes)) = state.flight.confirm(report.window_id, pts, now) {
+                    state.rate.report(report.estimated_kbps);
                     if direct {
                         // A matching echo is stronger evidence than the local
                         // byte counter. Flight tracks the remaining frames.
                         state.unsent.remove(&report.window_id);
-                        state.rate.report(report.estimated_kbps);
                     }
                     let forward = report
                         .receiver_elapsed_us
                         .filter(|_| state.path == Some(LinkMode::WanRelay))
                         .and_then(|rx| state.flight.relay_delay(now, delay, rx));
                     if let Some(extra) = forward {
-                        state.rate.relay_delivered(now, extra, bytes);
+                        state.rate.relay_delivered(now, delay, extra, bytes);
                     } else {
                         state.rate.delivered(now, delay, bytes);
                     }
@@ -432,7 +436,10 @@ impl Receiver {
                 let mut state = self.shared.state.lock().unwrap();
                 let now = Instant::now();
                 let mut i = 0;
+                let unresponsive =
+                    state.path == Some(LinkMode::WanRelay) && state.rate.unresponsive_relay(now);
                 while i < state.frames.len() {
+                    let detail_flight = state.rate.detail_flight(now);
                     let State { frames, flight, .. } = &mut *state;
                     let pending = &frames[i];
                     let id = pending.frame.window_id;
@@ -445,11 +452,14 @@ impl Receiver {
                         i += 1;
                         continue;
                     }
-                    let permit = if pending.adaptive {
-                        flight.permit(&pending.frame, now)
-                    } else {
-                        Permit::Send
-                    };
+                    let permit =
+                        if pending.adaptive && unresponsive && flight.expire_unconfirmed(id, now) {
+                            Permit::Recover
+                        } else if pending.adaptive {
+                            flight.permit(&pending.frame, now, detail_flight)
+                        } else {
+                            Permit::Send
+                        };
                     match permit {
                         Permit::Send => {
                             self.shared.space.notify_waiters();
@@ -528,6 +538,7 @@ impl Receiver {
 
 #[cfg(test)]
 mod tests {
+    use super::super::relay_rate::DetailFlight;
     use super::*;
     use crate::protocol::{VideoCodec, VIDEO_FLAG_KEYFRAME};
 
@@ -634,6 +645,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn relay_keeps_quality_across_path_switches_but_not_old_reports() {
+        let (tx, mut rx) = channel();
+        let relay = VideoPath::Relay(300);
+        tx.quality_sink()(1);
+        tx.relay_budget(relay);
+        assert!(tx.try_send(&large(1, 28), true, relay));
+        let pending = rx.recv().await.unwrap();
+        assert!(rx.record_write(&pending, relay));
+        tx.relay_budget(VideoPath::Unmanaged);
+        tx.relay_budget(relay);
+        assert!(tx.shared.state.lock().unwrap().rate.prefer_detail);
+        assert!(tx.try_send(&large(1, 29), true, relay));
+        let pending = rx.recv().await.unwrap();
+        assert!(rx.record_write(&pending, relay));
+        let report = tx.report_sink();
+        report(&pb::RelayDelivery {
+            window_id: 1,
+            received_timestamp_us: Some(28),
+            estimated_kbps: 100,
+            ..Default::default()
+        });
+        tx.relay_budget(relay);
+        assert_eq!(tx.estimated_kbps(), 0);
+        report(&pb::RelayDelivery {
+            estimated_kbps: 1500,
+            ..Default::default()
+        });
+        tx.relay_budget(relay);
+        assert_eq!(tx.estimated_kbps(), 1500);
+    }
+
+    #[tokio::test]
     async fn direct_ignores_late_relay_feedback_and_matches_its_own_frames() {
         let (tx, mut rx) = channel();
         let relay = VideoPath::Relay(85);
@@ -678,22 +721,22 @@ mod tests {
         flight.record(&large(1, 0), at(10));
         assert_eq!(flight.confirm(3, 90, at(20)), None);
         // Old clients do not echo PTS. Never wait for them.
-        assert_eq!(flight.permit(&large(1, 91), at(40)), Permit::Send);
+        assert_eq!(flight.permit(&large(1, 91), at(40), None), Permit::Send);
         assert_eq!(
             flight.confirm(1, 0, at(80)),
             Some((Duration::from_millis(70), 18 * 1024))
         );
         assert_eq!(flight.confirm(1, 90, at(85)), None);
-        assert_eq!(flight.permit(&large(1, 1), at(200)), Permit::Send);
+        assert_eq!(flight.permit(&large(1, 1), at(200), None), Permit::Send);
         assert!(matches!(
-            flight.permit(&large(2, 91), at(200)),
+            flight.permit(&large(2, 91), at(200), None),
             Permit::Wait(_)
         ));
         assert_eq!(
             flight.confirm(2, 90, at(215)),
             Some((Duration::from_millis(215), 18 * 1024))
         );
-        assert_eq!(flight.permit(&large(2, 91), at(220)), Permit::Send);
+        assert_eq!(flight.permit(&large(2, 91), at(220), None), Permit::Send);
     }
 
     #[test]
@@ -711,9 +754,215 @@ mod tests {
             flight.record(&large(1, 3 + i), at(900 + i * 50));
         }
         let next = large(1, 12);
-        assert_eq!(flight.permit(&next, at(1380)), Permit::Send);
-        assert!(matches!(flight.permit(&next, at(1450)), Permit::Wait(_)));
-        assert_eq!(flight.permit(&next, at(1600)), Permit::Recover);
+        assert_eq!(flight.permit(&next, at(1380), None), Permit::Send);
+        assert!(matches!(
+            flight.permit(&next, at(1450), None),
+            Permit::Wait(_)
+        ));
+        assert_eq!(flight.permit(&next, at(1600), None), Permit::Recover);
+    }
+
+    #[test]
+    fn a_first_cellular_ack_burst_can_finish_a_500_kbps_probe() {
+        let mut flight = Flight::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for (seq, sent, ack) in [(1, 0, 300), (2, 350, 660)] {
+            flight.record(&frame(1, seq, false), at(sent));
+            let (delay, _) = flight.confirm(1, seq, at(ack)).unwrap();
+            flight.relay_delay(at(ack), delay, sent * 1000 + 50000);
+        }
+        let mut delta = frame(1, 3, false);
+        delta.payload = vec![0; 4166].into();
+        for i in 0..12 {
+            delta.timestamp_us = 3 + i;
+            flight.record(&delta, at(700 + 66 * i));
+        }
+        let detail = Some(DetailFlight {
+            rtt: Duration::from_millis(300),
+            kbps: 500,
+        });
+        assert!(matches!(
+            flight.permit(&delta, at(1490), detail),
+            Permit::Wait(_)
+        ));
+        assert!(flight.confirm(1, 14, at(1500)).is_some());
+        assert_eq!(flight.permit(&delta, at(1500), detail), Permit::Send);
+    }
+
+    #[test]
+    fn a_large_video_flight_requires_both_clear_forward_timing_and_bitrate_room() {
+        let mut flight = Flight::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for (seq, sent, ack) in [(1, 0, 230), (2, 300, 800)] {
+            flight.record(&frame(1, seq, false), at(sent));
+            let (delay, _) = flight.confirm(1, seq, at(ack)).unwrap();
+            flight.relay_delay(at(ack), delay, sent * 1000 + 25000);
+        }
+        for i in 0..10 {
+            flight.record(&large(1, 3 + i), at(850 + i * 50));
+        }
+        let next = large(1, 13);
+        let budget = |kbps| {
+            Some(DetailFlight {
+                rtt: Duration::from_millis(275),
+                kbps,
+            })
+        };
+        let now = at(1430);
+        assert_eq!(flight.permit(&next, now, budget(2700)), Permit::Send);
+        assert!(matches!(
+            flight.permit(&next, now, budget(750)),
+            Permit::Wait(_)
+        ));
+        assert!(matches!(flight.permit(&next, now, None), Permit::Wait(_)));
+        assert_eq!(
+            flight.permit(&next, at(1800), budget(2700)),
+            Permit::Recover
+        );
+    }
+
+    #[test]
+    fn small_relay_probe_survives_a_return_pause_but_still_expires() {
+        let mut flight = Flight::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for (seq, sent, ack) in [(1, 0, 200), (2, 100, 375)] {
+            flight.record(&frame(1, seq, false), at(sent));
+            let (rtt, _) = flight.confirm(1, seq, at(ack)).unwrap();
+            flight.relay_delay(at(ack), rtt, sent * 1000 + 20_000);
+        }
+        flight.record(&large(1, 3), at(400));
+        let next = frame(1, 4, false);
+        let probe = Some(DetailFlight {
+            rtt: Duration::from_millis(290),
+            kbps: 300,
+        });
+        assert_eq!(flight.permit(&next, at(1030), probe), Permit::Send);
+        assert_eq!(flight.permit(&next, at(1300), probe), Permit::Recover);
+    }
+
+    #[test]
+    fn expired_relay_peak_keeps_the_last_measurement_for_a_bounded_burst() {
+        let mut flight = Flight::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for (seq, sent, ack) in [(1, 0, 225), (2, 250, 750), (3, 2150, 2600)] {
+            flight.record(&frame(1, seq, false), at(sent));
+            let (delay, _) = flight.confirm(1, seq, at(ack)).unwrap();
+            flight.relay_delay(at(ack), delay, sent * 1000 + 20_000);
+        }
+        let mut pending = large(1, 4);
+        pending.payload = vec![0; 52 * 1024].into();
+        flight.record(&pending, at(2300));
+        let next = frame(1, 5, false);
+        let detail = Some(DetailFlight {
+            rtt: Duration::from_millis(250),
+            kbps: 0,
+        });
+        // The 500 ms peak has expired, but the 450 ms sample is recent.
+        assert_eq!(flight.permit(&next, at(2770), detail), Permit::Send);
+        assert!(matches!(
+            flight.permit(&next, at(2950), detail),
+            Permit::Wait(_)
+        ));
+        assert_eq!(flight.permit(&next, at(3000), detail), Permit::Recover);
+    }
+
+    #[test]
+    fn a_fast_echo_does_not_force_the_next_relay_burst_to_recover_early() {
+        let mut flight = Flight::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut rate = RelayRate::default();
+        rate.prefer_detail = true;
+        rate.poll(start, Some(260));
+        for (seq, sent, ack, extra) in [(1, 0, 30, 0), (2, 100, 138, 8)] {
+            flight.record(&frame(1, seq, false), at(sent));
+            let (delay, bytes) = flight.confirm(1, seq, at(ack)).unwrap();
+            if let Some(queue) = flight.relay_delay(at(ack), delay, (sent + 15 + extra) * 1000) {
+                rate.relay_delivered(at(ack), delay, queue, bytes);
+            }
+        }
+        flight.record(&large(1, 3), at(150));
+        let next = frame(1, 4, false);
+        let check = at(405);
+        assert_eq!(
+            flight.permit(&next, check, rate.detail_flight(check)),
+            Permit::Send
+        );
+        let later = at(690);
+        assert!(matches!(
+            flight.permit(&next, later, rate.detail_flight(later)),
+            Permit::Wait(_)
+        ));
+        let stalled = at(825);
+        assert_eq!(
+            flight.permit(&next, stalled, rate.detail_flight(stalled)),
+            Permit::Recover
+        );
+        assert_eq!(rate.detail_flight(at(900)), None);
+        rate.relay_delivered(
+            at(950),
+            Duration::from_millis(290),
+            Duration::from_millis(170),
+            400,
+        );
+        assert_eq!(rate.detail_flight(at(950)), None);
+    }
+
+    #[test]
+    fn timed_original_idr_only_gets_extra_time_for_small_deltas() {
+        let mut flight = Flight::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for (seq, sent, ack) in [(1, 0, 300), (2, 400, 800)] {
+            flight.record(&frame(1, seq, false), at(sent));
+            let (delay, _) = flight.confirm(1, seq, at(ack)).unwrap();
+            flight.relay_delay(at(ack), delay, sent * 1000 + 50_000);
+        }
+        let mut idr = large(1, 3);
+        idr.flags = VIDEO_FLAG_KEYFRAME;
+        flight.record(&idr, at(850));
+        let tiny = frame(1, 4, false);
+        assert!(matches!(
+            flight.permit(&tiny, at(1750), None),
+            Permit::Wait(_)
+        ));
+        assert!(matches!(
+            flight.permit(
+                &large(1, 4),
+                at(1750),
+                Some(DetailFlight {
+                    rtt: Duration::from_millis(300),
+                    kbps: 0
+                })
+            ),
+            Permit::Wait(_)
+        ));
+        assert_eq!(
+            flight.permit(
+                &tiny,
+                at(1750),
+                Some(DetailFlight {
+                    rtt: Duration::from_millis(300),
+                    kbps: 0
+                })
+            ),
+            Permit::Send
+        );
+        assert_eq!(
+            flight.permit(
+                &tiny,
+                at(2300),
+                Some(DetailFlight {
+                    rtt: Duration::from_millis(300),
+                    kbps: 0
+                })
+            ),
+            Permit::Recover
+        );
     }
 
     #[test]
@@ -731,12 +980,12 @@ mod tests {
         flight.record(&key, t);
         let delta = frame(1, 3, false);
         assert!(matches!(
-            flight.permit(&delta, t + Duration::from_millis(330)),
+            flight.permit(&delta, t + Duration::from_millis(330), None),
             Permit::Wait(_)
         ));
         let done = t + Duration::from_millis(408);
         flight.confirm(1, 2, done);
-        assert_eq!(flight.permit(&delta, done), Permit::Send);
+        assert_eq!(flight.permit(&delta, done, None), Permit::Send);
     }
 
     #[test]
@@ -748,15 +997,40 @@ mod tests {
         flight.confirm(1, 42, t);
         flight.record(&frame(1, 43, false), t);
         assert_eq!(
-            flight.permit(&frame(1, 44, false), t + Duration::from_millis(550)),
+            flight.permit(&frame(1, 44, false), t + Duration::from_millis(550), None),
             Permit::Send
         );
         flight.record(&large(1, 44), t + Duration::from_millis(550));
         assert_eq!(
-            flight.permit(&frame(1, 45, false), t + Duration::from_secs(3)),
+            flight.permit(&frame(1, 45, false), t + Duration::from_secs(3), None),
             Permit::Send
         );
         assert_eq!(flight.confirm(1, 44, t + Duration::from_secs(3)), None);
+    }
+
+    #[tokio::test]
+    async fn original_relay_can_reset_a_cold_chain_before_the_first_echo() {
+        let (tx, mut rx) = channel();
+        tx.quality_sink()(1);
+        let path = VideoPath::Relay(2200);
+        assert_eq!(tx.relay_budget(path).max_bitrate_kbps, 100);
+        {
+            let mut state = tx.shared.state.lock().unwrap();
+            let t = Instant::now() - Duration::from_millis(1600);
+            // Even a tiny frame and no RTT floor must be bounded.
+            state.flight.record(&frame(1, 1, true), t);
+        }
+        assert!(tx.try_send(&frame(1, 2, false), true, path));
+        assert!(tx.try_send(&frame(2, 1, true), true, path));
+        assert_eq!(rx.recv().await.unwrap().frame.window_id, 2);
+        assert_eq!(tx.congestion_hint().await, 1);
+        assert!(tx.try_send(&frame(1, 3, true), true, path));
+        let fresh = rx.recv().await.unwrap();
+        assert!(fresh.reset_stream);
+        assert_eq!(fresh.frame.timestamp_us, 3);
+        assert!(rx.record_write(&fresh, path));
+        assert!(tx.try_send(&frame(1, 4, false), true, path));
+        assert_eq!(rx.recv().await.unwrap().frame.timestamp_us, 4);
     }
 
     #[tokio::test]
