@@ -363,7 +363,15 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         return normalizedEncodeDimensions(width: rawW, height: rawH, isPopover: isFloatingPopover)
     }
 
-    func effectiveTargetFPS(baseFPS: Int) -> Int {
+    /// Original quality can spend the full transport allowance. During a probe
+    /// the encoder may still be at 480 px while the bitrate is already rising.
+    private var originalRelayBitrate: Int? {
+        guard clientQuality.mode == .high, !isFloatingPopover, let budget = activeRelayBudget else { return nil }
+        let clientCap = clientQuality.maxBitrateKbps > 0 ? clientQuality.maxBitrateKbps : 9_500
+        return min(9_500, budget.maxBitrateKbps, clientCap) * 1_000
+    }
+
+    func effectiveTargetFPS(baseFPS: Int, encodedPixels: Int) -> Int {
         var tierCap: Int
         switch networkTier {
         case .lan:
@@ -394,7 +402,15 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         if clientQuality.maxFPS > 0 {
             tierCap = min(tierCap, max(activeRelayBudget == nil ? 15 : 6, clientQuality.maxFPS))
         }
-        if let budget = activeRelayBudget { return min(tierCap, budget.maxFPS) }
+        if let budget = activeRelayBudget {
+            if let bps = originalRelayBitrate, budget.maxLongEdge > 960, encodedPixels > 960 * 540 {
+                // Aim for 0.09 bits/pixel/frame on moving HD content. Limit the
+                // reduction to a quarter of the tier's fps and respect lower caps.
+                let detailFPS = Int((Double(bps) / (Double(encodedPixels) * 0.09)).rounded())
+                tierCap = min(tierCap, max(15, budget.maxFPS * 3 / 4, detailFPS))
+            }
+            return min(tierCap, budget.maxFPS)
+        }
         return max(15, tierCap)
     }
 
@@ -441,7 +457,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         self.expectedCaptureHeight = encH
         try activateEncoder(width: Int32(encW), height: Int32(encH), fps: fps)
 
-        let effFPS = effectiveTargetFPS(baseFPS: fps)
+        let effFPS = effectiveTargetFPS(baseFPS: fps, encodedPixels: encW * encH)
         let useBGRA = isFloatingPopover && !isNativeMenuPopover
         let config = SCStreamConfiguration()
         config.width = encW
@@ -579,7 +595,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         self.expectedCaptureHeight = encH
         try activateEncoder(width: Int32(encW), height: Int32(encH), fps: fps)
 
-        let effFPS = effectiveTargetFPS(baseFPS: fps)
+        let effFPS = effectiveTargetFPS(baseFPS: fps, encodedPixels: encW * encH)
         let config = SCStreamConfiguration()
         config.width = encW
         config.height = encH
@@ -682,6 +698,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         self.forceNextKeyframe = true
         cfg.width = encW
         cfg.height = encH
+        if originalRelayBitrate != nil {
+            // A window resize can change the detail cap without a new budget.
+            let effFPS = effectiveTargetFPS(baseFPS: fps, encodedPixels: encW * encH)
+            cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(effFPS))
+        }
         self.invalidateAllEncoders()
         do {
             try activateEncoder(width: Int32(encW), height: Int32(encH), fps: fps)
@@ -854,11 +875,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     private func reconcileLiveStreamParameters() {
-        let effFPS = effectiveTargetFPS(baseFPS: currentFPS)
+        let (encW, encH) = effectiveEncodeDimensions(for: lastTrackedSize)
+        let effFPS = effectiveTargetFPS(baseFPS: currentFPS, encodedPixels: encW * encH)
         let interval = CMTime(value: 1, timescale: CMTimeScale(effFPS))
         let fpsChanged = currentConfig?.minimumFrameInterval != interval
         if fpsChanged { currentConfig?.minimumFrameInterval = interval }
-        let (encW, encH) = effectiveEncodeDimensions(for: lastTrackedSize)
         // Compare capture dimensions and requested codec. A trimmed menu or a
         // working H.264 fallback must survive a bitrate-only update.
         let dimsOrCodecChanged =
@@ -889,7 +910,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         captureQueue.async { [weak self] in
             guard let self, self.currentFPS != clamped else { return }
             self.currentFPS = clamped
-            let effFPS = self.effectiveTargetFPS(baseFPS: clamped)
+            let effFPS = self.effectiveTargetFPS(
+                baseFPS: clamped, encodedPixels: self.expectedCaptureWidth * self.expectedCaptureHeight
+            )
             guard let stream = self.stream, let cfg = self.currentConfig else { return }
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(effFPS))
             if let session = self.compressionSession, self.activeEncoderWidth > 0, self.activeEncoderHeight > 0 {
@@ -911,9 +934,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         } else {
             1.6
         }
+        let peakCap = originalRelayBitrate.map { $0 / 8 } ?? activeRelayBudget.map { $0.maxBitrateKbps * 125 }
         let peakBytesPerSec = min(
             max(activeRelayBudget == nil ? 50_000 : 12_500, Int(Double(targetBitrate) / 8.0 * burstMultiplier)),
-            activeRelayBudget.map { $0.maxBitrateKbps * 125 } ?? Int.max
+            peakCap ?? Int.max
         )
         let dataRateLimits = [peakBytesPerSec as CFNumber, 1 as CFNumber] as CFArray
         let fpsStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
@@ -926,6 +950,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     func computeTargetBitrate(width: Int32, height: Int32, fps: Int) -> Int {
+        if let bps = originalRelayBitrate { return bps }
         let pixels = Int(width) * Int(height)
         let fpsFactor = 0.25 + 0.75 * (Double(max(20, min(60, fps))) / 60.0)
         var bps: Int
@@ -1140,7 +1165,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     private func activateEncoder(width: Int32, height: Int32, fps: Int, forceH264: Bool = false) throws {
-        let effFPS = effectiveTargetFPS(baseFPS: fps)
+        let effFPS = effectiveTargetFPS(baseFPS: fps, encodedPixels: Int(width) * Int(height))
         // Always prefer universally-compatible H.264 for compact floating popovers/context menus so small
         // menu dimensions never hit hardware HEVC minimum-dimension quirks on Apple Silicon or mobile decoders.
         let wantHEVC = !forceH264 && prefersHEVC
@@ -1635,7 +1660,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             let now = ProcessInfo.processInfo.systemUptime
             let size = CMVideoFormatDescriptionGetDimensions(formatDesc)
             if isKeyframe {
-                let fps = effectiveTargetFPS(baseFPS: currentFPS)
+                let fps = effectiveTargetFPS(baseFPS: currentFPS, encodedPixels: Int(size.width) * Int(size.height))
                 let kbps = computeTargetBitrate(width: size.width, height: size.height, fps: fps) / 1000
                 OpenUULogger.shared.info("CAPTURE", "relay IDR encoded=\(size.width)x\(size.height) fps_cap=\(fps) target_kbps=\(kbps) bytes=\(annexB.count) rtt_ms=\(linkRTTMs)")
             }
@@ -1647,7 +1672,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             if duration >= 5 {
                 let fps = Int((Double(relayStatsFrames) / duration).rounded())
                 let kbps = Int(Double(relayStatsBytes) * 0.008 / duration)
-                OpenUULogger.shared.info("CAPTURE", "relay encoded=\(size.width)x\(size.height) fps=\(fps) kbps=\(kbps) idr_count=\(relayStatsIDRs) interval_ms=\(Int(duration * 1000))")
+                let cap = effectiveTargetFPS(baseFPS: currentFPS, encodedPixels: Int(size.width) * Int(size.height))
+                let target = computeTargetBitrate(width: size.width, height: size.height, fps: cap) / 1000
+                OpenUULogger.shared.info("CAPTURE", "relay encoded=\(size.width)x\(size.height) fps=\(fps) kbps=\(kbps) idr_count=\(relayStatsIDRs) interval_ms=\(Int(duration * 1000)) quality=\(clientQuality.mode) fps_cap=\(cap) target_kbps=\(target) relay_cap_kbps=\(activeRelayBudget?.maxBitrateKbps ?? 0)")
                 relayStatsStart = now
                 relayStatsFrames = 0
                 relayStatsBytes = 0

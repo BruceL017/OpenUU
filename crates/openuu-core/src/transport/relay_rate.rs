@@ -1,6 +1,6 @@
 //! The receiver measures media delivery. Only the host sets encoder limits.
 //! All time and inputs are explicit so path changes can be tested without I/O.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 /// Per active window. All zeros release the transport limit on a direct path.
@@ -34,6 +34,56 @@ const NARROW: usize = 3; // 500 kbps
 const IDLE: Duration = Duration::from_secs(2);
 const PROBE_BACKOFF: Duration = Duration::from_secs(12);
 
+/// One second of matched frame echoes. At 6 fps a single poll often has
+/// no frame, and a small delta may never yield a packet-train estimate.
+/// Only use this as evidence of keeping up, not as a capacity estimate.
+#[derive(Default)]
+struct FrameProgress(VecDeque<(Instant, u32, usize)>);
+
+impl FrameProgress {
+    fn record(&mut self, now: Instant, delay: Duration, bytes: usize) {
+        if self.0.len() == 96 {
+            self.0.pop_front();
+        }
+        self.0.push_back((now, delay.as_millis() as u32, bytes));
+    }
+
+    fn steady_kbps(&mut self, now: Instant, floor: u32, fps: u32) -> Option<u32> {
+        self.0
+            .retain(|(at, _, _)| now.saturating_duration_since(*at) <= Duration::from_secs(1));
+        let &(last, delay, _) = self.0.back()?;
+        if self.0.len() < 4
+            || now.saturating_duration_since(last)
+                > Duration::from_millis((2000 / u64::from(fps)).max(RELAY_POLL_MS))
+            || last.saturating_duration_since(self.0.front()?.0) < Duration::from_millis(550)
+            || delay > floor.saturating_add(100).max(350)
+        {
+            return None;
+        }
+        // Compare the best round trip in each half to tolerate ACK
+        // batching, but reject growing queues and a late tail.
+        let mut first = u32::MAX;
+        let mut second = u32::MAX;
+        let mut bytes = 0u64;
+        let mut largest = 0;
+        for &(at, ms, size) in &self.0 {
+            if now.saturating_duration_since(at) > Duration::from_millis(500) {
+                first = first.min(ms);
+            } else {
+                second = second.min(ms);
+            }
+            bytes += size as u64;
+            largest = largest.max(size as u64);
+        }
+        // Discount the largest delta too. A single screen change on an
+        // otherwise idle desktop is not a reason to keep probing.
+        (second <= first.saturating_add(32)
+            && second <= floor.saturating_add(65).max(180)
+            && delay <= first.saturating_add(95))
+        .then_some(((bytes - largest) * 8 / 1000) as u32)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct RelayRate {
     windows: HashMap<u32, Instant>,
@@ -42,6 +92,7 @@ pub(super) struct RelayRate {
     last_report: Option<Instant>,
     last_quick_delivery: Option<Instant>,
     last_delivery: Option<Instant>,
+    progress: FrameProgress,
     pending_kbps: Option<u32>,
     estimate: u32,
     tier: usize,
@@ -88,7 +139,8 @@ impl RelayRate {
         self.emergency = true;
     }
 
-    pub fn delivered(&mut self, now: Instant, delay: Duration) {
+    pub fn delivered(&mut self, now: Instant, delay: Duration, bytes: usize) {
+        self.progress.record(now, delay, bytes);
         self.last_delivery = Some(now);
         let limit = self.floor.saturating_add(65).clamp(180, 350);
         if delay <= Duration::from_millis(u64::from(limit)) {
@@ -190,8 +242,19 @@ impl RelayRate {
         }
     }
 
-    fn probe_next(&mut self, now: Instant, dt: u64, bytes: u64) {
-        if dt == 0 || bytes * 8 < dt * u64::from(TIERS[self.tier].3) / 2 {
+    // During a bitrate-only probe the encoder is still working with the
+    // *old* pixel count. A 480px HEVC stream may not use 500 kbps even
+    // on moving content. Don't demand that it do so before resizing.
+    fn has_demand(&self, delivered_kbps: u32) -> bool {
+        let current = TIERS[self.tier].3;
+        let original = self
+            .probe_edge
+            .and_then(|edge| TIERS.iter().find(|t| t.1 == edge).map(|t| t.3));
+        delivered_kbps >= original.unwrap_or(current).min(current) / 4
+    }
+
+    fn probe_next(&mut self, now: Instant, dt: u64, bytes: u64, confirmed: bool) {
+        if !confirmed && (dt == 0 || bytes * 8 < dt * u64::from(TIERS[self.tier].3) / 2) {
             // At 6 fps every fourth 125 ms poll is empty.
             if bytes > 0
                 || !self
@@ -206,12 +269,19 @@ impl RelayRate {
         let start = *self.busy_since.get_or_insert(now);
         // After a proven fast route drains, tiny frames may give no
         // measurement at all. Resume one step per second up to 500 kbps
-        // without changing resolution. A cold or measured link waits longer.
-        let dwell = if self.recovering { 1 } else { 2 };
-        let retry = if self.tier < NARROW { dwell } else { 4 };
+        // without changing resolution. Older peers without echoes wait longer.
+        let dwell = if self.recovering || confirmed { 1 } else { 2 };
+        let retry = if self.tier < NARROW {
+            dwell
+        } else if confirmed {
+            2
+        } else {
+            4
+        };
         // Permit one small probe out of the emergency tier when the
         // receiver keeps up again. Keep the full backoff on higher tiers.
-        let backoff = if self.tier == 0 && self.drained(now) {
+        let backoff = if (self.tier == 0 || (confirmed && self.tier < NARROW)) && self.drained(now)
+        {
             Duration::from_secs(3)
         } else {
             PROBE_BACKOFF
@@ -226,8 +296,8 @@ impl RelayRate {
         {
             return;
         }
-        let old_edge =
-            (self.tier < NARROW).then_some(self.probe_edge.unwrap_or(TIERS[self.tier].1));
+        let old_edge = (self.tier < NARROW || confirmed)
+            .then_some(self.probe_edge.unwrap_or(TIERS[self.tier].1));
         self.change(now, self.tier + 1);
         self.probe_edge = old_edge;
     }
@@ -290,7 +360,11 @@ impl RelayRate {
         // The transport RTT can remain inflated for seconds after the
         // backlog drains. Recent full-frame round trips are fresher evidence
         // for resuming low-rate probes. A new writer stall always wins.
-        let drained = self.drained(now);
+        let delivered_kbps = self
+            .progress
+            .steady_kbps(now, self.floor, TIERS[self.tier].2);
+        let keeping_up = delivered_kbps.is_some() && !lost && !emergency;
+        let drained = self.drained(now) || keeping_up;
         let elevated = !drained && over >= 35.max(self.floor / 3);
         let changed_ago = self
             .last_change
@@ -336,6 +410,7 @@ impl RelayRate {
                 && over >= 320.max(self.floor / 2)
                 && growth >= 40);
         if severe {
+            self.progress = FrameProgress::default();
             self.last_quick_delivery = None;
             self.recovering |= self.tier >= START && self.estimate >= TIERS[START].0;
             self.last_report = None;
@@ -362,8 +437,19 @@ impl RelayRate {
                 && over <= 12
                 && self.tier < START
                 && self.estimate * 2 >= TIERS[self.tier].3;
+            // Short ACK-clocked trains can underestimate throughput.
+            // Avoid immediately undoing a successful probe when the
+            // measured path still has a margin over the new bitrate.
             if sample.is_some() {
-                self.apply_delivery(now, recent, elevated, steady_long_path, changed_ago);
+                if keeping_up
+                    && self.estimate >= TIERS[self.tier].3 * 11 / 10
+                    && self.estimate < TIERS[self.tier].0
+                {
+                    self.lower = 0;
+                    self.higher = 0;
+                } else {
+                    self.apply_delivery(now, recent, elevated, steady_long_path, changed_ago);
+                }
             }
             // Tiny frame trains can underestimate a healthy route. Probe
             // only if reports stopped or the next bitrate has headroom.
@@ -383,23 +469,60 @@ impl RelayRate {
                 && sample.is_none()
                 && !too_slow
                 && (self.tier >= NARROW || drained || over <= 12);
-            if !silent && !elevated && (no_report || headroom) && self.tier + 1 < TIERS.len() {
-                self.probe_next(now, dt, bytes);
+            let confirmed = keeping_up && self.has_demand(delivered_kbps.unwrap_or_default());
+            // The jump to 1080p costs a large IDR and another 1.6 Mbps.
+            // Require the normal two capacity reports for that jump.
+            let measured_room = self.tier >= START
+                && self.tier + 1 < TIERS.len()
+                && (recent || sample.is_some())
+                && self.estimate >= TIERS[self.tier + 1].3 * 12 / 10;
+            let probe = if self.last_delivery.is_some() {
+                confirmed && TIERS[self.tier].1 < 1600 && (no_report || headroom || measured_room)
+            } else {
+                no_report || headroom
+            };
+            if !silent
+                && !lost
+                && !elevated
+                && probe
+                && self.tier + 1 < TIERS.len()
+                && (self.tier < NARROW || self.probe_edge.is_none())
+            {
+                self.probe_next(now, dt, bytes, confirmed);
             } else {
                 self.busy_since = None;
             }
         }
         // Probing at a new resolution would spend the extra capacity on an
         // IDR before we even know whether the higher bitrate is sustainable.
-        if !elevated
+        let measured = (recent || sample.is_some()) && self.estimate >= TIERS[self.tier].0;
+        let proven = self.tier >= NARROW
+            && keeping_up
+            && self.has_demand(delivered_kbps.unwrap_or_default());
+        let ready = proven || (measured && (self.last_delivery.is_none() || keeping_up));
+        let hold = if proven && self.tier < START {
+            1250
+        } else {
+            2000
+        };
+        if self.probe_edge.is_some()
+            && !elevated
             && self.lower == 0
-            && (recent || sample.is_some())
-            && self.estimate >= TIERS[self.tier].0
+            && ready
             && self
                 .last_change
-                .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(2))
+                .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_millis(hold))
         {
+            // Releasing the size limit causes a fresh IDR. Give it the
+            // same RTT grace as a measured format change. An actual
+            // delivery stall still overrides this cooldown immediately.
+            if self.probe_edge != Some(TIERS[self.tier].1) {
+                self.last_change = Some(now);
+            }
             self.probe_edge = None;
+            if proven {
+                self.failed_probe = None;
+            }
         }
         let kbps = (TIERS[self.tier].3 / self.windows.len().max(1) as u32).max(TIERS[0].3);
         let &(_, max_long_edge, max_fps, _) = TIERS.iter().rev().find(|t| t.3 <= kbps).unwrap();
@@ -616,6 +739,7 @@ mod tests {
             p.rate.delivered(
                 p.start + Duration::from_millis(t),
                 Duration::from_millis(105),
+                1800,
             );
             assert_eq!(p.frame(t, 270, 0).max_bitrate_kbps, 100);
         }
@@ -627,7 +751,7 @@ mod tests {
     #[test]
     fn a_force_closed_receiver_never_triggers_a_blind_upgrade() {
         let mut p = Path::new();
-        p.rate.delivered(p.start, Duration::from_millis(90));
+        p.rate.delivered(p.start, Duration::from_millis(90), 1800);
         p.rate.emergency();
         for t in (125..20_000).step_by(125) {
             assert_eq!(p.frame(t, 80, 0).max_bitrate_kbps, 100);
@@ -636,10 +760,137 @@ mod tests {
             p.rate.delivered(
                 p.start + Duration::from_millis(t),
                 Duration::from_millis(80),
+                1800,
             );
             p.frame(t, 80, 0);
         }
         assert_eq!(p.frame(22_125, 80, 0).max_bitrate_kbps, 175);
+    }
+
+    #[test]
+    fn uneven_video_on_a_jittery_relay_recovers_without_packet_trains() {
+        let mut p = Path::new();
+        p.rate.emergency();
+        let mut budget = p.frame(125, 330, 0);
+        assert_eq!(budget.max_long_edge, 480);
+        let mut first_probe = None;
+        for i in 2..=96 {
+            let now = p.start + Duration::from_millis(i * RELAY_POLL_MS);
+            // Six frames per second. Alternate large and small deltas, with
+            // no packet train long enough to produce a capacity report.
+            if i % 4 != 0 {
+                let bytes = budget.max_bitrate_kbps as usize * [0, 20, 4, 18][i as usize % 4];
+                p.rate.submitted(now, 1, bytes, false);
+                p.rate
+                    .delivered(now, Duration::from_millis(155 + (i % 3) * 11), bytes);
+            }
+            budget = p.rate.poll(now, Some([290, 350, 403, 312][i as usize % 4]));
+            if budget.max_bitrate_kbps > 100 {
+                first_probe.get_or_insert(budget);
+            }
+        }
+        assert_eq!(first_probe.unwrap().max_long_edge, 480);
+        assert!(budget.max_long_edge >= 1280, "{budget:?}");
+        assert_eq!(p.rate.estimate(), 0);
+    }
+
+    #[test]
+    fn small_compressible_frames_can_finish_a_bitrate_only_probe() {
+        let mut p = Path::new();
+        p.rate.emergency();
+        let mut b = p.frame(125, 310, 0);
+        for i in 2..=64 {
+            let now = p.start + Duration::from_millis(i * RELAY_POLL_MS);
+            // Roughly 40 kbps at 480x270. Even after raising the cap,
+            // the low pixel count still limits the size of each delta.
+            if i % 4 != 0 {
+                p.rate.submitted(now, 1, 850, false);
+                p.rate.delivered(now, Duration::from_millis(120), 850);
+            }
+            b = p.rate.poll(now, Some(310));
+        }
+        assert_eq!(b.max_long_edge, 960);
+        assert_eq!(b.max_bitrate_kbps, 500);
+    }
+
+    #[test]
+    fn resizing_after_a_probe_allows_the_first_idr_to_drain() {
+        let mut p = Path::new();
+        p.rate.tier = NARROW;
+        p.rate.probe_edge = Some(480);
+        p.rate.last_change = Some(p.start);
+        for i in 1..=10 {
+            let now = p.start + Duration::from_millis(i * RELAY_POLL_MS);
+            p.rate.delivered(now, Duration::from_millis(105), 7500);
+            p.frame(i * RELAY_POLL_MS, 95, 0);
+        }
+        assert_eq!(p.rate.probe_edge, None);
+        p.rate
+            .submitted(p.start + Duration::from_millis(1260), 1, 18_432, true);
+        assert_eq!(p.frame(1650, 200, 0).max_long_edge, 960);
+        p.rate.emergency();
+        assert_eq!(p.frame(1775, 220, 0).max_long_edge, 480);
+    }
+
+    #[test]
+    fn five_megabit_reports_do_not_trigger_repeated_1080p_probes() {
+        let mut p = Path::new();
+        for i in 1..=160 {
+            let now = p.start + Duration::from_millis(i * RELAY_POLL_MS);
+            p.rate.delivered(now, Duration::from_millis(96), 38_000);
+            let b = p.frame(i * RELAY_POLL_MS, 90, if i % 3 == 0 { 5400 } else { 0 });
+            if i >= 6 {
+                assert_eq!((b.max_long_edge, b.max_bitrate_kbps), (1600, 2700));
+            }
+        }
+    }
+
+    #[test]
+    fn sustained_frame_echoes_use_headroom_between_measured_tiers() {
+        let mut p = Path::new();
+        for i in 1..=80 {
+            let now = p.start + Duration::from_millis(i * RELAY_POLL_MS);
+            p.rate.delivered(now, Duration::from_millis(95), 15_000);
+            let b = p.frame(i * RELAY_POLL_MS, 90, if i % 3 == 0 { 1900 } else { 0 });
+            if i > 24 {
+                assert_eq!(b.max_bitrate_kbps, 1500);
+            }
+        }
+        // No collection of old confirmations may mask a new stall.
+        p.rate.emergency();
+        assert_eq!(p.frame(10_125, 90, 5000).max_bitrate_kbps, 100);
+        for i in 82..120 {
+            assert_eq!(p.frame(i * RELAY_POLL_MS, 90, 0).max_bitrate_kbps, 100);
+        }
+    }
+
+    #[test]
+    fn idle_delta_frames_and_a_single_large_burst_do_not_probe() {
+        let mut p = Path::new();
+        p.rate.emergency();
+        for i in 1..=120 {
+            let now = p.start + Duration::from_millis(i * RELAY_POLL_MS);
+            let bytes = if i == 30 { 18_000 } else { 90 };
+            p.rate.delivered(now, Duration::from_millis(95), bytes);
+            assert_eq!(p.frame(i * RELAY_POLL_MS, 90, 0).max_bitrate_kbps, 100);
+        }
+    }
+
+    #[test]
+    fn rising_echo_delay_or_a_single_ack_batch_is_not_steady_delivery() {
+        let start = Instant::now();
+        let mut rising = FrameProgress::default();
+        let mut burst = FrameProgress::default();
+        for i in 0..=8 {
+            let now = start + Duration::from_millis(i * RELAY_POLL_MS);
+            rising.record(now, Duration::from_millis(75 + i * 12), 12_000);
+            burst.record(start, Duration::from_millis(85), 12_000);
+        }
+        assert_eq!(
+            rising.steady_kbps(start + Duration::from_secs(1), 80, 6),
+            None
+        );
+        assert_eq!(burst.steady_kbps(start, 80, 6), None);
     }
 
     #[test]

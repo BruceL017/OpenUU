@@ -229,8 +229,8 @@ impl Sender {
             state.rate.report(report.estimated_kbps);
             if let Some(pts) = report.received_timestamp_us {
                 let now = Instant::now();
-                if let Some(delay) = state.flight.confirm(report.window_id, pts, now) {
-                    state.rate.delivered(now, delay);
+                if let Some((delay, bytes)) = state.flight.confirm(report.window_id, pts, now) {
+                    state.rate.delivered(now, delay, bytes);
                     shared.progress.notify_one();
                 }
             }
@@ -443,7 +443,7 @@ mod tests {
         assert_eq!(flight.permit(&large(1, 91), at(40)), Permit::Send);
         assert_eq!(
             flight.confirm(1, 0, at(80)),
-            Some(Duration::from_millis(70))
+            Some((Duration::from_millis(70), 18 * 1024))
         );
         assert_eq!(flight.confirm(1, 90, at(85)), None);
         assert_eq!(flight.permit(&large(1, 1), at(200)), Permit::Send);
@@ -453,7 +453,7 @@ mod tests {
         ));
         assert_eq!(
             flight.confirm(2, 90, at(215)),
-            Some(Duration::from_millis(215))
+            Some((Duration::from_millis(215), 18 * 1024))
         );
         assert_eq!(flight.permit(&large(2, 91), at(220)), Permit::Send);
     }
@@ -464,7 +464,10 @@ mod tests {
         let now = Instant::now();
         let t = now + Duration::from_millis(80);
         flight.record(&frame(1, 1, true), now);
-        flight.confirm(1, 1, t);
+        assert_eq!(
+            flight.confirm(1, 1, t),
+            Some((Duration::from_millis(80), 0))
+        );
         let mut key = frame(1, 2, true);
         key.payload = vec![0; 20 * 1024].into();
         flight.record(&key, t);

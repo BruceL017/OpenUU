@@ -50,14 +50,18 @@ impl Flight {
         });
     }
 
-    pub fn confirm(&mut self, window: u32, pts: u64, now: Instant) -> Option<Duration> {
+    pub fn confirm(&mut self, window: u32, pts: u64, now: Instant) -> Option<(Duration, usize)> {
         // Each window uses an ordered QUIC stream. Match by equality, never
         // ordering: a new encoder can restart its timestamps at zero.
         let index = self
             .sent
             .iter()
             .position(|f| f.window == window && f.pts == pts)?;
-        let delay = now.saturating_duration_since(self.sent[index].at);
+        let frame = &self.sent[index];
+        let delay = now.saturating_duration_since(frame.at);
+        // Only count the matched delta. An IDR or a delayed cumulative
+        // acknowledgement must not look like sustained encoder demand.
+        let bytes = if frame.key { 0 } else { frame.bytes };
         self.last_ack = Some(now);
         self.floor = Some(self.floor.map_or(delay, |old| old.min(delay)));
         let mut left = index + 1;
@@ -66,7 +70,7 @@ impl Flight {
             left = left.saturating_sub(1);
             keep
         });
-        Some(delay)
+        Some((delay, bytes))
     }
 
     pub fn permit(&mut self, frame: &VideoFrame, now: Instant) -> Permit {

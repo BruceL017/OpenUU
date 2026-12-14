@@ -4,6 +4,26 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.11.1-exp.3] - 2026-12-13
+
+### English
+
+This opt-in Beta improves picture quality when a relay connection recovers. The stable channel stays on v0.11.0.
+
+- Native hosts use recent frame acknowledgements to detect spare bandwidth even when video frames are small or uneven. They try a higher bitrate before increasing resolution and still pause new video if frames start backing up.
+- On macOS, Original quality gives each HD frame more detail by using the available bitrate and reducing frame rate when needed. The actual resolution still depends on the connection. For Android controlling a Mac, update the Mac first. The exp.2 Android client already supports frame acknowledgements.
+- A sudden bandwidth drop on a long-delay route can still cause visible pauses. In three local relay simulations with 72 ms of added round-trip delay, video budgets returned to at least 720p within 8–9.4 seconds after the limit returned from 300 kbps to 5 Mbps. Live mobile results can vary.
+- End active sessions before installing. Android retains build number 1101. Check for exp.3 in the app after installing the APK. The macOS builds are development-signed and unnotarized. iOS and HarmonyOS require signing. The web client is a standalone ZIP. Verify downloads against SHA256SUMS.txt.
+
+### 简体中文
+
+本次为自愿安装的 Beta 测试版，重点改善中转带宽恢复后的画面清晰度。稳定通道仍为 v0.11.0。
+
+- 原生被控端根据近期收帧确认判断带宽余量，小帧或帧大小不均时也能尝试提速。先提高码率，再提高分辨率，出现视频积压时仍会暂停追加视频。
+- macOS 的「原画」模式优先给高清画面分配可用码率，必要时适当降低帧率，保留更多单帧细节。实际分辨率仍取决于网络。用安卓控制 Mac 时建议优先更新 Mac，安卓 exp.2 已支持逐帧确认。
+- 高延迟链路突然降速时仍可能明显卡顿。三轮本地中转模拟中，额外往返延迟为 72 毫秒，限速从 300 kbps 恢复到 5 Mbps 后，视频预算在 8–9.4 秒内回到至少 720p。移动网络的实际表现会有差异。
+- 请在远控会话结束后安装。Android 沿用构建号 1101，手动安装 APK 后可在应用内确认 exp.3。macOS 使用开发证书签名，未公证。iOS 和鸿蒙安装包需要自行签名。网页端提供独立 ZIP。请对照 SHA256SUMS.txt 核验下载文件。
+
 ## [v0.11.1-exp.2] - 2026-12-13
 
 ### English
