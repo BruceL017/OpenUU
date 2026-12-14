@@ -32,7 +32,12 @@
   <a href="#从源码构建">源码构建</a>
 </p>
 
-<br />
+> [!IMPORTANT]
+> **官方渠道与防骗声明（[#66](https://github.com/onekb/OpenUU/issues/66)）**
+> - **开源仓库**：[https://github.com/onekb/OpenUU](https://github.com/onekb/OpenUU) · **官方网站**：[https://openuu.1kb.ren/](https://openuu.1kb.ren/)
+> - **唯一联络方式**：仅支持 [GitHub Issues](https://github.com/onekb/OpenUU/issues)
+> - **官方交流群**：群组信息仅可在从官网下载的桌面客户端内的 **「加入群聊」** 入口获取，这才是正确的官方群与群主。
+> - **防骗提醒**：本项目**从未在苹果 Apple App Store 上架过**，谨防上当受骗。除上述官方渠道外，其他任何应用、网站、账号及群组与本项目皆无关系。
 
 <p align="center">
   <img src="./docs/images/single-window-zh.png" alt="OpenUU 窗口独立远程：其他电脑上的软件与本地窗口并排摆在同一块屏幕上" width="100%" />
@@ -362,8 +367,9 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 ## 交流群与官方公告
 
+- **官方渠道与防骗声明**：官方开源地址为 [github.com/onekb/OpenUU](https://github.com/onekb/OpenUU)，唯一官网为 [openuu.1kb.ren](https://openuu.1kb.ren/)，联络方式仅支持 [GitHub Issues](https://github.com/onekb/OpenUU/issues)。本项目**从未在苹果 App Store 上架过**，谨防上当受骗；除官方渠道外，其他与本项目皆无关系。
 - **应用内公告**：自 `v0.10.0` 起，macOS 与 Windows 桌面端支持应用内官方 Markdown 公告，及时同步版本动态、服务通知与使用技巧。
-- **加入交流群**：本 README 不直接放置二维码；如需加入微信 / WhatsApp 交流群，请打开 OpenUU 桌面端（macOS / Windows），直接点击**界面左下角的「交流群 / 加入群聊」入口**即可获取最新入群方式。
+- **加入交流群**：本 README 不直接放置二维码；请前往 [官网](https://openuu.1kb.ren/) 下载桌面客户端（macOS / Windows），通过客户端界面左下角的 **「加入群聊」** 入口获取群组信息，这才是正确的官方群与群主。
 
 ---
 

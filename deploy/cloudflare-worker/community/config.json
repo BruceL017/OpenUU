@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "refresh_interval_sec": 1800,
-  "updated_at": "2026-12-09T13:34:00Z",
+  "updated_at": "2026-12-14T02:36:00Z",
   "locales": {
     "zh-Hans": {
       "group_chat": {
@@ -30,6 +30,17 @@
         "entry_title": "公告",
         "entry_image_path": "",
         "items": [
+          {
+            "id": "2026-12-14-official-channels-anti-fraud-zh",
+            "title": "【重要声明】OpenUU 官方渠道与防骗提醒（从未上架 Apple App Store）",
+            "summary": "本项目从未在苹果 App Store 上架过，唯一官网为 openuu.1kb.ren，联络仅支持 GitHub Issues，官方群请通过桌面客户端内「加入群聊」获取，谨防上当受骗。",
+            "body": "### OpenUU 官方渠道与防骗声明\n\n近期发现存在假冒本项目的渠道及应用，为保障用户权益与信息安全，特此声明：\n\n1. **官方开源地址**：https://github.com/onekb/OpenUU\n2. **唯一官方网站**：https://openuu.1kb.ren/\n3. **唯一联络与反馈方式**：https://github.com/onekb/OpenUU/issues\n4. **官方交流群获取方式**：群组信息仅可在从官网下载的桌面客户端左下角 **「加入群聊」** 入口中获取，该入口对应的才是真正的官方群与群主。\n5. **重要防骗提醒**：本项目**从未在苹果 Apple App Store 上架过**任何应用。凡在 App Store 或其他非官方渠道出现的同名、近似名称软件均为假冒，请勿下载或付费，谨防上当受骗。\n\n除上述官方渠道外，其他任何网站、应用商店上架软件、社交账号、收费服务及群组均与本项目皆无关系。请大家注意甄别，切勿轻信非官方信息。",
+            "image_path": "",
+            "link_label": "查看 GitHub 置顶声明 (#66)",
+            "link_url": "https://github.com/onekb/OpenUU/issues/66",
+            "published_at": "2026-12-14T02:36:00Z",
+            "pinned": true
+          },
           {
             "id": "2026-12-09-v0105-mode-c-lan-zh",
             "title": "v0.10.5 调整预告：「方案C：虚拟副屏隔离」将限制为仅局域网可用",
@@ -94,6 +105,17 @@
         "entry_image_path": "",
         "items": [
           {
+            "id": "2026-12-14-official-channels-anti-fraud-zh-hant",
+            "title": "【重要聲明】OpenUU 官方管道與防詐騙提醒（從未上架 Apple App Store）",
+            "summary": "本專案從未在蘋果 App Store 上架過，唯一官網為 openuu.1kb.ren，聯絡僅支援 GitHub Issues，官方群組請透過桌面用戶端內「加入群組」取得，謹防受騙。",
+            "body": "### OpenUU 官方管道與防詐騙聲明\n\n近期發現存在假冒本專案的管道與應用程式，為保障使用者權益與資訊安全，特此聲明：\n\n1. **官方開源位址**：https://github.com/onekb/OpenUU\n2. **唯一官方網站**：https://openuu.1kb.ren/\n3. **唯一聯絡與回饋方式**：https://github.com/onekb/OpenUU/issues\n4. **官方交流群取得方式**：群組資訊僅可在從官網下載的桌面用戶端左下角 **「加入群組」** 入口中取得，該入口對應的才是真正的官方群組與群主。\n5. **重要防詐騙提醒**：本專案**從未在蘋果 Apple App Store 上架過**任何應用程式。凡在 App Store 或其他非官方管道出現的同名、近似名稱軟體皆為假冒，請勿下載或付費，謹防上當受騙。\n\n除上述官方管道外，其他任何網站、應用商店上架軟體、社群帳號、收費服務及群組皆與本專案無關。請大家注意甄別，切勿輕信非官方資訊。",
+            "image_path": "",
+            "link_label": "查看 GitHub 置頂聲明 (#66)",
+            "link_url": "https://github.com/onekb/OpenUU/issues/66",
+            "published_at": "2026-12-14T02:36:00Z",
+            "pinned": true
+          },
+          {
             "id": "2026-12-09-v0105-mode-c-lan-zh-hant",
             "title": "v0.10.5 調整預告：「方案C：虛擬副螢幕隔離」將限制為僅區域網路可用",
             "summary": "為防範異地背景隱蔽控機風險，自 v0.10.5 起，虛擬副螢幕隔離及後續熄屏、防窺功能將僅支援實體區域網路直連。",
@@ -145,6 +167,17 @@
         "entry_title": "Announcements",
         "entry_image_path": "",
         "items": [
+          {
+            "id": "2026-12-14-official-channels-anti-fraud-en",
+            "title": "[Important Notice] Official Channels & Anti-Fraud Warning (Never on Apple App Store)",
+            "summary": "OpenUU has NEVER been published on the Apple App Store. Official website: openuu.1kb.ren; contact via GitHub Issues only; official groups via in-app desktop Community entry only.",
+            "body": "### Official Channels & Anti-Fraud Notice\n\nTo protect users from impersonation and scam apps, please verify that you access OpenUU exclusively through our official channels:\n\n1. **Open-Source Repository**: https://github.com/onekb/OpenUU\n2. **Official Website**: https://openuu.1kb.ren/\n3. **Only Contact & Issue Channel**: https://github.com/onekb/OpenUU/issues\n4. **Official Community Groups**: Group information is only available inside the official desktop client downloaded from our website (via the bottom-left **Community / Join Group Chat** entry). Only the group and group owner reached from inside the official desktop app are authentic.\n5. **App Store Scam Warning**: OpenUU has **NEVER been published on the Apple App Store**. Any app on the App Store claiming to be OpenUU is unauthorized and fraudulent — beware of scams and do not download or pay for it.\n\nApart from the official channels above, no other websites, app store listings, accounts, paid services, or groups have any affiliation with OpenUU.",
+            "image_path": "",
+            "link_label": "View Official Notice (#66)",
+            "link_url": "https://github.com/onekb/OpenUU/issues/66",
+            "published_at": "2026-12-14T02:36:00Z",
+            "pinned": true
+          },
           {
             "id": "2026-12-09-v0105-mode-c-lan-en",
             "title": "v0.10.5 Notice: \"Mode C: Virtual Display Isolation\" Will Be Restricted to LAN",

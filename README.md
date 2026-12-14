@@ -32,7 +32,12 @@
   <a href="#build-from-source">Build</a>
 </p>
 
-<br />
+> [!IMPORTANT]
+> **Official Channels & Anti-Fraud Notice ([#66](https://github.com/onekb/OpenUU/issues/66))**
+> - **Open-Source Repository**: [https://github.com/onekb/OpenUU](https://github.com/onekb/OpenUU) · **Official Website**: [https://openuu.1kb.ren/](https://openuu.1kb.ren/)
+> - **Contact & Support**: Only via [GitHub Issues](https://github.com/onekb/OpenUU/issues)
+> - **Official Community Groups**: Only available via the **Community / Join Group Chat** entry inside the desktop client downloaded from the official website (the only authentic official group and group owner).
+> - **App Store Scam Warning**: OpenUU has **NEVER** been published on the Apple App Store. Beware of impersonation and scams — apart from the official channels above, no third-party listings, accounts, or groups have any affiliation with this project.
 
 <p align="center">
   <img src="./docs/images/single-window-en.png" alt="OpenUU Single-App Window Mode: remote apps from other machines sitting next to local windows" width="100%" />
@@ -362,8 +367,9 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 ## Community & Announcements
 
+- **Official Channels Only**: Repository ([github.com/onekb/OpenUU](https://github.com/onekb/OpenUU)), Website ([openuu.1kb.ren](https://openuu.1kb.ren/)), and Contact ([GitHub Issues](https://github.com/onekb/OpenUU/issues) only). OpenUU has **never** been listed on the Apple App Store — beware of fake apps and scams. Aside from official channels, all other platforms, accounts, or groups are unrelated to this project.
 - **In-App Announcements**: Starting with `v0.10.0`, the macOS and Windows desktop apps support built-in official Markdown announcements for release highlights, service notices, and tips.
-- **Join the User Group**: To keep QR codes out of the repository, please open the OpenUU desktop app (macOS / Windows) and click the **Community / Join Group** button in the **bottom-left corner** of the sidebar to get the latest WeChat / WhatsApp group entry.
+- **Join the Official Group**: To verify authenticity and keep QR codes out of the repository, download the desktop client from [openuu.1kb.ren](https://openuu.1kb.ren/) and click the **Community / Join Group** button in the **bottom-left corner** of the sidebar — only the group and group owner obtained there are official.
 
 ---
 
