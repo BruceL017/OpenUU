@@ -34,9 +34,22 @@
   <meta property="og:image" content="https://openuu.1kb.ren/assets/single-window-mode.webp" />
   <meta name="twitter:card" content="summary_large_image" />
 
-  <link rel="stylesheet" href="/styles.css?v=20261211-5" />
+  <link rel="stylesheet" href="/styles.css?v=20261214-1" />
 </head>
 <body>
+  <!-- ========================================================================
+       ANTI-FRAUD NOTICE STRIP (links to #official-notice)
+       ======================================================================== -->
+  <a href="#official-notice" class="notice-strip" data-i18n-aria="notice.strip_aria" aria-label="官方渠道与防骗声明">
+    <span class="notice-strip-inner">
+      <svg class="notice-strip-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z"/><path d="M12 8v4"/><path d="M12 16h.01"/>
+      </svg>
+      <span class="notice-strip-text" data-i18n-html="notice.strip">OpenUU <strong>从未上架苹果 App Store</strong>，商店内同名应用均非官方，谨防上当受骗</span>
+      <span class="notice-strip-cta" data-i18n="notice.strip_cta">认准官方渠道 ›</span>
+    </span>
+  </a>
+
   <!-- ========================================================================
        NAVBAR
        ======================================================================== -->
@@ -1253,8 +1266,14 @@
                 <span class="rec-tag" hidden data-i18n="dl.rec">适合当前设备</span>
               </div>
               <p class="dl-desc" data-i18n="dl.ios_desc">
-                用 iPhone 或 iPad 远程控制你的 Mac、Windows 或 Linux 电脑。暂未上架 App Store，提供未签名安装包，可用 AltStore / SideStore / Sideloadly 等工具安装。
+                用 iPhone 或 iPad 远程控制你的 Mac、Windows 或 Linux 电脑。提供未签名安装包（.ipa），可用 AltStore / SideStore / Sideloadly 等工具自行安装。
               </p>
+              <a href="#official-notice" class="dl-warn-note">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z"/><path d="M12 8v4"/><path d="M12 16h.01"/>
+                </svg>
+                <span data-i18n-html="dl.ios_warn">OpenUU <strong>从未上架过 App Store</strong>，商店里的任何同名应用都是仿冒，请勿下载或付费。</span>
+              </a>
             </div>
             <a
               data-dl-link="ios"
@@ -1363,7 +1382,7 @@
                 title="已在手机上浏览？点二维码直接打开公测页"
               >
                 <img
-                  src="/assets/harmonyos-beta-qr.png?v=20261211-5"
+                  src="/assets/harmonyos-beta-qr.png?v=20261214-1"
                   width="600"
                   height="600"
                   alt="OpenUU 鸿蒙版华为应用市场公测二维码"
@@ -1557,6 +1576,62 @@
           </details>
         </div>
 
+        <!-- Official channels & anti-fraud notice -->
+        <section class="official-card" id="official-notice" aria-labelledby="official-title" data-reveal>
+          <header class="official-head">
+            <span class="official-badge" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z"/><path d="m9 12 2 2 4-4"/>
+              </svg>
+            </span>
+            <div>
+              <h3 id="official-title" data-i18n="notice.title">官方渠道与防骗声明</h3>
+              <p data-i18n="notice.sub">请只通过以下渠道获取 OpenUU 及相关信息，保护好你的设备与财产安全。</p>
+            </div>
+          </header>
+
+          <div class="official-alert" role="note">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>
+            </svg>
+            <p data-i18n-html="notice.alert">OpenUU <strong>并未在苹果 App Store 上架过</strong>，谨防上当受骗。除下列官方渠道外，其他任何网站、应用、账号或群组均与本项目无关。</p>
+          </div>
+
+          <dl class="official-list">
+            <div class="official-row">
+              <dt data-i18n="notice.repo_label">开源地址</dt>
+              <dd>
+                <a href="https://github.com/onekb/OpenUU" target="_blank" rel="noopener noreferrer" class="official-link">github.com/onekb/OpenUU</a>
+              </dd>
+            </div>
+            <div class="official-row">
+              <dt data-i18n="notice.site_label">唯一官网</dt>
+              <dd>
+                <a href="https://openuu.1kb.ren/" class="official-link">openuu.1kb.ren</a>
+              </dd>
+            </div>
+            <div class="official-row">
+              <dt data-i18n="notice.contact_label">唯一联络方式</dt>
+              <dd>
+                <a href="https://github.com/onekb/OpenUU/issues" target="_blank" rel="noopener noreferrer" class="official-link">github.com/onekb/OpenUU/issues</a>
+                <span class="official-hint" data-i18n="notice.contact_hint">仅支持 GitHub Issues，不提供私信、邮件、电话或其他联系方式</span>
+              </dd>
+            </div>
+            <div class="official-row">
+              <dt data-i18n="notice.group_label">官方群组</dt>
+              <dd>
+                <span class="official-text" data-i18n-html="notice.group_desc">仅在官网下载的电脑客户端内，通过<strong>「加入群聊」</strong>入口获取；只有在那里看到的群和群主才是真实的。</span>
+              </dd>
+            </div>
+            <div class="official-row">
+              <dt data-i18n="notice.issue_label">官方声明</dt>
+              <dd>
+                <a href="https://github.com/onekb/OpenUU/issues/66" target="_blank" rel="noopener noreferrer" class="official-link official-link-text" data-i18n="notice.issue_link">GitHub 置顶公告 #66 ↗</a>
+              </dd>
+            </div>
+          </dl>
+        </section>
+
         <!-- Open source / self-host block -->
         <div class="oss-cta-card" data-reveal>
           <div class="oss-cta-copy">
@@ -1611,6 +1686,7 @@
         <a href="https://github.com/onekb/OpenUU" target="_blank" rel="noopener noreferrer" data-i18n="footer.gh">开源主页 (GitHub)</a>
         <a href="https://github.com/onekb/OpenUU/releases" target="_blank" rel="noopener noreferrer" data-i18n="footer.releases">历史版本下载</a>
         <a href="https://github.com/onekb/OpenUU/issues" target="_blank" rel="noopener noreferrer" data-i18n="footer.issues">意见反馈</a>
+        <a href="#official-notice" data-i18n="footer.notice">官方渠道与防骗声明</a>
         <a href="https://github.com/onekb/OpenUU/blob/main/CODE_SIGNING_POLICY.md" target="_blank" rel="noopener noreferrer">Code signing policy</a>
         <a href="https://github.com/onekb/OpenUU/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.privacy">隐私政策</a>
       </div>
@@ -1681,8 +1757,8 @@
     </div>
   </div>
 
-  <script src="/i18n.js?v=20261211-5" defer></script>
-  <script src="/app.js?v=20261211-5" defer></script>
-  <script src="/sphere.js?v=20261211-5" defer></script>
+  <script src="/i18n.js?v=20261214-1" defer></script>
+  <script src="/app.js?v=20261214-1" defer></script>
+  <script src="/sphere.js?v=20261214-1" defer></script>
 </body>
 </html>
