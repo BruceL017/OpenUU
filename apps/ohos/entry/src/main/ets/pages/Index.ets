@@ -3210,46 +3210,9 @@ struct Index {
 
   @Builder
   private SidebarCommunityBar() {
+    // Only show Announcements (no group chat / community chat entry for AppGallery compliance)
     Row({ space: 6 }) {
-      // Left tile: Join Group Chat
-      Column({ space: 4 }) {
-        if (this.communityFeed !== null && this.communityFeed.group_chat &&
-            this.communityFeed.group_chat.entry_image_url && this.communityFeed.group_chat.entry_image_url.length > 0) {
-          Image(this.communityFeed.group_chat.entry_image_url)
-            .width(20)
-            .height(20)
-            .borderRadius(5)
-            .objectFit(ImageFit.Cover)
-        } else {
-          SymbolGlyph($r('sys.symbol.ellipsis_message'))
-            .fontSize(16)
-            .fontColor([C_ACCENT])
-        }
-        Text(
-          (this.communityFeed !== null && this.communityFeed.group_chat &&
-            this.communityFeed.group_chat.entry_title && this.communityFeed.group_chat.entry_title.length > 0)
-            ? this.communityFeed.group_chat.entry_title
-            : '加入群聊'
-        )
-          .fontSize(10.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(C_TEXT_PRI)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      .layoutWeight(1)
-      .padding({ top: 8, bottom: 8, left: 4, right: 4 })
-      .backgroundColor('rgba(255, 255, 255, 0.72)')
-      .borderRadius(10)
-      .border({ width: 0.8, color: C_HAIRLINE })
-      .onClick(() => {
-        this.showingGroupChatModal = true;
-        if (this.communityFeed === null) {
-          SessionStore.getInstance().refreshCommunityFeed(false);
-        }
-      })
-
-      // Right tile: Announcements with unread red dot
+      // Announcements with unread red dot
       Stack({ alignContent: Alignment.TopEnd }) {
         Column({ space: 4 }) {
           if (this.communityFeed !== null && this.communityFeed.announcements &&
