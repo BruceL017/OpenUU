@@ -47,14 +47,26 @@ struct TailscaleSettings: View {
                                 }
                             }
                             Button(L10n.t("ts.refresh")) { provider.select(.system) }
-                        } else if let url = provider.login {
-                            Button(L10n.t("ts.login")) { NSWorkspace.shared.open(url) }
-                                .buttonStyle(.borderedProminent)
+                        } else if provider.loginStep == .ready || provider.loginStep == .preparing {
+                            if provider.openingLogin { ProgressView().controlSize(.small) }
+                            Button(L10n.t("ts.login")) {
+                                provider.signIn { NSWorkspace.shared.open($0) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(provider.openingLogin)
                         } else if provider.state == "ready" {
                             Button(L10n.t("ts.logout")) { provider.logout() }
-                        } else if provider.state == "unavailable" {
+                        } else if provider.state == "unavailable" || provider.loginStep == .timedOut
+                                    || provider.loginStep == .rejected {
                             Button(L10n.t("ts.retry")) { provider.select(.plugin) }
                         }
+                    }
+                    if provider.loginStep == .preparing {
+                        Text(L10n.t(provider.openingLogin ? "ts.loginOpening" : "ts.loginPreparing"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if provider.loginStep == .timedOut || provider.loginStep == .rejected {
+                        Text(L10n.t(provider.loginStep == .timedOut ? "ts.loginTimeout" : "ts.loginRejected"))
+                            .font(.caption).foregroundStyle(.orange)
                     }
                     Text(L10n.t(provider.only ? "ts.strictHint" : "ts.autoHint"))
                         .font(.caption).foregroundStyle(.secondary)
@@ -114,6 +126,7 @@ struct TailscaleSettings: View {
                     Text(L10n.t("ts." + issue)).foregroundStyle(.orange).font(.caption)
                 }
             }
+            .onDisappear { provider.cancelLoginOpen() }
             .disabled(provider.busy)
             .padding(10)
         } label: {

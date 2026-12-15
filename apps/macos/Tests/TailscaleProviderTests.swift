@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 @main
 struct TailscaleProviderTests {
@@ -34,6 +35,7 @@ struct TailscaleProviderTests {
             precondition((value.login != nil) == (domain == "login.tailscale.com"))
         }
         print("PASS system CLI fixture, path classification, missing client, login URL validation")
+        try await testPluginLogin(in: tmp, defaults: defaults)
         let args = CommandLine.arguments
         let manager = TailscaleProvider(root: tmp.appendingPathComponent("plugin"),
                                          manifestURL: URL(fileURLWithPath: args[1]), defaults: defaults, readSystem: { status })
@@ -85,5 +87,75 @@ struct TailscaleProviderTests {
         precondition(!manager.installed && manager.mode == .off && fm.fileExists(atPath: node.path))
         precondition(routes.contains("\"only\":false") && routes.contains("\"peers\":[]"))
         print("PASS install, tamper rejection, fail closed, disable, uninstall, retained state")
+    }
+
+    @MainActor
+    private static func testPluginLogin(in tmp: URL, defaults: UserDefaults) async throws {
+        let root = tmp.appendingPathComponent("login-fixture")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let helper = root.appendingPathComponent("openuu-tailscale")
+        let manifest = root.appendingPathComponent("manifest.json")
+        let status = root.appendingPathComponent("status")
+        let script = Data("""
+        #!/bin/sh
+        file="$(dirname "$0")/status"
+        while [ -f "$file" ]; do
+            cat "$file" || exit
+            sleep 0.05
+        done
+        """.utf8)
+        let hash = SHA256.hash(data: script).map { String(format: "%02x", $0) }.joined()
+        try script.write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        try JSONEncoder().encode(["sha256": hash, "url": ""]).write(to: manifest)
+        let provider = TailscaleProvider(root: root, manifestURL: manifest, defaults: defaults,
+                                         loginTimeout: .milliseconds(500))
+        func emit(_ url: String) throws {
+            let data = try JSONEncoder().encode(["BackendState": "NeedsLogin", "AuthURL": url])
+            try (data + Data([10])).write(to: status, options: .atomic)
+        }
+        func expect(_ step: TailscaleProvider.LoginStep) async throws {
+            for _ in 0..<200 {
+                if provider.loginStep == step { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            preconditionFailure("Expected \(step), got \(provider.loginStep)")
+        }
+        defer { provider.select(.off); try? FileManager.default.removeItem(at: status) }
+        var opened = 0
+        let valid = "https://login.tailscale.com/a/test"
+        try emit("")
+        provider.start(endpoint: String(repeating: "b", count: 64)) { _ in }
+        provider.select(.plugin)
+        try await expect(.preparing)
+        precondition(provider.state == "needsLogin" && provider.login == nil)
+        provider.signIn { url in precondition(url.absoluteString == valid); opened += 1; return true }
+        precondition(provider.openingLogin)
+        try emit(valid)
+        try await expect(.ready)
+        precondition(opened == 1 && !provider.openingLogin)
+        provider.signIn { _ in false }
+        precondition(provider.issue == "browserFailed")
+        try emit("")
+        try await expect(.preparing)
+        provider.signIn { _ in preconditionFailure("Opened after timeout") }
+        try await expect(.timedOut)
+        precondition(!provider.openingLogin)
+        try emit(valid)
+        try await expect(.ready)
+        try emit("")
+        try await expect(.preparing)
+        provider.signIn { _ in preconditionFailure("Opened untrusted URL") }
+        try emit("https://login.tailscale.com.invalid/a/test")
+        try await expect(.rejected)
+        precondition(!provider.openingLogin)
+        try emit("")
+        try await expect(.preparing)
+        provider.signIn { _ in preconditionFailure("Opened after settings closed") }
+        provider.cancelLoginOpen()
+        try emit(valid)
+        try await expect(.ready)
+        precondition(opened == 1)
+        print("PASS delayed sign-in, timeout, late URL, rejected domain, browser error and cancellation")
     }
 }

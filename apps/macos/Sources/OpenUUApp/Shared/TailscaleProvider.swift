@@ -87,7 +87,13 @@ final class TailscaleProvider: ObservableObject {
     @Published private(set) var peers: [TailPeer] = []
     @Published private(set) var ip = ""
     @Published private(set) var state = "off"
-    @Published private(set) var login: URL?
+    enum LoginStep: Equatable { case hidden, preparing, ready, timedOut, rejected }
+    @Published private(set) var loginStep: LoginStep = .hidden
+    @Published private(set) var openingLogin = false
+    private(set) var login: URL?
+    private let loginTimeout: Duration
+    private var loginTimer: Task<Void, Never>?
+    private var openLogin: ((URL) -> Bool)?
     @Published private(set) var installed: Bool
     @Published private(set) var busy = false
     @Published private(set) var issue: String?
@@ -118,7 +124,9 @@ final class TailscaleProvider: ObservableObject {
         .appendingPathComponent("OpenUU/Plugins/Tailscale"),
          manifestURL: URL? = Bundle.main.url(forResource: "tailscale", withExtension: "json"),
          defaults: UserDefaults = .standard,
+         loginTimeout: Duration = .seconds(15),
          readSystem: @escaping @Sendable () -> TailStatus? = { TailscaleProvider.systemStatus() }) {
+        self.loginTimeout = loginTimeout
         self.readSystem = readSystem
         self.root = root
         self.defaults = defaults
@@ -236,9 +244,53 @@ final class TailscaleProvider: ObservableObject {
         }
     }
 
+    // tsnet starts signing in on launch. NeedsLogin can precede the URL by many snapshots.
+    private func updateLogin(_ value: TailStatus?) {
+        let needsLogin = mode == .plugin && value?.BackendState == "NeedsLogin"
+        login = needsLogin ? value?.login : nil
+        if needsLogin && (value?.AuthURL ?? "").isEmpty {
+            guard loginStep != .preparing && loginStep != .timedOut else { return }
+            loginStep = .preparing
+            let timeout = loginTimeout
+            loginTimer = Task { [weak self] in
+                do { try await Task.sleep(for: timeout) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.cancelLoginOpen()
+                self.loginStep = .timedOut
+            }
+            return
+        }
+        loginTimer?.cancel()
+        loginTimer = nil
+        let open = openLogin
+        cancelLoginOpen()
+        loginStep = !needsLogin ? .hidden : (login == nil ? .rejected : .ready)
+        if let login, let open { openVerifiedLogin(login, open) }
+    }
+
+    func cancelLoginOpen() {
+        openLogin = nil
+        openingLogin = false
+    }
+
+    private func openVerifiedLogin(_ url: URL, _ open: (URL) -> Bool) {
+        issue = open(url) ? nil : "browserFailed"
+    }
+
+    func signIn(open: @escaping (URL) -> Bool) {
+        guard mode == .plugin, !busy, !openingLogin else { return }
+        if let login {
+            openVerifiedLogin(login, open)
+        } else if loginStep == .preparing {
+            openLogin = open
+            openingLogin = true
+        }
+    }
+
     private func update(_ value: TailStatus?) {
         status = value
-        login = mode == .plugin ? value?.login : nil
+        if issue == "browserFailed", value?.login != login { issue = nil }
+        updateLogin(value)
         ip = value?.BackendState == "Running" ? value?.SelfNode?.ipv4 ?? "" : ""
         switch value?.BackendState {
         case "Running": state = ip.isEmpty ? "unavailable" : "ready"

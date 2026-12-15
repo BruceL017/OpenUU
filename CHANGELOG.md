@@ -4,6 +4,26 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.0-exp.4] - 2026-12-14
+
+### English
+
+OpenUU v0.12.0-exp.4 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- **macOS Tailscale sign-in.** In Settings → Tailscale → Plugin, you can click **Sign in to Tailscale** while the plugin is still requesting its link. The browser opens once the app verifies the link. Leaving settings cancels a pending browser launch.
+- If no link arrives within 15 seconds, **Retry** restarts the plugin. Invalid links are blocked. The app also reports browser launch failures. Network access to the official Tailscale service is still required.
+- The plugin is identical to exp.3 on both Apple Silicon and Intel. Existing installations keep their plugin and node data. You do not need to update the system Tailscale client to use Plugin mode. Other platforms have no new Tailscale features in this build.
+- End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android keeps build 1200. iOS and HarmonyOS require signing. Verify downloads with SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.4 为自愿试用的 Beta 版，稳定通道仍为 v0.11.0。
+
+- **修复 macOS 独立插件等待登录时没有按钮的问题**。在「设置 → Tailscale → 独立插件」中，获取链接期间即可点「登录 Tailscale」。应用收到并验证链接后会打开浏览器，离开设置页会取消待执行的浏览器打开操作。
+- 15 秒内未收到链接时，可点「重试」重新启动插件。应用会拦截未通过验证的链接，浏览器打开失败时也会显示提示。登录仍需能够访问 Tailscale 官方服务。
+- Apple Silicon 和 Intel 插件均与 exp.3 完全一致。更新后保留已装插件和节点数据，无需升级系统 Tailscale 客户端即可使用独立插件。本次其他平台未新增 Tailscale 功能。
+- 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号仍为 1200。iOS 和鸿蒙需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
 ## [v0.12.0-exp.3] - 2026-12-14
 
 ### English

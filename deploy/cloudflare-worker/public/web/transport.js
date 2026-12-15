@@ -5,7 +5,7 @@
 //    using free public STUN (LAN IPv4 / Global IPv6 / Cone NAT -> 0 relay bandwidth!).
 // 4. Seamlessly stays on / falls back to existing `iroh-relay` when double Symmetric NAT4 blocks UDP.
 
-import { browserStun, candidateType } from "./stun.js?v=0.12.0-exp.3";
+import { browserStun, candidateType } from "./stun.js?v=0.12.0-exp.4";
 
 export const DEFAULT_COORD_URL = "https://openuu.1kb.ren";
 export const DEFAULT_RELAY_URL = "https://openuu-relay.1kb.ren";
@@ -30,9 +30,9 @@ let wasmModulePromise = null;
 export async function ensureWasmLoaded() {
   if (!wasmModulePromise) {
     wasmModulePromise = (async () => {
-      const mod = await import("./pkg/openuu_web.js?v=0.12.0-exp.3");
+      const mod = await import("./pkg/openuu_web.js?v=0.12.0-exp.4");
       await mod.default({
-        module_or_path: new URL("./pkg/openuu_web_bg.wasm?v=0.12.0-exp.3", import.meta.url),
+        module_or_path: new URL("./pkg/openuu_web_bg.wasm?v=0.12.0-exp.4", import.meta.url),
       });
       return mod;
     })();
