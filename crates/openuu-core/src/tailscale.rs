@@ -4,21 +4,21 @@ use crate::{
     identity::DeviceIdentity, transport::quinn_server_config, ts_socket, wan::OpenUUTicket,
 };
 use quinn::Endpoint;
+#[cfg(unix)]
 use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use serde::Deserialize;
 use std::{
     ffi::{c_char, CStr},
-    io::{self, IoSlice},
-    mem::MaybeUninit,
+    io,
     net::{IpAddr, SocketAddr},
-    os::fd::AsFd,
     sync::LazyLock,
     time::Duration,
 };
-use tokio::{
-    net::{UnixDatagram, UnixStream},
-    sync::watch,
-};
+use tokio::sync::watch;
+#[cfg(unix)]
+use std::{io::IoSlice, mem::MaybeUninit, os::fd::AsFd};
+#[cfg(unix)]
+use tokio::net::{UnixDatagram, UnixStream};
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Peer {
@@ -305,7 +305,7 @@ pub fn path(ip: IpAddr) -> Option<(crate::wan::LinkMode, crate::wan::LinkTranspo
     })
 }
 
-/// Swift passes only filtered local status. Empty snapshots clear stale routes.
+/// The desktop client passes only filtered local status. Empty snapshots clear stale routes.
 #[no_mangle]
 pub unsafe extern "C" fn openuu_set_tailscale_json(json: *const c_char) -> i32 {
     if json.is_null() {
@@ -331,6 +331,7 @@ pub unsafe extern "C" fn openuu_set_tailscale_json(json: *const c_char) -> i32 {
 
 // Keep the control stream alive until the last QUIC socket reference drops.
 // A separate connected datagram FD preserves message boundaries and backpressure.
+#[cfg(unix)]
 pub async fn bind(
     path: &str,
     port: u16,
@@ -371,6 +372,43 @@ pub async fn bind(
             return Err(io::Error::other("invalid Tailscale bind reply"));
         }
         ts_socket::endpoint(addr, pipe, stream, server)
+    })
+    .await?
+}
+
+#[cfg(windows)]
+pub async fn bind(
+    token: &str,
+    port: u16,
+    server: Option<quinn::ServerConfig>,
+) -> io::Result<Endpoint> {
+    use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    tokio::time::timeout(Duration::from_secs(4), async {
+        let path = format!(r"\\.\pipe\OpenUU-ts-{:x}", Sha256::digest(token.as_bytes()));
+        let mut pipe = loop {
+            match ClientOptions::new().open(&path) {
+                Ok(pipe) => break pipe,
+                Err(e) if e.raw_os_error() == Some(231) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        let [hi, lo] = port.to_be_bytes();
+        pipe.write_all(&[1, hi, lo]).await?;
+        if pipe.read_u16().await? != 6 {
+            return Err(io::Error::other("Tailscale bind failed"));
+        }
+        let mut reply = [0; 6];
+        pipe.read_exact(&mut reply).await?;
+        let addr = ts_socket::address(&reply);
+        if !ts_socket::tail_ip(addr.ip()) || addr.port() == 0 || (port != 0 && addr.port() != port) {
+            return Err(io::Error::other("invalid Tailscale bind reply"));
+        }
+        ts_socket::endpoint(addr, ts_socket::Pipe::new(pipe), (), server)
     })
     .await?
 }

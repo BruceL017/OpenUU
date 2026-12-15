@@ -90,6 +90,14 @@ elif [ -f "$ROOT_DIR/build/OpenUU-HarmonyOS-unsigned-arm64.hap" ]; then
   cp "$ROOT_DIR/build/OpenUU-HarmonyOS-unsigned-arm64.hap" "$REL_DIR/OpenUU-v${RELEASE_VERSION}-HarmonyOS-unsigned-arm64.hap"
 fi
 
+# Windows CI emits the optional helper alongside the installer, never inside it.
+for suffix in .exe -notices.txt; do
+  plugin="OpenUU-Tailscale-win-x64$suffix"
+  if [ -f "$ROOT_DIR/build/$plugin" ]; then
+    cp "$ROOT_DIR/build/$plugin" "$REL_DIR/OpenUU-v${RELEASE_VERSION}-Tailscale-win-x64$suffix"
+  fi
+done
+
 if [ -f "$ROOT_DIR/build/OpenUU-Windows-x64-Setup.exe" ]; then
   echo "==> Including OpenUU-v${RELEASE_VERSION}-Windows-x64-Setup.exe ..."
   cp "$ROOT_DIR/build/OpenUU-Windows-x64-Setup.exe" "$REL_DIR/OpenUU-v${RELEASE_VERSION}-Windows-x64-Setup.exe"

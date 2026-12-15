@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -69,14 +70,18 @@ func TestPlugin(t *testing.T) {
 	control := &testcontrol.Server{DERPMap: integration.RunDERPAndSTUN(t, logger.Discard, "127.0.0.1"), Logf: logger.Discard}
 	control.HTTPTestServer = httptest.NewServer(control)
 	defer control.HTTPTestServer.Close()
-	root, err := os.MkdirTemp("/tmp", "ou-")
+	tmp := "/tmp"
+	if runtime.GOOS == "windows" {
+		tmp = ""
+	}
+	root, err := os.MkdirTemp(tmp, "ou-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(root)
 	for _, name := range []string{"host", "client"} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestHelperProcess$")
-		cmd.Env = append(os.Environ(), "OU_TEST_CONTROL="+control.HTTPTestServer.URL, "OU_TEST_NAME="+name, "OU_TEST_DIR="+t.TempDir(), "OU_TEST_SOCKET="+filepath.Join(root, name))
+		cmd.Env = append(os.Environ(), "OU_TEST_CONTROL="+control.HTTPTestServer.URL, "OU_TEST_NAME="+name, "OU_TEST_DIR="+t.TempDir(), "OU_TEST_SOCKET="+root+"/"+name)
 		cmd.Stderr = os.Stderr
 		stdin, _ := cmd.StdinPipe()
 		stdout, _ := cmd.StdoutPipe()

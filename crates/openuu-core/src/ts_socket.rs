@@ -11,7 +11,13 @@ use std::{
     sync::Arc,
     task::{ready, Context, Poll},
 };
-use tokio::{io::ReadBuf, net::UnixDatagram};
+use tokio::io::ReadBuf;
+#[cfg(unix)]
+use tokio::net::UnixDatagram as Pipe;
+#[cfg(windows)]
+pub use windows_pipe::Pipe;
+#[cfg(windows)]
+mod windows_pipe;
 
 pub fn tail_ip(ip: IpAddr) -> bool {
     matches!(ip, IpAddr::V4(v) if matches!(v.octets(), [100, 64..=127, _, _]))
@@ -20,7 +26,7 @@ pub fn tail_ip(ip: IpAddr) -> bool {
 #[derive(Debug)]
 struct Socket {
     local: SocketAddr,
-    pipe: UnixDatagram,
+    pipe: Pipe,
     _bridge: Box<dyn std::fmt::Debug + Send + Sync>,
 }
 
@@ -33,7 +39,7 @@ pub fn address(data: &[u8]) -> SocketAddr {
 
 pub fn endpoint(
     local: SocketAddr,
-    pipe: UnixDatagram,
+    pipe: Pipe,
     bridge: impl std::fmt::Debug + Send + Sync + 'static,
     server: Option<quinn::ServerConfig>,
 ) -> io::Result<Endpoint> {

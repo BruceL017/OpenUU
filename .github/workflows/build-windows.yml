@@ -38,6 +38,11 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: crates/openuu-core/tsnet/go.mod
+          cache-dependency-path: crates/openuu-core/tsnet/go.sum
+
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
         with:
@@ -61,6 +66,10 @@ jobs:
         shell: pwsh
         run: |
           .\scripts\build-windows.ps1 -SkipZip -SkipInstaller
+
+      - name: Test Windows Tailscale routing and named pipes
+        shell: pwsh
+        run: .\scripts\test-tailscale-plugin.ps1
 
       - name: Stage OpenUU binaries for SignPath signing
         if: env.SIGNING_POLICY != 'none'
@@ -178,6 +187,7 @@ jobs:
           }
 
           Copy-Item -Force "build\OpenUU-Windows-x64.zip" "build\release-win-x64\OpenUU-Windows-x64.zip"
+          Copy-Item -Force "build\plugins\OpenUU-Tailscale-win-x64*" "build\release-win-x64\"
           Get-FileHash build\release-win-x64\* -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" } |
             Set-Content -Encoding ascii build\release-win-x64\SHA256SUMS-windows.txt

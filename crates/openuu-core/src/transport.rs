@@ -269,7 +269,7 @@ impl SessionBackend {
                     LinkMode::WanRelay
                 } else { mode };
                 let link_transport = LinkTransport::Quic;
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 let (mode, link_transport) =
                     crate::tailscale::path(addr.ip()).unwrap_or((mode, link_transport));
                 let physical_lan = mode == LinkMode::Lan && is_verified_physical_lan_peer(addr.ip());
@@ -293,7 +293,7 @@ impl SessionBackend {
                 let addr = c.remote_address();
                 let is_v6 = addr.is_ipv6();
                 let proto = match (tel.mode, is_v6) {
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", windows))]
                     _ if matches!(tel.link_transport, LinkTransport::Tailscale | LinkTransport::TailscalePending) => "QUIC (Tailscale)",
                     #[cfg(feature = "embedded-tsnet")]
                     _ if crate::tsnet::is_overlay(addr.ip()) => {
@@ -1756,7 +1756,7 @@ pub(crate) async fn dial_quinn(
     } else {
         "[::]:0".parse().unwrap()
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let prepared = match prepared {
         Some(ep) => Some(ep),
         None => crate::tailscale::client(host_addr.ip()).await?,
@@ -2954,7 +2954,7 @@ mod tests {
         .expect("tsnet QUIC timed out");
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[tokio::test]
     #[ignore = "requires two helper processes from scripts/test-tailscale-plugin.sh"]
     async fn plugin_tsnet_quic() {

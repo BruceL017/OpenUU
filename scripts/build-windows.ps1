@@ -194,10 +194,13 @@ if (Test-Path $publishDir) {
 
 $scValue = if ($SelfContained) { "true" } else { "false" }
 Write-Host "==> 3/5 Publishing OpenUUApp v$appVersion (.NET 8 WPF win-x64, self-contained=$scValue)..."
+& (Join-Path $PSScriptRoot "build-tailscale-plugin.ps1")
+$pluginHash = (Get-FileHash (Join-Path $RootDir "build\plugins\OpenUU-Tailscale-win-x64.exe") -Algorithm SHA256).Hash
 dotnet publish $csprojPath `
     -c Release `
     -r win-x64 `
     --self-contained $scValue `
+    -p:TailscalePluginHash=$pluginHash `
     -p:PublishSingleFile=false `
     -p:DebugType=embedded `
     -o $publishDir

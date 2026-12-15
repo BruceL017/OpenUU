@@ -832,7 +832,7 @@ fn format_nine_digit_code(norm: &str) -> String {
 #[derive(Serialize)]
 struct IdentitySnapshotJson {
     active_peer_id: Option<String>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     active_tail_ip: Option<String>,
     device_id: String,
     device_name: String,
@@ -1789,7 +1789,7 @@ pub unsafe extern "C" fn openuu_get_identity_json(rt: *mut OpenUURuntime) -> *mu
     let active = rt.active_session.current.lock().ok().and_then(|g| g.clone());
     let snap = IdentitySnapshotJson {
         active_peer_id: active.as_ref().map(|s| s.peer_device_id.clone()),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         active_tail_ip: active.and_then(|s| {
             let ip = s.link_telemetry().remote_addr.parse::<SocketAddr>().ok()?.ip();
             crate::tailscale::path(ip).map(|_| ip.to_string())
@@ -2148,17 +2148,17 @@ pub unsafe extern "C" fn openuu_start_host(
     let lan_handshake_sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_HOST_HANDSHAKES));
     #[cfg(feature = "embedded-tsnet")]
     let ts_identity = id_snap.clone();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let plugin_identity = id_snap.clone();
     rt.tokio_rt.spawn(async move {
         // Enrollment runs concurrently with normal LAN acceptance. Both paths
         // share the same handshake permits, pairing limiter and stop signal.
         #[cfg(feature = "embedded-tsnet")]
         let mut ts_host = crate::tsnet::Host::new(ts_identity, local_port);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let mut plugin_host = crate::tailscale::Host::new(plugin_identity, local_port);
         loop {
-            #[cfg(any(target_os = "macos", feature = "embedded-tsnet"))]
+            #[cfg(any(target_os = "macos", windows, feature = "embedded-tsnet"))]
             let incoming = tokio::select! {
                 incoming = endpoint.accept() => incoming,
                 incoming = async {
@@ -2168,13 +2168,13 @@ pub unsafe extern "C" fn openuu_start_host(
                     std::future::pending::<quinn::Incoming>().await
                 } => Some(incoming),
                 incoming = async {
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", windows))]
                     return plugin_host.accept().await;
-                    #[cfg(not(target_os = "macos"))]
+                    #[cfg(not(any(target_os = "macos", windows)))]
                     std::future::pending::<quinn::Incoming>().await
                 } => Some(incoming),
             };
-            #[cfg(not(any(target_os = "macos", feature = "embedded-tsnet")))]
+            #[cfg(not(any(target_os = "macos", windows, feature = "embedded-tsnet")))]
             let incoming = endpoint.accept().await;
             let Some(incoming) = incoming else { break };
             if !host_running_lan.load(Ordering::SeqCst) {
@@ -2986,7 +2986,7 @@ unsafe fn openuu_connect_smart_inner(
         let cur_id = identity_arc.lock().unwrap().clone();
         // Strict mode may look up a numeric code, but only the local tailnet
         // supplies a dial address. Never send private names to public DNS.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let (raw_target, tail_route, tail_pin, tail_code) = {
             let net = crate::tailscale::current();
             let (host, _) = split_host_and_port(&raw_target, fallback_port);
@@ -3012,9 +3012,9 @@ unsafe fn openuu_connect_smart_inner(
                 (raw_target, None, None, None)
             }
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let tail_only = tail_route.is_some();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let (tail_only, tail_pin) = (false, None);
         let norm_code = normalize_device_code(&raw_target);
 
@@ -3392,7 +3392,7 @@ unsafe fn openuu_connect_smart_inner(
                 Ok(addr) => {
                     emit_step(&format!("正在向 {addr} 发起 QUIC 加密握手与身份验证..."));
                     let connect = async {
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "macos", windows))]
                         if let Some(route) = tail_route {
                             let endpoint = route.endpoint(addr.ip()).await?;
                             return crate::transport::dial_quinn(addr, tail_pin, Some(&cur_id), Some(endpoint))
@@ -3406,7 +3406,7 @@ unsafe fn openuu_connect_smart_inner(
                                 session.close();
                                 return;
                             }
-                            #[cfg(target_os = "macos")]
+                            #[cfg(any(target_os = "macos", windows))]
                             if let Some(target) = &tail_code {
                                 if ack.device_id != target.device_id
                                     || (!target.endpoint_id.is_empty()
@@ -3419,9 +3419,9 @@ unsafe fn openuu_connect_smart_inner(
                             }
                             if let Ok(mut guard) = identity_arc.lock() {
                                 let old = guard.trusted_peers.get(&ack.device_id).cloned();
-                                #[cfg(target_os = "macos")]
+                                #[cfg(any(target_os = "macos", windows))]
                                 let code_and_ticket = tail_code.map(|t| (t.code, t.ticket));
-                                #[cfg(not(target_os = "macos"))]
+                                #[cfg(not(any(target_os = "macos", windows)))]
                                 let code_and_ticket: Option<(String, Option<String>)> = None;
                                 let (device_code, ticket) = code_and_ticket.unwrap_or_default();
                                 let _ = guard.trust_peer(TrustedPeer {
@@ -3619,7 +3619,7 @@ unsafe fn openuu_connect_smart_inner(
 
         // System and plugin routes share the ticket's pinned QUIC handshake.
         // A peer name is a routing hint only. No password goes to a losing path.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if let Some(t) = resolved_ticket.as_ref() {
             let route = crate::tailscale::current();
             if let Some(addr) = route.candidate(t) {
@@ -3816,7 +3816,7 @@ unsafe fn openuu_connect_smart_inner(
                         let overlay = link.remote_addr.parse::<SocketAddr>().is_ok_and(|a| crate::tsnet::is_overlay(a.ip()));
                         #[cfg(not(feature = "embedded-tsnet"))]
                         let overlay = false;
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "macos", windows))]
                         let overlay = overlay || link.remote_addr.parse::<SocketAddr>()
                             .is_ok_and(|a| crate::tailscale::path(a.ip()).is_some());
                         let conn_msg = if overlay {
@@ -6285,7 +6285,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     #[ignore = "requires scripts/test-tailscale-plugin.sh"]
     fn plugin_tsnet_quic_ffi() {

@@ -1,22 +1,21 @@
-// Optional macOS helper. Only the parent process gets a data socket. No TUN,
+// Optional desktop helper. Only the parent process gets a data socket. No TUN,
 // local TCP proxy, forwarded routes, control server override or shared keys.
 package main
 
 import (
 	"bufio"
 	"context"
-	"encoding/binary"
+
 	"encoding/json"
-	"errors"
+
 	"io"
-	"net"
+
 	"os"
-	"path/filepath"
+
 	"regexp"
-	"syscall"
+
 	"time"
 
-	"openuu.local/tsnet/internal/packet"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/logger"
@@ -47,11 +46,8 @@ func main() {
 		os.Exit(2)
 	}
 	dir, socket := os.Args[1], os.Args[2]
-	for _, path := range []string{dir, filepath.Dir(socket)} {
-		info, err := os.Lstat(path)
-		if err != nil || !filepath.IsAbs(path) || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-			os.Exit(2)
-		}
+	if !validPaths(dir, socket) {
+		os.Exit(2)
 	}
 	os.Unsetenv("TS_AUTHKEY")
 	os.Unsetenv("TSNET_FORCE_LOGIN")
@@ -62,7 +58,7 @@ func main() {
 }
 
 func run(s *tsnet.Server, path string, commands io.Reader, output io.Writer) error {
-	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	l, err := listen(path)
 	if err != nil {
 		return err
 	}
@@ -77,7 +73,7 @@ func run(s *tsnet.Server, path string, commands io.Reader, output io.Writer) err
 	}
 	go func() {
 		for {
-			c, err := l.AcceptUnix()
+			c, err := l.Accept()
 			if err != nil {
 				return
 			}
@@ -125,61 +121,4 @@ func run(s *tsnet.Server, path string, commands io.Reader, output io.Writer) err
 		case <-tick.C:
 		}
 	}
-}
-
-// The parent sends one end of a connected datagram pair with SCM_RIGHTS.
-// Keeping the stream open ties each UDP socket's lifetime to its Quinn endpoint.
-func serve(c *net.UnixConn, s *tsnet.Server) {
-	defer c.Close()
-	c.SetReadDeadline(time.Now().Add(5 * time.Second))
-	var hello [3]byte
-	oob := make([]byte, syscall.CmsgSpace(4))
-	n, m, _, _, err := c.ReadMsgUnix(hello[:1], oob)
-	if err != nil || n != 1 {
-		return
-	}
-	file, err := receive(oob[:m])
-	if err != nil {
-		return
-	}
-	defer file.Close()
-	if hello[0] != 1 {
-		return
-	}
-	if _, err = io.ReadFull(c, hello[1:]); err != nil {
-		return
-	}
-	c.SetReadDeadline(time.Time{})
-	local, err := net.FileConn(file)
-	if err != nil {
-		return
-	}
-	defer local.Close()
-	go func() { var b [1]byte; c.Read(b[:]); local.Close() }()
-	ip, _ := s.TailscaleIPs()
-	if !ip.Is4() {
-		return
-	}
-	packet.Serve(local, s, ip, binary.BigEndian.Uint16(hello[1:]))
-}
-
-func receive(buf []byte) (*os.File, error) {
-	msgs, err := syscall.ParseSocketControlMessage(buf)
-	if err != nil {
-		return nil, err
-	}
-	var fds []int
-	for i := range msgs {
-		if rights, err := syscall.ParseUnixRights(&msgs[i]); err == nil {
-			fds = append(fds, rights...)
-		}
-	}
-	if len(fds) != 1 {
-		for _, fd := range fds {
-			syscall.Close(fd)
-		}
-		return nil, errors.New("expected one datagram socket")
-	}
-	syscall.CloseOnExec(fds[0])
-	return os.NewFile(uintptr(fds[0]), "datagrams"), nil
 }

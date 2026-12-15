@@ -24,6 +24,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <AssemblyMetadata Include="TailscalePluginHash" Value="$(TailscalePluginHash)" />
     <ApplicationDefinition Remove="App\App.xaml" />
     <Resource Include="Resources\AppIcon.png" />
     <Resource Include="Resources\AppIcon.ico" />
