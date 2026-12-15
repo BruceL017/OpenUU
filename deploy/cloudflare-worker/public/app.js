@@ -1142,9 +1142,12 @@
         assets.find((a) => /harmonyos.*\.hap$/i.test(a.name)) || assets.find((a) => /\.hap$/i.test(a.name)),
     };
     // Only offer the binary for this release and CPU, never a notices file or an older plugin.
-    for (const arch of ["arm64", "x86_64"]) {
-      const key = "tailscale-" + arch;
-      const asset = assets.find((a) => a.name === "OpenUU-" + rel.tag_name + "-Tailscale-" + arch);
+    for (const [key, suffix] of [
+      ["tailscale-arm64", "Tailscale-arm64"],
+      ["tailscale-x86_64", "Tailscale-x86_64"],
+      ["tailscale-win-x64", "Tailscale-win-x64.exe"],
+    ]) {
+      const asset = assets.find((a) => a.name === "OpenUU-" + rel.tag_name + "-" + suffix);
       map[key] = asset;
       const link = document.querySelector(`a[data-dl-link="${key}"]`);
       if (link) link.hidden = !pickMirrorUrl(asset);

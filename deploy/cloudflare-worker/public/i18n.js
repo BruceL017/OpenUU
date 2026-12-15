@@ -65,19 +65,10 @@
       "lang.label": "简体中文",
       "lang.short": "简",
 
-      "hero.announce": "自动切回直连、锁原画与 Tailscale",
-      "news.title": "版本亮点",
-      "news.notes": "完整更新日志",
-      "news.direct": "从中继自动切回直连",
-      "news.direct_desc": "原生客户端通过中继连上后，会继续尝试 P2P 直连。一旦成功，当前会话自动切换，无需重连。",
-      "news.quality": "看小字时，试试「锁原画」",
-      "news.quality_desc": "两端更新后，在原生客户端的画质菜单选择「锁原画」。带宽不足时保持原画档分辨率，帧率可能降低。",
-      "news.tail": "Mac 可选 Tailscale",
-      "news.tail_desc": "两台 Mac 在同一 Tailscale 网络中互相可见时，勾选「新建远控连接仅用 Tailscale」，用原来的 9 位设备码和访问密码连接。会话状态会显示直连或中继。",
-      "tail.link": "Tailscale 接入与下载",
+      "hero.announce": "全新 · 鸿蒙 NEXT 原生控制端开启公测（PC / 平板 / 手机）›",
       "tail.title": "Tailscale 独立插件",
-      "tail.system": "已在 Mac 上登录 Tailscale？打开 OpenUU「设置 → Tailscale」，选择「系统客户端」即可，无需安装插件。",
-      "tail.install": "也可以在设置里直接下载安装独立插件。若下载较慢，请按芯片选择与 OpenUU 版本一致的文件，在设置里点「从文件安装」，选择「独立插件」并在 Tailscale 官网登录。",
+      "tail.system": "已在电脑上登录 Tailscale？打开 OpenUU「设置 → Tailscale」，选择「系统客户端」即可，无需安装插件。",
+      "tail.install": "也可以在设置里直接下载安装独立插件。若下载较慢，请按系统与芯片选择与 OpenUU 版本一致的文件，在设置里点「从文件安装」，选择「独立插件」并在 Tailscale 官网登录。",
       "tail.mirrors": "切换下载线路",
       "hero.h1": "把另一台电脑上的软件，<br />直接拉到眼前用。",
       "hero.sub": "免费开源的远程控制。只把远端电脑的<strong>某一个窗口</strong>拉到本机并排用，也能在电脑上操控<strong>安卓手机</strong>。",
@@ -575,19 +566,10 @@
       "lang.label": "繁體中文",
       "lang.short": "繁",
 
-      "hero.announce": "自動切回直連、鎖原畫與 Tailscale",
-      "news.title": "版本亮點",
-      "news.notes": "完整更新紀錄",
-      "news.direct": "先用中繼，直連後自動切換",
-      "news.direct_desc": "原生用戶端透過中繼連線後，會繼續嘗試 P2P 直連。成功後自動切換，無需重新連線。",
-      "news.quality": "閱讀小字時，試試「鎖原畫」",
-      "news.quality_desc": "兩端更新後，在原生用戶端的畫質選單選擇「鎖原畫」。頻寬不足時維持原畫解析度，幀率可能降低。",
-      "news.tail": "Mac 可選用 Tailscale",
-      "news.tail_desc": "兩台 Mac 在同一 Tailscale 網路中互相可見時，勾選「新建遠端連線僅用 Tailscale」，使用原來的 9 位數裝置碼與存取密碼連線。連線狀態會顯示直連或中繼。",
-      "tail.link": "Tailscale 設定與下載",
+      "hero.announce": "全新 · 鴻蒙 NEXT 原生控制端開放公測（PC / 平板 / 手機）›",
       "tail.title": "Tailscale 獨立外掛程式",
-      "tail.system": "已在 Mac 上登入 Tailscale？開啟 OpenUU「設定 → Tailscale」，選擇「系統用戶端」即可，無需安裝外掛程式。",
-      "tail.install": "也可以在設定直接下載安裝獨立外掛程式。若下載較慢，請依晶片選擇與 OpenUU 版本相符的檔案，在設定點選「從檔案安裝」，選擇「獨立外掛程式」並在 Tailscale 官網登入。",
+      "tail.system": "已在電腦上登入 Tailscale？開啟 OpenUU「設定 → Tailscale」，選擇「系統用戶端」即可，無需安裝外掛程式。",
+      "tail.install": "也可以在設定直接下載安裝獨立外掛程式。若下載較慢，請依系統與晶片選擇與 OpenUU 版本相符的檔案，在設定點選「從檔案安裝」，選擇「獨立外掛程式」並在 Tailscale 官網登入。",
       "tail.mirrors": "切換下載來源",
       "hero.h1": "把另一台電腦上的軟體，<br />直接拉到眼前用。",
       "hero.sub": "免費開源的遠端控制。只把遠端電腦的<strong>某一個視窗</strong>拉到本機並排用，也能在電腦上操控 <strong>Android 手機</strong>。",
@@ -1085,19 +1067,10 @@
       "lang.label": "English",
       "lang.short": "EN",
 
-      "hero.announce": "Automatic P2P, Locked Original & Tailscale",
-      "news.title": "What’s new",
-      "news.notes": "Full release notes",
-      "news.direct": "Go direct without reconnecting",
-      "news.direct_desc": "Native apps keep trying P2P while you work over a relay. When a direct connection succeeds, your session switches automatically.",
-      "news.quality": "Keep small text readable",
-      "news.quality_desc": "Update both devices and choose Locked Original in the native app’s quality menu. On slow links, resolution stays at the Original setting while frame rate may drop.",
-      "news.tail": "Optional Tailscale for Mac",
-      "news.tail_desc": "If both Macs can see each other on the same tailnet, select Tailscale only and use your usual 9-digit device code and password. The session shows whether the path is direct or relayed.",
-      "tail.link": "Tailscale setup and downloads",
+      "hero.announce": "New · Native HarmonyOS NEXT client in open beta (PC / Tablet / Phone) ›",
       "tail.title": "Standalone Tailscale plugin",
-      "tail.system": "Already signed in to Tailscale on your Mac? In OpenUU, go to Settings → Tailscale and select System client. You can skip the plugin.",
-      "tail.install": "You can also install the standalone plugin in Settings. If the download is slow, get the file matching your chip and OpenUU version here. Choose Install from file in Settings, select Plugin and sign in on the Tailscale website.",
+      "tail.system": "Already signed in to Tailscale on your Mac or Windows PC? In OpenUU, go to Settings → Tailscale and select System client. You can skip the plugin.",
+      "tail.install": "You can also install the standalone plugin in Settings. If the download is slow, get the file matching your OS, chip, and OpenUU version here. Choose Install from file in Settings, select Plugin and sign in on the Tailscale website.",
       "tail.mirrors": "Change download mirror",
       "hero.h1": "Pull any app from another computer<br />straight onto your screen.",
       "hero.sub": "Free, open-source remote control. Pull a <strong>single app window</strong> from another computer next to your local apps, or control your <strong>Android phone</strong> from your desktop.",
@@ -1576,7 +1549,7 @@ Requirements:
     }
   };
 
-  const I18N_ASSET_VER = "20261215-3";
+  const I18N_ASSET_VER = "20261215-4";
   let currentLang = detectInitialLang();
   const pendingLoads = {};
 

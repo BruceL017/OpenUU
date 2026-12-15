@@ -497,8 +497,9 @@ html[data-lang="ru"] .dock-chat-svg {
 }
 
 .hero-announce span {
-  line-height: 1.45;
-  text-wrap: balance;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .hero-announce:hover {
@@ -2921,84 +2922,37 @@ html[data-lang="ru"] .dock-chat-svg {
 /* ============================================================================
    SECTIONS (Generous breathing room, everyday clarity)
    ============================================================================ */
-/* Release highlights and the optional Mac download */
-.hero-announce b,
-.release-strip h2 span:last-child,
-.release-strip svg,
-.release-strip a,
+/* Optional Tailscale standalone plugin download card */
 .tail-meta {
   color: var(--accent-ink);
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 
-.release-strip,
 .tail-panel {
   border: 1px solid var(--line);
   border-radius: var(--radius-xl);
   background: radial-gradient(ellipse at top right, rgba(20, 184, 166, 0.08), transparent 58%), var(--card);
   padding: clamp(24px, 3vw, 40px);
   box-shadow: var(--shadow-md);
+  display: grid;
+  grid-template-columns: 1fr minmax(220px, 25%);
+  gap: 24px 6%;
+  align-items: center;
+  margin-top: 22px;
 }
 
-.release-strip header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px 20px;
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 18px;
-}
-
-.release-strip h2,
 .tail-panel h3 {
   margin: 0;
   font-size: clamp(1.4rem, 2vw, 1.8rem);
   letter-spacing: -0.035em;
 }
 
-.release-features {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: clamp(24px, 4vw, 56px);
-  margin-top: 24px;
-}
-
-.release-features h3 {
-  margin: 6px 0 0;
-  font-size: 1.1rem;
-  line-height: 1.4;
-}
-
-.release-strip p,
 .tail-panel p {
   margin: 8px 0 0;
   font-size: 0.94rem;
   line-height: 1.75;
   color: var(--ink-secondary);
-}
-
-.release-strip a,
-.tail-meta {
-  font-size: 0.875rem;
-  font-weight: 600;
-}
-
-.release-features a {
-  display: inline-block;
-  margin-top: 10px;
-}
-
-.release-strip a:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.tail-panel {
-  display: grid;
-  grid-template-columns: 1fr minmax(220px, 25%);
-  gap: 24px 6%;
-  align-items: center;
-  margin-top: 22px;
 }
 
 .tail-downloads {
@@ -3016,18 +2970,8 @@ html[data-lang="ru"] .dock-chat-svg {
 }
 
 @media (max-width: 800px) {
-  .release-features,
   .tail-panel {
     grid-template-columns: 1fr;
-  }
-
-  .release-features svg {
-    float: left;
-    margin-right: 10px;
-  }
-
-  .release-features h3 {
-    margin-top: 0;
   }
 }
 
