@@ -1103,7 +1103,8 @@ mod tests {
         let (tx, mut rx) = channel();
         tx.quality_sink()(1);
         let path = VideoPath::Relay(2200);
-        assert_eq!(tx.relay_budget(path).max_bitrate_kbps, 100);
+        // A slow handshake alone is not a missed frame deadline.
+        assert_eq!(tx.relay_budget(path).max_bitrate_kbps, 1200);
         {
             let mut state = tx.shared.state.lock().unwrap();
             let t = Instant::now() - Duration::from_millis(1600);
@@ -1114,6 +1115,7 @@ mod tests {
         assert!(tx.try_send(&frame(2, 1, true), true, path));
         assert_eq!(rx.recv().await.unwrap().frame.window_id, 2);
         assert_eq!(tx.congestion_hint().await, 1);
+        assert_eq!(tx.relay_budget(path).max_bitrate_kbps, 100);
         assert!(tx.try_send(&frame(1, 3, true), true, path));
         let fresh = rx.recv().await.unwrap();
         assert!(fresh.reset_stream);

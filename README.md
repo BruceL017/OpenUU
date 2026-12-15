@@ -131,7 +131,7 @@ OpenUU tries up to three physical IPv4 addresses for native P2P. It checks the S
 
 **Locked Original.** Choose Locked Original in the native client’s quality menu to keep the Original resolution when bandwidth falls or a relay switches to a direct connection. The long edge is capped at 2560 pixels, subject to source, device and encoder limits. Resizing a window or rotating a display recalculates the dimensions. On slow links, the host adjusts bitrate and can reduce the frame rate to 1 fps. Compression artifacts may still occur. Both peers must support this mode. Choose Original or Auto to restore adaptive resolution.
 
-**Adaptive relay quality.** The receiver estimates available bandwidth from incoming video frames. The host combines this feedback with round-trip latency and queue pressure to adjust resolution, frame rate and bitrate. Active windows share the budget, subject to encoder minimums. User limits still apply, and switching back to a direct connection clears the relay limits. With older receivers the host steps through quality levels based on video demand, queue pressure and latency.
+**Adaptive relay quality.** On a single relay stream, Original keeps the source aspect ratio up to a 2560-pixel long edge. The bitrate cap starts at 1.2 Mbps, rises to 2.6 Mbps after 1.5 seconds and reaches 4.9 Mbps after 3.5 seconds. High latency or a quiet screen alone does not lower resolution. A stalled sender, dropped frames or sustained video backlog can trigger a temporary reduction. The first frame may take longer to arrive. Source size, device limits and user settings still apply. Auto starts at up to 1280 pixels. Active windows share bandwidth. Switching to a direct connection clears relay limits.
 
 If a connection is slow or stuck on the relay, open **Link Check** in the desktop app for a diagnosis.
 
@@ -369,9 +369,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 16 72
 cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 24 72 2000 adaptive
 cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 24 72 2000 legacy
+cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 20 239 5000 original
+cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 16 269 5000 desktop 214
+cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 16 269 5000 retina
 ```
 
-This starts a local Iroh relay with direct paths disabled. The first three arguments set each peer's upload limit in kbit/s, duration in seconds and added round-trip delay in milliseconds. The fourth changes the limit for the middle third of the run. The last two commands simulate 5 → 2 → 5 Mbps. Only the proxy knows the bandwidth schedule. The default `adaptive` mode polls the host controller. The `legacy` mode models the previous hint-driven encoder on the same transport.
+This starts a local Iroh relay with direct paths disabled. The first three arguments set each peer's upload limit in kbit/s, duration in seconds and added round-trip delay in milliseconds. The fourth changes the limit for the middle third of the run. Only the proxy knows the bandwidth schedule. The default `adaptive` mode uses Auto. The `legacy` mode models the previous hint-driven encoder. Both `original` and `desktop` send an Original request to the host. The former uses the available video budget and the latter sends small delta frames at up to 6 fps. The optional sixth argument sets the size of a 1080p keyframe in KiB (default 72). The `retina` mode runs the same quiet desktop test with a 1920 × 1080 logical desktop at 2× scale, capped at a 2560 × 1440 video frame. The keyframe size scales with pixel count.
 
 Compare received frame latency, frame rate, longest gap, missing frames, broken reference chains and final quality together. The synthetic video source charges a keyframe scaled to each new resolution. Timing runs from submission to receipt and excludes capture, encoding, decoding and display.
 
