@@ -2,6 +2,14 @@
 $ErrorActionPreference = "Stop"
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
+    dotnet run --project apps\windows\TailscaleTests -c Release
+    if ($LASTEXITCODE) { throw "Windows Tailscale provider tests failed" }
+    $plugin = "build\plugins\OpenUU-Tailscale-win-x64.exe"
+    $digest = (Get-FileHash $plugin -Algorithm SHA256).Hash
+    $assembly = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes((Resolve-Path "build\OpenUU-Windows\OpenUU.dll").Path))
+    if (!$assembly.Contains($digest)) { throw "Shipped Windows app does not pin this plugin" }
+    if (Test-Path "build\OpenUU-Windows\*Tailscale*.exe") { throw "The plugin must remain optional" }
+
     cargo build --locked --release -p openuu-coord
     if ($LASTEXITCODE) { throw "Test coordinator build failed" }
     $env:OPENUU_TEST_COORD_BIN = (Resolve-Path "target\release\openuu-coord.exe").Path

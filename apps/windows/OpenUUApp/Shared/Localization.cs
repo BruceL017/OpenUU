@@ -422,6 +422,15 @@ public static class L10n
 
     public static string TranslateCoreMessage(string raw)
     {
+        switch (raw)
+        {
+            case "Tailscale peer unavailable":
+            case "Tailscale has no visible peers":
+            case "Tailscale device not visible": return T("tail.not_found");
+            case "Tailscale device match ambiguous": return T("tail.ambiguous");
+            case "Tailscale device identity mismatch": return T("tail.mismatch");
+            case "Tailscale device code lookup failed": return T("tail.lookup");
+        }
         var lang = Current;
         if (lang == ResolvedLanguage.ZhHans || string.IsNullOrEmpty(raw))
             return raw;
@@ -923,6 +932,42 @@ public static class L10n
         ["online.lan"] = ("局域网在线", "區域網路線上", "LAN Online"),
         ["online.wan"] = ("远程在线", "遠端線上", "Remote Online"),
         ["online.offline"] = ("离线/待机", "離線/待機", "Offline"),
+        ["tail.sample"] = ("显示检测时 Tailscale 报告的线路。连接期间可能在直连和中继之间切换。", "顯示檢測時 Tailscale 回報的線路。連線期間可能在直連與中繼間切換。", "This is the path Tailscale reported during the test. It can switch between direct and relayed connections."),
+        ["tail.not_found"] = ("未找到可用的 Tailscale 设备。请检查两端登录状态、网络权限和设备码。", "找不到可用的 Tailscale 裝置。請檢查兩端登入狀態、網路權限與裝置碼。", "No matching Tailscale peer. Check sign-in, network access and the device code."),
+        ["tail.ambiguous"] = ("多台 Tailscale 设备匹配。请在设置中选择设备或输入其私网 IP。", "多台 Tailscale 裝置符合。請在設定選擇裝置或輸入其私網 IP。", "Several Tailscale peers match. Pick a device in Settings or enter its tailnet IP."),
+        ["tail.mismatch"] = ("Tailscale 设备身份不符，已停止连接。请核对设备。", "Tailscale 裝置身分不符，已停止連線。請核對裝置。", "Tailscale device identity mismatch. Verify the device before reconnecting."),
+        ["tail.lookup"] = ("设备码查询失败。请检查寻址服务或输入 Tailscale 私网 IP。", "裝置碼查詢失敗。請檢查尋址服務或輸入 Tailscale 私網 IP。", "Device code lookup failed. Check the coordinator or enter the tailnet IP."),
+        ["tail.off"] = ("关闭", "關閉", "Off"),
+        ["tail.system"] = ("系统客户端", "系統用戶端", "System client"),
+        ["tail.plugin"] = ("独立插件", "獨立外掛程式", "Standalone plugin"),
+        ["tail.only"] = ("新建远控连接仅用 Tailscale", "新建遠端連線僅用 Tailscale", "Use only Tailscale for new connections"),
+        ["tail.hint"] = ("在同一 Tailscale 网络中，可用 9 位设备码和访问密码连接。必要时通过 OpenUU 寻址服务核对身份。仅用模式不会回退到其他远控线路。", "在同一 Tailscale 網路中，可用 9 位裝置碼與存取密碼連線。必要時透過 OpenUU 尋址服務核對身分。僅用模式不會切換至其他遠端連線。", "Use your 9-digit code and password on the same tailnet. OpenUU may look up device identity. Tailscale-only connections never fall back to other routes."),
+        ["tail.service"] = ("Windows 服务接管被控时，独立插件仅用于控制其他设备。无人值守被控请使用系统 Tailscale。", "Windows 服務接管被控時，獨立外掛程式僅用於控制其他裝置。無人值守請使用系統 Tailscale。", "While the Windows service hosts, the standalone plugin is for outgoing sessions only. Use system Tailscale for unattended hosting."),
+        ["tail.starting"] = ("正在连接…", "正在連線…", "Connecting…"),
+        ["tail.ready"] = ("已连接", "已連線", "Connected"),
+        ["tail.pending"] = ("Tailscale 确认中", "Tailscale 確認中", "Tailscale · checking"),
+        ["tail.direct"] = ("Tailscale 直连", "Tailscale 直連", "Tailscale direct"),
+        ["tail.relay"] = ("Tailscale 中继", "Tailscale 中繼", "Tailscale relay"),
+        ["tail.iroh"] = ("Iroh 直连", "Iroh 直連", "Iroh direct"),
+        ["tail.openuu"] = ("OpenUU 中继", "OpenUU 中繼", "OpenUU relay"),
+        ["tail.login"] = ("等待登录", "等待登入", "Waiting for sign-in"),
+        ["tail.approval"] = ("等待网络管理员批准", "等待網路管理員批准", "Waiting for admin approval"),
+        ["tail.unavailable"] = ("连接不可用，请检查网络后重试", "連線不可用，請檢查網路後重試", "Unavailable. Check your network and retry."),
+        ["tail.no_cli"] = ("未找到系统客户端，请安装 Tailscale 或选择独立插件", "未找到系統用戶端，請安裝 Tailscale 或選擇獨立外掛程式", "Install the Tailscale client or choose the standalone plugin."),
+        ["tail.system_login"] = ("请在系统 Tailscale 中登录并连接", "請在系統 Tailscale 登入並連線", "Sign in and connect in the Tailscale app."),
+        ["tail.missing"] = ("插件未安装", "尚未安裝外掛程式", "Plugin not installed"),
+        ["tail.no_build"] = ("此构建未提供插件校验信息", "此版本未提供外掛程式驗證資訊", "This build has no verified plugin."),
+        ["tail.verify"] = ("插件版本或校验值不符，请重新安装", "外掛程式版本或驗證碼不符，請重新安裝", "Plugin verification failed. Reinstall the matching version."),
+        ["tail.browser"] = ("浏览器未打开，请重试", "瀏覽器未開啟，請重試", "Could not open browser. Retry sign-in."),
+        ["tail.signin"] = ("登录 Tailscale", "登入 Tailscale", "Sign in to Tailscale"),
+        ["tail.signout"] = ("退出插件账号", "登出外掛程式帳號", "Sign out of plugin"),
+        ["tail.install"] = ("下载并安装", "下載並安裝", "Download and install"),
+        ["tail.file"] = ("从文件安装", "從檔案安裝", "Install from file"),
+        ["tail.uninstall"] = ("卸载插件", "移除外掛程式", "Uninstall plugin"),
+        ["tail.retry"] = ("重试", "重試", "Retry"),
+        ["tail.busy"] = ("正在处理，请稍候…", "處理中，請稍候…", "Working…"),
+        ["tail.failed"] = ("操作失败。请检查网络或选择当前版本的 Windows x64 插件。", "操作失敗。請檢查網路或選擇目前版本的 Windows x64 外掛程式。", "Could not complete the operation. Check your connection or choose the matching Windows x64 plugin."),
+        ["tail.peer"] = ("填入设备地址", "填入裝置位址", "Use peer address"),
         ["tier.lan"] = ("局域网直连", "區域網路直連", "LAN Direct"),
         ["tier.p2p"] = ("P2P 直连", "P2P 直連", "P2P Direct"),
         ["tier.relay"] = ("中继保底", "中繼備援", "Relay"),

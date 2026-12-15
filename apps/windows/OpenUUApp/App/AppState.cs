@@ -14,6 +14,9 @@ using OpenUU.Shared;
 
 public sealed class UserPrefsModel
 {
+    public TailMode TailscaleMode { get; set; }
+    public bool TailscaleOnly { get; set; }
+    public Dictionary<string, string> TailscaleBindings { get; set; } = new();
     public string ManualHostIp { get; set; } = "";
     public string ManualHostPort { get; set; } = "39481";
     public string ClientPin { get; set; } = "";
@@ -658,6 +661,16 @@ public sealed class AppState : ObservableBase, IDisposable
 
     public event Action? StateMutated;
 
+    internal TailscaleProvider Tailscale { get; }
+    private string? _hostTransport;
+
+    private void SaveTailSettings()
+    {
+        _prefs.TailscaleMode = Tailscale.Mode;
+        _prefs.TailscaleOnly = Tailscale.Only;
+        SavePrefs();
+    }
+
     public AppState(string? customConfigDir = null)
     {
         _customConfigDir = customConfigDir;
@@ -719,6 +732,14 @@ public sealed class AppState : ObservableBase, IDisposable
             });
         };
 
+        var pluginRoot = Path.Combine(string.IsNullOrWhiteSpace(customConfigDir)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OpenUU")
+            : appDataDir, "Plugins", "Tailscale");
+        Tailscale = new TailscaleProvider(pluginRoot, () => HostBridge.GetIdentitySnapshot()?.EndpointId,
+            _prefs.TailscaleBindings ??= new(), SaveTailSettings);
+        if (_prefs.TailscaleMode is TailMode.SystemClient or TailMode.Plugin)
+            Tailscale.Select(_prefs.TailscaleMode, _prefs.TailscaleOnly, persist: false);
+
         SetupHostCallbacks();
         SetupSharedManagers();
     }
@@ -779,9 +800,8 @@ public sealed class AppState : ObservableBase, IDisposable
             if (IsHostRunning && !string.IsNullOrEmpty(HostLinkBadge))
             {
                 uint rtt = CaptureManager.LinkRttMs;
-                HostLinkBadge = rtt > 0
-                    ? $"{CaptureManager.NetworkTier.GetLabel()} · {rtt}ms"
-                    : CaptureManager.NetworkTier.GetLabel();
+                if (!IsServiceModeActive)
+                    HostLinkBadge = CaptureManager.NetworkTier.RouteLabel(_hostTransport, rtt);
             }
             if (L10n.IsIdleReadyText(StatusLog))
                 StatusLog = L10n.T("status.ready");
@@ -881,7 +901,8 @@ public sealed class AppState : ObservableBase, IDisposable
                     {
                         CaptureManager.NetworkTier = tier;
                         CaptureManager.LinkRttMs = rtt;
-                        HostLinkBadge = rtt > 0 ? $"{tier.GetLabel()} · {rtt}ms" : tier.GetLabel();
+                        _hostTransport = evt.LinkTransport;
+                        HostLinkBadge = tier.RouteLabel(_hostTransport, rtt);
                         StateMutated?.Invoke();
                     });
                     break;
@@ -1280,6 +1301,7 @@ public sealed class AppState : ObservableBase, IDisposable
         _activeSessionOrder.Remove(device.Id);
         if (!string.IsNullOrEmpty(device.RemoteDeviceId))
         {
+            Tailscale.Forget(device.RemoteDeviceId);
             HostBridge.RemoveTrustedPeer(device.RemoteDeviceId);
             ProbeBridge.RemoveTrustedPeer(device.RemoteDeviceId);
         }
@@ -1333,6 +1355,12 @@ public sealed class AppState : ObservableBase, IDisposable
         sess.OnConnected = (connectedSess, remoteName, remoteDevId) =>
         {
             ClipboardSync.Start();
+            if (Tailscale.Mode != TailMode.Off)
+            {
+                var active = connectedSess.Bridge.GetIdentitySnapshot();
+                if (active?.ActivePeerId == remoteDevId)
+                    Tailscale.Remember(active.ActiveTailIp, remoteDevId);
+            }
             var saved = DeviceBook.RecordConnectedHost(
                 connectedSess.Id,
                 remoteName,
@@ -1666,6 +1694,7 @@ public sealed class AppState : ObservableBase, IDisposable
 
     public void RevokeTrustedPeer(TrustedPeerModel peer)
     {
+        Tailscale.Forget(peer.DeviceId);
         HostBridge.RemoveTrustedPeer(peer.DeviceId);
         ProbeBridge.RemoveTrustedPeer(peer.DeviceId);
         foreach (var s in _sessions.Values)
@@ -2408,6 +2437,7 @@ public sealed class AppState : ObservableBase, IDisposable
             s.Dispose();
         _sessions.Clear();
 
+        Tailscale.Dispose();
         HostBridge.Dispose();
         ProbeBridge.Dispose();
         DiagBridge.Dispose();

@@ -86,6 +86,18 @@ public static class StreamNetworkTierExtensions
         _ => "lan"
     };
 
+    public static string RouteLabel(this StreamNetworkTier tier, string? transport, uint rtt = 0)
+    {
+        var label = transport switch {
+            "tailscale_pending" => L10n.T("tail.pending"),
+            "tailscale" => L10n.T(tier == StreamNetworkTier.WanDirect ? "tail.direct" : "tail.relay"),
+            "iroh" when tier == StreamNetworkTier.WanDirect => L10n.T("tail.iroh"),
+            "iroh" when tier == StreamNetworkTier.WanRelay => L10n.T("tail.openuu"),
+            _ => tier.GetLabel()
+        };
+        return rtt > 0 ? $"{label} · {rtt}ms" : label;
+    }
+
     public static string GetLabel(this StreamNetworkTier tier) => tier switch
     {
         StreamNetworkTier.WanDirect => L10n.T("tier.p2p"),
@@ -234,6 +246,12 @@ public sealed class DeviceProbeResultModel
 
 public sealed class IdentitySnapshotModel
 {
+    [JsonPropertyName("active_peer_id")]
+    public string? ActivePeerId { get; set; }
+
+    [JsonPropertyName("active_tail_ip")]
+    public string? ActiveTailIp { get; set; }
+
     [JsonPropertyName("device_id")]
     public string DeviceId { get; set; } = "";
 
@@ -499,6 +517,9 @@ public sealed class ControlEventMessage
     [JsonPropertyName("link_mode")]
     public string? LinkMode { get; set; }
 
+    [JsonPropertyName("link_transport")]
+    public string? LinkTransport { get; set; }
+
     [JsonPropertyName("rtt_ms")]
     public uint? RttMs { get; set; }
 
@@ -669,6 +690,12 @@ public sealed class LinkDiagReportModel
 
     [JsonPropertyName("link_mode")]
     public string LinkMode { get; set; } = "lan";
+
+    [JsonPropertyName("link_transport")]
+    public string LinkTransport { get; set; } = "";
+
+    [JsonIgnore]
+    public bool IsTailscale => LinkTransport is "tailscale" or "tailscale_pending";
 
     [JsonPropertyName("transport_protocol")]
     public string TransportProtocol { get; set; } = "";

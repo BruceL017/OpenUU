@@ -329,7 +329,7 @@ public sealed class ServiceHostWorker : IDisposable
                     {
                         _captureManager.NetworkTier = tier;
                         _captureManager.LinkRttMs = rtt;
-                        _hostLinkBadge = rtt > 0 ? $"{tier.GetLabel()} · {rtt}ms" : tier.GetLabel();
+                        _hostLinkBadge = tier.RouteLabel(evt.LinkTransport, rtt);
                     });
                     break;
                 }

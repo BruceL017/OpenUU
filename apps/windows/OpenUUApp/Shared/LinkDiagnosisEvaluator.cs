@@ -167,7 +167,14 @@ public static class LinkDiagnosisEvaluator
         bool isLan = report.LinkMode == "lan";
         string punchSummary = "";
         DiagCheckItem pathItem;
-        if (isLan)
+        if (report.IsTailscale)
+        {
+            pathItem = new DiagCheckItem("path", L10n.T("diag.cat_path"),
+                isRelay ? DiagHealthLevel.Warning : DiagHealthLevel.Good,
+                StreamNetworkTierExtensions.Parse(report.LinkMode).RouteLabel(report.LinkTransport),
+                L10n.T("tail.sample"));
+        }
+        else if (isLan)
         {
             pathItem = new DiagCheckItem(
                 "path",
@@ -395,7 +402,7 @@ public static class LinkDiagnosisEvaluator
             heroTitle = L10n.T("diag.hero_perm_title");
             heroSummary = L10n.T("diag.dev_perm_missing_desc");
         }
-        else if (report.SameLanSubnetMissed)
+        else if (!report.IsTailscale && report.SameLanSubnetMissed)
         {
             heroTitle = L10n.T("diag.hero_missed_lan_title");
             heroSummary = L10n.T("diag.path_missed_lan_desc");
@@ -412,7 +419,7 @@ public static class LinkDiagnosisEvaluator
         }
         else if (hasLowBandwidth || isRelay)
         {
-            heroTitle = L10n.T("diag.hero_relay_title");
+            heroTitle = report.IsTailscale ? pathItem.Headline : L10n.T("diag.hero_relay_title");
             heroSummary = pathItem.PlainExplanation;
         }
         else if (hasHighLatency)
@@ -428,7 +435,7 @@ public static class LinkDiagnosisEvaluator
 
         bool recSmooth = hasSevereJitterOrLoss || hasLowBandwidth || hasHighLatency || slowDecode;
         bool recHigh = canOfferHighClarityPreset && !hasSevereJitterOrLoss && (report.DownlinkMbps >= 2.0f || !report.ProbeSupported);
-        bool showGuides = isRelay || report.LocalTunDetected || report.LocalProxyDetected;
+        bool showGuides = !report.IsTailscale && (isRelay || report.LocalTunDetected || report.LocalProxyDetected);
 
         return new EvaluatedLinkDiagnosis(
             overall,

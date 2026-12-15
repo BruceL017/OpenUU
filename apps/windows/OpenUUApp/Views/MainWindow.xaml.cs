@@ -89,6 +89,9 @@ public partial class MainWindow : Window
         };
         _syncingUi = true;
         InitializeComponent();
+        _state.Tailscale.Changed += RefreshTailscale;
+        Closed += (_, _) => _state.Tailscale.Changed -= RefreshTailscale;
+        RefreshTailscale();
         _syncingUi = false;
 
         if (IconCompositor.BrandSquircleIcon != null)
@@ -221,6 +224,7 @@ public partial class MainWindow : Window
             DeployPromptText.Text = SelfHostAiPrompt;
             SettingsCurrentVerText.Text = L10n.F("upd.current_ver_full", AppVersion.Display);
             InvalidateDynamicSectionCaches();
+            RefreshTailscale();
             RebuildLocalizedCombos();
             SyncAllFromState();
         });
@@ -287,6 +291,9 @@ public partial class MainWindow : Window
                     countPill.ToolTip = null;
                 }
             }
+
+            TailService.Visibility = _state.Tailscale.Mode == TailMode.Plugin && _state.IsServiceModeActive
+                ? Visibility.Visible : Visibility.Collapsed;
 
             // Sidebar Status Card
             SidebarHostDot.Fill = _state.IsHostRunning
@@ -1045,6 +1052,9 @@ public partial class MainWindow : Window
             if (!string.IsNullOrEmpty(sess.LinkBadge))
             {
                 refs.LinkBadgeText.Text = sess.LinkBadge;
+                refs.LinkBadgeText.Foreground = sess.IsDirect switch {
+                    true => System.Windows.Media.Brushes.SeaGreen, false => System.Windows.Media.Brushes.DarkOrange, null => System.Windows.Media.Brushes.Gray
+                };
                 refs.LinkBadgeBorder.Visibility = Visibility.Visible;
             }
             else
@@ -2944,6 +2954,8 @@ public partial class MainWindow : Window
             "wan_direct" => report.IsIpv6 ? "IPv6 P2P" : L10n.T("tier.p2p"),
             _ => L10n.T("tier.relay")
         };
+        if (report.IsTailscale || report.LinkTransport == "iroh")
+            chanText = StreamNetworkTierExtensions.Parse(report.LinkMode).RouteLabel(report.LinkTransport);
         var metrics = new List<(string Label, string Value)>
         {
             (L10n.T("diag.pill_channel"), chanText),
@@ -3344,7 +3356,7 @@ public partial class MainWindow : Window
             col.Children.Add(badgeRow);
         }
 
-        if (report.LocalTunDetected && (!report.Ok || report.LinkMode == "wan_relay") && !_state.WanAllowDirectInterface)
+        if (!report.IsTailscale && report.LocalTunDetected && (!report.Ok || report.LinkMode == "wan_relay") && !_state.WanAllowDirectInterface)
         {
             var settings = CreateDiagGuideButton("\uE713", L10n.T("diag.open_direct_interface"), primary: true);
             settings.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;

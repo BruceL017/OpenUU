@@ -1327,6 +1327,38 @@
                             </StackPanel>
                         </Border>
 
+                        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,16">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,12">
+                                    <TextBlock Text="Tailscale" FontSize="14.5" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" />
+                                    <TextBlock x:Name="TailState" TextAlignment="Right" TextWrapping="Wrap" Margin="12,0,0,0" Foreground="{StaticResource TextSecondary}" />
+                                </DockPanel>
+                                <WrapPanel>
+                                    <ComboBox x:Name="TailChoice" MinWidth="180" Height="30" SelectionChanged="TailChoiceChanged" Margin="0,0,16,8">
+                                        <ComboBoxItem Content="{DynamicResource L_tail_off}" />
+                                        <ComboBoxItem Content="{DynamicResource L_tail_system}" />
+                                        <ComboBoxItem Content="{DynamicResource L_tail_plugin}" />
+                                    </ComboBox>
+                                    <CheckBox x:Name="TailOnly" Style="{StaticResource ModernToggleSwitchStyle}" Margin="0,0,0,8" VerticalAlignment="Center"
+                                              Content="{DynamicResource L_tail_only}" Click="TailOnlyClicked" />
+                                </WrapPanel>
+                                <TextBlock Text="{DynamicResource L_tail_hint}" TextWrapping="Wrap" Foreground="{StaticResource TextSecondary}" />
+                                <TextBlock x:Name="TailService" Text="{DynamicResource L_tail_service}" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="{StaticResource TextSecondary}" />
+                                <WrapPanel x:Name="TailActions">
+                                    <Button x:Name="TailInstall" Content="{DynamicResource L_tail_install}" Style="{StaticResource PrimaryButtonStyle}" Margin="0,10,8,0" Click="TailAction" />
+                                    <Button x:Name="TailFile" Content="{DynamicResource L_tail_file}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,10,8,0" Click="TailAction" />
+                                    <Button x:Name="TailLogin" Content="{DynamicResource L_tail_signin}" Style="{StaticResource PrimaryButtonStyle}" Margin="0,10,8,0" Click="TailAction" />
+                                    <Button x:Name="TailRetry" Content="{DynamicResource L_tail_retry}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,10,8,0" Click="TailAction" />
+                                    <Button x:Name="TailLogout" Content="{DynamicResource L_tail_signout}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,10,8,0" Click="TailAction" />
+                                    <Button x:Name="TailRemove" Content="{DynamicResource L_tail_uninstall}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,10,8,0" Click="TailAction" />
+                                </WrapPanel>
+                                <WrapPanel x:Name="TailPeers" Margin="0,10,0,0">
+                                    <ComboBox x:Name="TailNodes" Width="260" Height="30" Margin="0,0,8,0" />
+                                    <Button Style="{StaticResource SecondaryButtonStyle}" Content="{DynamicResource L_tail_peer}" Click="UseTailPeer" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
                         <!-- 2. Startup & Auto-Host -->
                         <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,16">
                             <StackPanel>

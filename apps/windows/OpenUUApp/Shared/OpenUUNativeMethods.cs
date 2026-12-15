@@ -5,6 +5,9 @@ namespace OpenUU.Shared;
 internal static unsafe class OpenUUNativeMethods
 {
     private const string CoreDll = "openuu_core";
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_set_tailscale_json([MarshalAs(UnmanagedType.LPUTF8Str)] string routes);
+
     private const string MediaDll = "openuu_win_media";
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

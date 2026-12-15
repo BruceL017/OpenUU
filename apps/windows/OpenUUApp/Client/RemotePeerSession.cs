@@ -88,6 +88,9 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
     private string _statusMessage = L10n.T("sess.disconnected");
     private StreamNetworkTier? _lastLinkTier;
     private uint _lastLinkRttMs;
+    private string? _lastTransport;
+    public bool? IsDirect => _lastTransport == "tailscale_pending" || _lastLinkTier == null
+        ? null : _lastLinkTier != StreamNetworkTier.WanRelay;
     private volatile bool _hevcWarnLoggedThisSession;
     public string StatusMessage
     {
@@ -278,7 +281,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         if (Phase == RemoteSessionPhase.Idle)
             StatusMessage = L10n.T("sess.disconnected");
         if (_lastLinkTier is { } tier && IsConnected)
-            LinkBadge = _lastLinkRttMs > 0 ? $"{tier.GetLabel()} · {_lastLinkRttMs}ms" : tier.GetLabel();
+            LinkBadge = tier.RouteLabel(_lastTransport, _lastLinkRttMs);
         else if (IsConnecting)
             LinkBadge = L10n.T("sess.handshaking");
         foreach (var pw in _proxyWindows.Values)
@@ -346,7 +349,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                         OpenUULogger.Shared.Info("VIDEO", $"[{Alias}] HEVC decoder unavailable; requested H.264 stream from host");
                     Bridge.RequestAppList();
 
-                    string remoteDevId = Bridge.GetIdentitySnapshot()?.TrustedPeers.FirstOrDefault()?.DeviceId ?? "";
+                    string remoteDevId = Bridge.GetIdentitySnapshot()?.ActivePeerId ?? "";
                     OnConnected?.Invoke(this, rawName, remoteDevId);
 
                     if (AutoOpenFullDesktopOnConnect)
@@ -394,6 +397,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                     {
                         var tier = StreamNetworkTierExtensions.Parse(evt.LinkMode);
                         uint rtt = evt.RttMs ?? 0;
+                        _lastTransport = evt.LinkTransport;
                         _lastLinkTier = tier;
                         _lastLinkRttMs = rtt;
                         if (!string.IsNullOrWhiteSpace(evt.PeerOs))
@@ -409,7 +413,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                             }
                         }
                         VideoRouter.SetWanJitterMode(tier != StreamNetworkTier.Lan);
-                        LinkBadge = rtt > 0 ? $"{tier.GetLabel()} · {rtt}ms" : tier.GetLabel();
+                        LinkBadge = tier.RouteLabel(evt.LinkTransport, rtt);
                         OnStateMutated?.Invoke();
                         break;
                     }
