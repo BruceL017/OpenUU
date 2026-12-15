@@ -1141,6 +1141,14 @@
       "harmonyos-hap":
         assets.find((a) => /harmonyos.*\.hap$/i.test(a.name)) || assets.find((a) => /\.hap$/i.test(a.name)),
     };
+    // Only offer the binary for this release and CPU, never a notices file or an older plugin.
+    for (const arch of ["arm64", "x86_64"]) {
+      const key = "tailscale-" + arch;
+      const asset = assets.find((a) => a.name === "OpenUU-" + rel.tag_name + "-Tailscale-" + arch);
+      map[key] = asset;
+      const link = document.querySelector(`a[data-dl-link="${key}"]`);
+      if (link) link.hidden = !pickMirrorUrl(asset);
+    }
     applyDownloadLinks(map, null);
     syncHapInfo(rel.tag_name, map["harmonyos-hap"]);
 
