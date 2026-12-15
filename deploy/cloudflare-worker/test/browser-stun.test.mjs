@@ -54,8 +54,16 @@ function mockNetwork(nodes) {
 test("native probes, browser ICE and desktop direct rules cover the same providers", () => {
   const read = (path) => readFileSync(new URL('../../../' + path, import.meta.url), "utf8");
   const configured = mockNetwork().selector.urls().map(url => url.slice(5));
-  const native = read("crates/openuu-core/src/wan.rs").match(/const STUN_SERVERS[^=]*= &\[([\s\S]*?)\];/)[1];
-  assert.deepEqual([...native.matchAll(/"([^"]+)"/g)].map(match => match[1]), configured);
+  const source = read("crates/openuu-core/src/wan.rs");
+  const own = source.match(/const OPENUU_STUN:\s*&str\s*=\s*"([^"]+)"/)?.[1];
+  const modes = source.match(/const STUN_SERVERS\b[\s\S]*?=\s*match\b([\s\S]*?)\n};/)?.[1];
+  assert.ok(own && modes, "missing native STUN configuration");
+  assert.match(modes, /b"self-hosted"\s*\)\s*=>\s*&\[\s*OPENUU_STUN\s*\]/);
+  const automatic = modes.match(/_\s*=>\s*&\[([\s\S]*?)\]/)?.[1];
+  assert.ok(automatic, "missing default STUN provider list");
+  const native = automatic.split(",").map(s => s.trim()).filter(Boolean)
+    .map(entry => entry === "OPENUU_STUN" ? own : JSON.parse(entry));
+  assert.deepEqual(native, configured);
   for (const path of [
     "apps/macos/Sources/OpenUUApp/Views/LinkDiagnosticsView.swift",
     "apps/windows/OpenUUApp/Shared/LinkDiagnosisEvaluator.cs",

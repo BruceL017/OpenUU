@@ -342,6 +342,9 @@ struct NetworkAndLogsView: View {
     @ObservedObject var state: AppState
     @ObservedObject private var lang = AppLanguageManager.shared
     @State private var copiedDeployPrompt = false
+    // Connect and diagnostic actions also save their WAN configuration. Keep the
+    // opt-in out of those requests until the user explicitly saves this page.
+    @State private var directInterfaceDraft: Bool?
 
     static let githubRepoURL = "https://github.com/onekb/OpenUU"
     static var selfHostAIPrompt: String {
@@ -388,6 +391,18 @@ struct NetworkAndLogsView: View {
                             .font(.system(size: 12.5, design: .monospaced))
                             .textFieldStyle(.roundedBorder)
                     }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Toggle(L10n.t("net.direct_interface"), isOn: Binding(
+                            get: { directInterfaceDraft ?? state.wanAllowDirectInterface },
+                            set: { directInterfaceDraft = $0 }
+                        ))
+                        .toggleStyle(.checkbox)
+                        Text(L10n.t("net.direct_interface_hint"))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 20)
+                    }
                     HStack(spacing: 16) {
                         Toggle(L10n.t("net.public_fallback"), isOn: $state.wanEnablePublicFallback)
                             .toggleStyle(.checkbox)
@@ -400,11 +415,15 @@ struct NetworkAndLogsView: View {
                             state.wanRelayAuthToken = AppState.defaultRelayToken
                             state.wanEnablePublicFallback = true
                             state.wanAllowInsecureTLS = false
-                            state.saveWanSettings()
+                            if state.saveWanSettings() {
+                                directInterfaceDraft = nil
+                            }
                         }
                         .controlSize(.small)
                         Button(L10n.t("net.save_btn")) {
-                            state.saveWanSettings()
+                            if state.saveWanSettings(allowDirectInterface: directInterfaceDraft) {
+                                directInterfaceDraft = nil
+                            }
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)

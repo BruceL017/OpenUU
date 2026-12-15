@@ -1574,6 +1574,22 @@
                                 <TextBox x:Name="WanTokenBox" Grid.Column="1" FontFamily="Consolas" Style="{StaticResource RoundedTextBoxStyle}" views:UiAssist.Placeholder="{DynamicResource L_net_token_ph}" TextChanged="WanFormField_Changed" />
                             </Grid>
 
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <CheckBox x:Name="WanDirectInterfaceCheck"
+                                          Style="{StaticResource ModernToggleSwitchStyle}"
+                                          Content="{DynamicResource L_net_direct_interface}"
+                                          AutomationProperties.HelpText="{DynamicResource L_net_direct_interface_hint}"
+                                          VerticalAlignment="Center" Margin="0,0,16,0" FontSize="12"
+                                          Checked="WanFormCheck_Changed" Unchecked="WanFormCheck_Changed" />
+                                <TextBlock Grid.Column="1" Text="{DynamicResource L_net_direct_interface_hint}"
+                                           TextWrapping="Wrap" VerticalAlignment="Center" FontSize="11.5"
+                                           Foreground="{StaticResource TextSecondary}" />
+                            </Grid>
+
                             <Grid>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <CheckBox x:Name="WanFallbackCheck" Style="{StaticResource ModernToggleSwitchStyle}" Content="{DynamicResource L_net_public_fallback}" Margin="0,0,22,0" FontSize="12" Checked="WanFormCheck_Changed" Unchecked="WanFormCheck_Changed" />
