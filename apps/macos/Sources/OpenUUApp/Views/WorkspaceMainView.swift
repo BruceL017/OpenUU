@@ -596,10 +596,11 @@ struct RemoteControlHomeView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    if !state.hostLinkBadge.isEmpty {
-                        Text("· \(state.hostLinkBadge)")
+                    if let link = state.hostLink {
+                        Text("· \(link.badge)")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(link.color)
+                            .layoutPriority(1)
                     }
                 }
             }
@@ -947,7 +948,7 @@ private struct ActiveSessionQuickPanel: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Circle()
-                    .fill(session.phase.isConnected ? Color.green : Color.orange)
+                    .fill(session.link?.color ?? .orange)
                     .frame(width: 9, height: 9)
                 Text(session.alias)
                     .font(.system(size: 14, weight: .bold))
@@ -956,8 +957,8 @@ private struct ActiveSessionQuickPanel: View {
                         .font(.system(size: 11, weight: .semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
-                        .background(Color.green.opacity(0.15))
-                        .foregroundStyle(.green)
+                        .background((session.link?.color ?? .secondary).opacity(0.15))
+                        .foregroundStyle(session.link?.color ?? .secondary)
                         .clipShape(Capsule())
                 }
                 Text(L10n.f("session.open_windows_count", session.openWindowCount))
@@ -1423,10 +1424,11 @@ private struct ManagedDeviceCardView: View {
             // Status & Notes row
             HStack(spacing: 6) {
                 if isConnected {
-                    Circle().fill(Color.green).frame(width: 7, height: 7)
-                    Text(L10n.f("devices.controlling_badge", (session?.linkBadge.isEmpty == false ? session!.linkBadge : L10n.t("devices.connected"))))
+                    let color = session?.link?.color ?? Color.secondary
+                    Circle().fill(color).frame(width: 7, height: 7)
+                    Text(L10n.f("devices.controlling_badge", session?.link?.badge ?? L10n.t("devices.connected")))
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(color)
                 } else if isConnecting {
                     TimelineView(.periodic(from: .now, by: 1.0)) { context in
                         let secs = session?.elapsedConnectingSeconds(at: context.date) ?? 0
@@ -1679,7 +1681,7 @@ private struct MultiHostAppDrawerView: View {
                             } label: {
                                 HStack(spacing: 5) {
                                     Circle()
-                                        .fill(sess.phase.isConnected ? Color.green : Color.orange)
+                                        .fill(sess.link?.color ?? .orange)
                                         .frame(width: 7, height: 7)
                                     Text(sess.alias)
                                         .font(.system(size: 12, weight: selected ? .bold : .medium))

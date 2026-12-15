@@ -1033,6 +1033,7 @@ enum ControlEventJson {
     RelayBudget(crate::transport::RelayBudget),
     LinkQuality {
         link_mode: String,
+        link_transport: crate::wan::LinkTransport,
         rtt_ms: u32,
         remote_addr: String,
         peer_os: String,
@@ -1372,6 +1373,7 @@ fn attach_session_callbacks(
         ctx,
         &ControlEventJson::LinkQuality {
             link_mode: initial_link.mode.as_str().to_string(),
+            link_transport: initial_link.link_transport,
             rtt_ms: initial_link.rtt_ms,
             remote_addr: initial_link.remote_addr.clone(),
             peer_os: peer_os_str.clone(),
@@ -1472,6 +1474,7 @@ fn attach_session_callbacks(
     let active_for_link = Arc::clone(&active_session);
     tokio::spawn(async move {
         let mut last_mode = initial_link.mode;
+        let mut last_transport = initial_link.link_transport;
         let mut last_rtt = initial_link.rtt_ms;
         let mut last_physical_lan = initial_link.physical_lan;
         let mut last_full_check = Instant::now();
@@ -1526,8 +1529,11 @@ fn attach_session_callbacks(
             }
             let migrated = cur.mode != last_mode;
             let rtt_diff = cur.rtt_ms.abs_diff(last_rtt);
-            if cur.mode != last_mode || cur.physical_lan != last_physical_lan || rtt_diff >= 8 {
+            if migrated || cur.link_transport != last_transport
+                || cur.physical_lan != last_physical_lan || rtt_diff >= 8
+            {
                 last_mode = cur.mode;
+                last_transport = cur.link_transport;
                 last_rtt = cur.rtt_ms;
                 last_physical_lan = cur.physical_lan;
                 emit_control_json(
@@ -1535,6 +1541,7 @@ fn attach_session_callbacks(
                     ctx,
                     &ControlEventJson::LinkQuality {
                         link_mode: cur.mode.as_str().to_string(),
+                        link_transport: cur.link_transport,
                         rtt_ms: cur.rtt_ms,
                         remote_addr: cur.remote_addr,
                         peer_os: peer_os_str.clone(),
@@ -6306,16 +6313,19 @@ mod tests {
                 let code = std::env::var("OU_TEST_CODE").unwrap();
                 let node = std::env::var("OU_TEST_NODE").unwrap();
                 (*rt).identity.lock().unwrap().wan_config.coord_url = std::env::var("OU_TEST_COORD").unwrap();
-                let cfg = serde_json::json!({
+                let mut cfg = serde_json::json!({
                     "only": true, "plugin":true, "socket":format!("{root}/client"),
                     "peers":[{"name":node,"ip":addr.ip().to_string()}]
                 });
-                let cfg = CString::new(cfg.to_string()).unwrap();
-                assert_eq!(openuu_set_tailscale_json(cfg.as_ptr()), 0);
+                let publish = |cfg: &serde_json::Value| {
+                    let data = CString::new(cfg.to_string()).unwrap();
+                    assert_eq!(openuu_set_tailscale_json(data.as_ptr()), 0);
+                };
+                publish(&cfg);
                 let connect = |host: &CStr, pin: &CStr| {
                     // The actual port must come from the signed-in host ticket.
                     assert_eq!(openuu_connect_smart(rt, host.as_ptr(), 1, pin.as_ptr(),
-                        None, None, Some(test_status_cb), tx.as_ptr()), 0);
+                        Some(test_ctrl_cb), None, Some(test_status_cb), tx.as_ptr()), 0);
                 };
                 connect(c"127.0.0.1", c"123456");
                 wait("connect failed: Tailscale peer unavailable");
@@ -6324,6 +6334,27 @@ mod tests {
                 wait(&format!("connect failed: {UNIFIED_AUTH_OR_CODE_ERR}"));
                 connect(&formatted, c"123456");
                 assert!(wait("connected to host:").ends_with("(Tailscale)"));
+                // Drive provider snapshots on the same live QUIC session. Pending
+                // and relay share a quality tier but must trigger distinct UI events.
+                let expect_link = |transport: &str, mode: &str| {
+                    loop {
+                        let msg = wait(r#"{"type":"link_quality""#);
+                        let event: serde_json::Value = serde_json::from_str(&msg).unwrap();
+                        if event["link_transport"] == transport && event["link_mode"] == mode {
+                            break;
+                        }
+                    }
+                };
+                expect_link("tailscale_pending", "wan_relay");
+                cfg["peers"][0]["active"] = true.into();
+                publish(&cfg);
+                expect_link("tailscale", "wan_relay");
+                cfg["peers"][0]["direct"] = true.into();
+                publish(&cfg);
+                expect_link("tailscale", "wan_direct");
+                cfg["peers"][0]["direct"] = false.into();
+                publish(&cfg);
+                expect_link("tailscale", "wan_relay");
                 let snap = CString::from_raw(openuu_get_identity_json(rt));
                 let value: serde_json::Value = serde_json::from_slice(snap.as_bytes()).unwrap();
                 assert_eq!(value["trusted_peers"][0]["device_code"], code);

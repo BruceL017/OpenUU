@@ -27,6 +27,8 @@ pub struct Peer {
     #[serde(default)]
     device: String,
     #[serde(default)]
+    active: bool,
+    #[serde(default)]
     direct: bool,
     #[serde(default)]
     dns: String,
@@ -288,8 +290,19 @@ impl Network {
     }
 }
 
-pub fn path(ip: IpAddr) -> Option<bool> {
-    NETWORK.borrow().peer(ip).map(|p| p.direct)
+pub fn path(ip: IpAddr) -> Option<(crate::wan::LinkMode, crate::wan::LinkTransport)> {
+    use crate::wan::{LinkMode, LinkTransport};
+    // Sample both values under one snapshot. Keep conservative relay budgets
+    // while waiting for the first active status from the helper or system CLI.
+    NETWORK.borrow().peer(ip).map(|p| {
+        if p.direct {
+            (LinkMode::WanDirect, LinkTransport::Tailscale)
+        } else if p.active {
+            (LinkMode::WanRelay, LinkTransport::Tailscale)
+        } else {
+            (LinkMode::WanRelay, LinkTransport::TailscalePending)
+        }
+    })
 }
 
 /// Swift passes only filtered local status. Empty snapshots clear stale routes.
@@ -526,6 +539,7 @@ mod tests {
             name: format!("ou-{}", &tp.endpoint_id[..32]),
             ip: "100.65.2.1".parse().unwrap(),
             device: String::new(),
+            active: false,
             direct: false,
             dns: String::new(),
         });

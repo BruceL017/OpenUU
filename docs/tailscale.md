@@ -16,7 +16,7 @@
 2. 控制端可直接输入 9 位 OpenUU 设备码，也可在首页 Tailscale 菜单或设置里选择设备，或输入私网 IPv4、设备名或完整 MagicDNS 名称。可见的节点未必开启了 OpenUU。首次连接仍需访问密码。
 3. 连接成功后，本机会把 Tailscale 的稳定节点 ID 与当前会话的 OpenUU 设备 ID 关联。已关联设备或可匹配插件节点名的完整票据可以参与常规多路径连接，远端证书指纹必须匹配。手动输入私网地址会直接使用该路径。撤销设备信任会清除本地关联。
 4. 仅用 Tailscale 时，9 位码优先使用本地信任记录。必要时用现有寻址服务核对设备身份，首次查号需提供访问密码，服务收到设备码和密码校验值。按已关联节点、插件公钥前缀、系统主机名的顺序匹配本机可见节点。身份冲突或同一优先级有多个匹配时停止连接。查号返回的公网和中继地址不会用于连接。发送访问密码前先校验主机证书指纹。此开关不关闭被控端原有的局域网和 Iroh 服务，也不限制应用其他联网功能。独立链路诊断需先建立会话。
-5. 本次支持私网 IPv4。设备列表显示的是 Tailscale 节点路径状态，未知路径按中继保守处理。系统客户端每 6 秒刷新一次，插件每 2 秒刷新一次。状态和网络策略可能变化，在线不代表一定能连接。
+5. 本次支持私网 IPv4。设备列表按会话显示「Tailscale 直连」「Tailscale 中继」「Iroh 直连」或「OpenUU 中继」。等待 Tailscale 节点报告路径时显示「Tailscale 确认中」，此时沿用中继码率。系统客户端每 6 秒刷新一次，插件每 2 秒刷新一次。状态和网络策略可能变化，在线不代表一定能连接。
 
 ## English
 
@@ -28,7 +28,7 @@ Quit the regular app before opening the local build. Both use the same bundle id
 
 Enter the 9-digit OpenUU code, select a peer on the home screen, or enter its tailnet IPv4 address, machine name or [MagicDNS](https://tailscale.com/docs/features/magicdns) name. Enable OpenUU hosting on the remote device, permit its UDP port (default 39481) and use the normal OpenUU password. Visible nodes may not run OpenUU. After a successful session, the local binding uses the stable Tailscale node ID and that session’s OpenUU device ID. Revoke trust to clear the binding. For complete tickets, a matching binding or derived plugin hostname can add a certificate-pinned route to the normal connection race.
 
-**Tailscale only** checks local trust first for 9-digit codes. When needed, the configured coordinator looks up the host identity using the code and a password proof on first use. The app matches visible peers by saved binding, plugin public-key prefix, then system hostname. Conflicting identities or multiple matches at the same priority stop the connection. The client checks the host certificate fingerprint before sending the password and never dials public or relay addresses from the lookup response. It does not disable LAN or Iroh hosting, or other application traffic. Use live diagnostics after connecting. The plugin supports tailnet IPv4. Peer path observations refresh every two seconds for the plugin and six seconds for the system client. Unconfirmed paths use the relay profile. Sign out before uninstalling to revoke the plugin node. Uninstalling removes the executable and retains local node state under `~/Library/Application Support/OpenUU/Plugins/Tailscale`.
+**Tailscale only** checks local trust first for 9-digit codes. When needed, the configured coordinator looks up the host identity using the code and a password proof on first use. The app matches visible peers by saved binding, plugin public-key prefix, then system hostname. Conflicting identities or multiple matches at the same priority stop the connection. The client checks the host certificate fingerprint before sending the password and never dials public or relay addresses from the lookup response. It does not disable LAN or Iroh hosting, or other application traffic. Use live diagnostics after connecting. The plugin supports tailnet IPv4. Peer path observations refresh every two seconds for the plugin and six seconds for the system client. The device list distinguishes Tailscale Direct, Tailscale Relay, Iroh Direct and OpenUU Relay. Unconfirmed Tailscale paths show “Tailscale · Checking” and use the relay profile. Sign out before uninstalling to revoke the plugin node. Uninstalling removes the executable and retains local node state under `~/Library/Application Support/OpenUU/Plugins/Tailscale`.
 
 ## Build and verification / 构建与验证
 
@@ -36,6 +36,7 @@ Enter the 9-digit OpenUU code, select a peer on the home screen, or enter its ta
 ./scripts/build-tailscale-plugin.sh
 OPENUU_ENABLE_TS_PLUGIN=1 MACOS_ARCH=arm64 ./scripts/build-macos.sh
 ./scripts/test-tailscale-provider.sh
+./scripts/test-session-link.sh
 ./scripts/test-tailscale-plugin.sh
 ```
 

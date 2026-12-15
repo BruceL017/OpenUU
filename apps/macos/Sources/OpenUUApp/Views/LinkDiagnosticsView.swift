@@ -58,6 +58,13 @@ struct EvaluatedLinkDiagnosis {
     let items: [DiagCheckItem]
 }
 
+private extension LinkDiagReportModel {
+    var sampledLink: SessionLink? {
+        guard let tier = StreamNetworkTier(rawValue: link_mode) else { return nil }
+        return SessionLink(tier: tier, transport: link_transport)
+    }
+}
+
 enum LinkDiagnosisEvaluator {
     static func natLabel(_ natCode: String) -> String {
         switch natCode.lowercased() {
@@ -172,10 +179,21 @@ enum LinkDiagnosisEvaluator {
 
         // 1. Path & Routing Check (近道还是绕远路 + 打洞失败具体原因)
         let pathItem: DiagCheckItem
-        let isRelay = report.link_mode == "wan_relay"
+        let link = report.sampledLink
+        let isRelay = report.link_mode == "wan_relay" && link?.isPending != true
         let isLan = report.link_mode == "lan"
         var punchSummary = ""
-        if isLan {
+        if let link, link.isTailscale {
+            let detail = link.isPending ? "diag.ts_pending" : (isRelay ? "diag.ts_relay" : "diag.ts_direct")
+            pathItem = DiagCheckItem(
+                id: "path",
+                icon: "point.3.connected.trianglepath.dotted",
+                categoryTitle: L10n.t("diag.cat_path"),
+                level: isRelay || link.isPending ? .warning : .good,
+                headline: link.label,
+                plainExplanation: L10n.t(detail)
+            )
+        } else if isLan {
             pathItem = DiagCheckItem(
                 id: "path",
                 icon: "point.3.connected.trianglepath.dotted",
@@ -419,7 +437,10 @@ enum LinkDiagnosisEvaluator {
         if missingPerm {
             heroTitle = L10n.t("diag.hero_perm_title")
             heroSummary = L10n.t("diag.dev_perm_missing_desc")
-        } else if report.same_lan_subnet_missed {
+        } else if let link, link.isPending {
+            heroTitle = link.label
+            heroSummary = pathItem.plainExplanation
+        } else if report.same_lan_subnet_missed && link?.isTailscale != true {
             heroTitle = L10n.t("diag.hero_missed_lan_title")
             heroSummary = L10n.t("diag.path_missed_lan_desc")
         } else if hasSevereJitterOrLoss {
@@ -429,7 +450,7 @@ enum LinkDiagnosisEvaluator {
             heroTitle = L10n.t("diag.hero_blur_title")
             heroSummary = clarityItem.plainExplanation
         } else if hasLowBandwidth || isRelay {
-            heroTitle = L10n.t("diag.hero_relay_title")
+            heroTitle = link?.isTailscale == true ? pathItem.headline : L10n.t("diag.hero_relay_title")
             heroSummary = pathItem.plainExplanation
         } else if hasHighLatency {
             heroTitle = L10n.t("diag.hero_high_rtt_title")
@@ -441,7 +462,7 @@ enum LinkDiagnosisEvaluator {
 
         let recommendSmooth = hasSevereJitterOrLoss || hasLowBandwidth || hasHighLatency || slowDecode
         let recommendHighClarity = canOfferHighClarityPreset && !hasSevereJitterOrLoss && (report.downlink_mbps >= 2.0 || !report.probe_supported)
-        let showGuides = isRelay || report.local_tun_detected || report.local_proxy_detected
+        let showGuides = link?.isTailscale != true && (isRelay || report.local_tun_detected || report.local_proxy_detected)
 
         return EvaluatedLinkDiagnosis(
             overallLevel: overall,
@@ -1609,7 +1630,7 @@ struct LinkDiagnosticsView: View {
                 envTagBadge(L10n.f("diag.proxy_detected_badge", evaluated.activeProxyBadge), highlight: true)
             }
 
-            if report.local_tun_detected && (!report.ok || report.link_mode == "wan_relay") && !state.wanAllowDirectInterface {
+            if report.sampledLink?.isTailscale != true && report.local_tun_detected && (!report.ok || report.link_mode == "wan_relay") && !state.wanAllowDirectInterface {
                 Button {
                     state.selectedTab = .networkLogs
                 } label: {
@@ -1754,10 +1775,10 @@ struct LinkDiagnosticsView: View {
     }
 
     private func channelShortLabel(_ r: LinkDiagReportModel) -> String {
-        switch r.link_mode {
-        case "lan": return L10n.t("tier.lan")
-        case "wan_direct": return r.is_ipv6 ? "IPv6 P2P" : L10n.t("tier.wan_direct")
-        default: return L10n.t("tier.wan_relay")
+        guard let link = r.sampledLink else { return "—" }
+        if link.tier == .wanDirect && r.is_ipv6 && !link.isTailscale {
+            return link.transport == "iroh" ? "\(link.label) · IPv6" : "IPv6 P2P"
         }
+        return link.label
     }
 }

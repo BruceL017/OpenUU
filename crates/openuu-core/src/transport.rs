@@ -31,7 +31,7 @@ use crate::protocol::{
 };
 use crate::wan::{
     inspect_iroh_connection, is_lan_or_private_ip, is_verified_physical_lan_peer, LinkMode,
-    LinkTelemetry, PinRateLimiter, ALPN_OPENUU,
+    LinkTelemetry, LinkTransport, PinRateLimiter, ALPN_OPENUU,
 };
 use crate::webrtc_p2p::{
     accept_browser_webrtc_offer, WebRtcBridgeHandle, DC_KIND_AUDIO, DC_KIND_VIDEO,
@@ -268,15 +268,14 @@ impl SessionBackend {
                 let mode = if crate::tsnet::is_overlay(addr.ip()) && !crate::tsnet::is_direct(addr.ip()) {
                     LinkMode::WanRelay
                 } else { mode };
+                let link_transport = LinkTransport::Quic;
                 #[cfg(target_os = "macos")]
-                let mode = match crate::tailscale::path(addr.ip()) {
-                    Some(true) => LinkMode::WanDirect,
-                    Some(false) => LinkMode::WanRelay,
-                    None => mode,
-                };
+                let (mode, link_transport) =
+                    crate::tailscale::path(addr.ip()).unwrap_or((mode, link_transport));
                 let physical_lan = mode == LinkMode::Lan && is_verified_physical_lan_peer(addr.ip());
                 let rtt_ms = c.rtt().as_millis().min(9999) as u32;
                 LinkTelemetry {
+                    link_transport,
                     mode,
                     rtt_ms,
                     remote_addr: addr.to_string(),
@@ -295,7 +294,7 @@ impl SessionBackend {
                 let is_v6 = addr.is_ipv6();
                 let proto = match (tel.mode, is_v6) {
                     #[cfg(target_os = "macos")]
-                    _ if crate::tailscale::path(addr.ip()).is_some() => "QUIC (Tailscale)",
+                    _ if matches!(tel.link_transport, LinkTransport::Tailscale | LinkTransport::TailscalePending) => "QUIC (Tailscale)",
                     #[cfg(feature = "embedded-tsnet")]
                     _ if crate::tsnet::is_overlay(addr.ip()) => {
                         "QUIC (embedded tsnet)"
@@ -583,6 +582,7 @@ pub struct LinkDiagReport {
     pub host_name: String,
     pub host_os: String,
     pub link_mode: String,
+    pub link_transport: LinkTransport,
     pub transport_protocol: String,
     pub remote_addr: String,
     pub is_ipv6: bool,
@@ -978,6 +978,7 @@ impl PeerSession {
             host_name: host_meta.host_name,
             host_os: host_meta.host_os,
             link_mode: tel_after.mode.as_str().to_string(),
+            link_transport: tel_after.link_transport,
             transport_protocol: proto_str,
             remote_addr: tel_after.remote_addr,
             is_ipv6,
@@ -3097,6 +3098,7 @@ mod tests {
                 .unwrap();
         assert!(ack.accepted);
         assert_eq!(verified_host_pk, host_ep.id().to_string());
+        assert_eq!(client_sess.link_telemetry().link_transport, LinkTransport::Iroh);
 
         let (host_sess, _host_ch, hello, verified_client_pk) = host_task.await.unwrap();
         assert_eq!(hello.device_name, "Mainland-Client");

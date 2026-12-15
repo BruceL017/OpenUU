@@ -311,6 +311,8 @@ Open **Settings → Tailscale**. Leave it off for the existing LAN and Iroh path
 
 Enter the 9-digit OpenUU code on the home screen. With **Tailscale only**, OpenUU checks local trust first and may use the configured coordination service to look up the host identity. Control, audio and video stay on Tailscale. If no unique match is available, select the peer or enter its tailnet IPv4 or MagicDNS name. The host must run OpenUU and allow its UDP port (default 39481). Use the usual OpenUU password. **Tailscale only** restricts new outbound remote sessions to locally known peers. It does not change the host’s other listeners. See [setup, routing and verification](docs/tailscale.md).
 
+The Mac device list and workspace show the active path and latency for each session. **Tailscale Direct** and **Tailscale Relay** identify Tailscale paths. **Iroh Direct** and **OpenUU Relay** identify direct and relayed Iroh paths. **Tailscale · Checking** means the node has not reported its path yet.
+
 Build the optional helper separately with Go 1.27.4 or newer and Python 3. For a local Apple Silicon test build:
 
 ```bash

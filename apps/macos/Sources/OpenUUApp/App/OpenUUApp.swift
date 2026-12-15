@@ -337,8 +337,6 @@ final class AppState: ObservableObject {
     @Published var myHostTicket: String = ""
     @Published var coordStatusText: String = L10n.t("host.not_listening")
     private var rawCoordStatus: String = ""
-    private var lastHostLinkTier: StreamNetworkTier?
-    private var lastHostLinkRTT: UInt32 = 0
     @Published var trustedPeers: [TrustedPeerModel] = []
     static let defaultRelayToken = "openuu-public-relay-fair-use"
 
@@ -348,7 +346,7 @@ final class AppState: ObservableObject {
     @Published var wanEnablePublicFallback: Bool = true
     @Published var wanAllowInsecureTLS: Bool = false
     @Published private(set) var wanAllowDirectInterface = false
-    @Published var hostLinkBadge: String = ""
+    @Published private(set) var hostLink: SessionLink?
 
     private var discoveryTimer: Timer?
     private var presenceTickCounter: Int = 0
@@ -546,7 +544,7 @@ final class AppState: ObservableObject {
                         self.activeStreamCount = 0
                         self.hasActiveHostClient = true
                         self.isHostSessionPhysicalLan = false
-                        self.lastHostLinkTier = nil
+                        self.hostLink = nil
                         self.sleepPreventer.wakeDisplay(force: true)
                         self.updateHostPowerAssertions()
                         self.reconcileEffectiveCaptureScheme(reason: "client_connected")
@@ -570,9 +568,7 @@ final class AppState: ObservableObject {
                         self.reconcileEffectiveCaptureScheme(reason: "disconnected")
                         self.clientRequestedAudioEnabled = true
                         self.clientRequestedMuteHost = nil
-                        self.lastHostLinkTier = nil
-                        self.lastHostLinkRTT = 0
-                        self.hostLinkBadge = ""
+                        self.hostLink = nil
                         self.notificationMonitor.stop()
                         if self.connectedHostCount == 0 {
                             self.clipboardSync.stop()
@@ -599,9 +595,7 @@ final class AppState: ObservableObject {
                         self.isHostSessionPhysicalLan = physLan
                         self.updateHostPowerAssertions()
                         self.captureManager.setLink(tier, rttMs: rtt)
-                        self.lastHostLinkTier = tier
-                        self.lastHostLinkRTT = rtt
-                        self.hostLinkBadge = rtt > 0 ? "\(tier.label) · \(rtt)ms" : tier.label
+                        self.hostLink = SessionLink(tier: tier, transport: evt.link_transport, rtt: rtt)
                         self.reconcileEffectiveCaptureScheme(reason: "link_quality")
                     }
                 }
@@ -1391,9 +1385,6 @@ final class AppState: ObservableObject {
         } else if !isHostRunning {
             coordStatusText = L10n.t("host.not_listening")
         }
-        if let tier = lastHostLinkTier {
-            hostLinkBadge = lastHostLinkRTT > 0 ? "\(tier.label) · \(lastHostLinkRTT)ms" : tier.label
-        }
         if ["就绪", "就緒", "Ready", "準備完了", "준비됨", "Bereit", "Listo", "Prêt", "Pronto", "Готово"].contains(statusLog) {
             statusLog = L10n.t("status.ready")
         }
@@ -1661,7 +1652,7 @@ final class AppState: ObservableObject {
         await mobileViewportCoordinator.restoreAll(destroyMobileVirtualDisplay: true)
         await captureManager.stopAll()
         activeStreamCount = 0
-        hostLinkBadge = ""
+        hostLink = nil
         captureManager.setLink(.lan, rttMs: 0)
         sleepPreventer.releaseAll()
         hostBridge.stopHost()
@@ -1671,8 +1662,6 @@ final class AppState: ObservableObject {
         isHostRunning = false
         updateHostPowerAssertions()
         rawCoordStatus = ""
-        lastHostLinkTier = nil
-        lastHostLinkRTT = 0
         coordStatusText = L10n.t("host.not_listening")
         statusLog = L10n.t("log.host_stopped")
     }
@@ -2205,7 +2194,7 @@ final class AppState: ObservableObject {
         // A controller can request the running list while the display wakes or
         // ScreenCaptureKit enumerates windows. Only suppress our own greeting,
         // never an explicit refresh or a response to an app / zoom action.
-        let compact = !includeInstalled && (lastHostLinkTier == nil || lastHostLinkTier == .wanRelay)
+        let compact = !includeInstalled && (hostLink == nil || hostLink?.tier == .wanRelay)
         let greeting = compact && unsolicited
         guard hostCaptureGeneration.current == session,
               !greeting || requestedRunningAppsSession != session else { return }

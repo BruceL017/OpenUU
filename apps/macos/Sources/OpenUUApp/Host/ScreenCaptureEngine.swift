@@ -5,11 +5,7 @@ import Foundation
 @preconcurrency import ScreenCaptureKit
 import VideoToolbox
 
-enum StreamNetworkTier: String, Sendable {
-    case lan = "lan"
-    case wanDirect = "wan_direct"
-    case wanRelay = "wan_relay"
-
+extension StreamNetworkTier {
     var prefersHEVC: Bool {
         self != .lan
     }
@@ -22,14 +18,6 @@ enum StreamNetworkTier: String, Sendable {
             // Audio shares the constrained path even when video is stalled.
             if let videoBudget, videoBudget.maxBitrateKbps <= 300 { return 64_000 }
             return 96_000
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .lan: return L10n.t("tier.lan")
-        case .wanDirect: return L10n.t("tier.wan_direct")
-        case .wanRelay: return L10n.t("tier.wan_relay")
         }
     }
 }

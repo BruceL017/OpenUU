@@ -71,8 +71,23 @@ impl LinkMode {
     }
 }
 
+/// Origin of the sampled path. LinkMode alone only identifies the quality tier.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkTransport {
+    #[default]
+    Unknown,
+    Quic,
+    Iroh,
+    Webrtc,
+    Tailscale,
+    TailscalePending,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinkTelemetry {
+    #[serde(default)]
+    pub link_transport: LinkTransport,
     pub mode: LinkMode,
     pub rtt_ms: u32,
     pub remote_addr: String,
@@ -1522,6 +1537,7 @@ pub fn inspect_iroh_connection(conn: &iroh::endpoint::Connection) -> LinkTelemet
         let addr_str = format!("{:?}", p.remote_addr());
         if p.is_relay() {
             return LinkTelemetry {
+                link_transport: LinkTransport::Iroh,
                 mode: LinkMode::WanRelay,
                 rtt_ms,
                 remote_addr: addr_str,
@@ -1536,6 +1552,7 @@ pub fn inspect_iroh_connection(conn: &iroh::endpoint::Connection) -> LinkTelemet
             };
             let physical_lan = mode == LinkMode::Lan && is_verified_physical_lan_peer(sa.ip());
             return LinkTelemetry {
+                link_transport: LinkTransport::Iroh,
                 mode,
                 rtt_ms,
                 remote_addr: sa.to_string(),
@@ -1543,6 +1560,7 @@ pub fn inspect_iroh_connection(conn: &iroh::endpoint::Connection) -> LinkTelemet
             };
         }
         return LinkTelemetry {
+            link_transport: LinkTransport::Iroh,
             mode: LinkMode::WanDirect,
             rtt_ms,
             remote_addr: addr_str,
@@ -1551,6 +1569,7 @@ pub fn inspect_iroh_connection(conn: &iroh::endpoint::Connection) -> LinkTelemet
     }
 
     LinkTelemetry {
+        link_transport: LinkTransport::Unknown,
         mode: LinkMode::WanRelay,
         rtt_ms: 0,
         remote_addr: conn.remote_id().to_string(),

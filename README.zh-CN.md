@@ -311,6 +311,8 @@ open ./build/OpenUU.app
 
 在首页输入 9 位 OpenUU 设备码。勾选「新建远控连接仅用 Tailscale」后，优先使用本地信任记录，必要时通过已配置的寻址服务查询设备身份。远控和音视频只走 Tailscale。无法唯一匹配时，可选择设备或输入私网 IPv4、MagicDNS 名称。被控端须开启 OpenUU 被控服务，网络策略需允许其 UDP 端口（默认 39481）。使用原有 OpenUU 访问密码。**新建远控连接仅用 Tailscale** 只允许连接本机可见的私网设备，不改变被控端其他监听方式。详见[接入方式、路由和验证](docs/tailscale.md)。
 
+Mac 的设备列表和并行操控工作台会按会话显示路径与延迟。Tailscale 连接显示「Tailscale 直连」或「Tailscale 中继」，Iroh 跨网连接显示「Iroh 直连」或「OpenUU 中继」。节点尚未报告路径时显示「Tailscale 确认中」。
+
 可选插件需 Go 1.27.4 或更新版本及 Python 3。Apple Silicon 本地测试构建命令如下。
 
 ```bash
