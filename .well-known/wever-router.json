@@ -1,0 +1,3 @@
+{
+  "proof": "Wever Router V1 listing activation\n{\"action\":\"project_attribution\",\"branch\":\"default\",\"challenge\":\"7776c993-ac13-46d2-9eed-3ad361f6473c\",\"endpoint\":null,\"expires_at\":\"2026-12-16T03:42:24.569Z\",\"intent_sha256\":\"485d4c834c605fe89aafafa9c85d25963eb8fda3d6f82b381b7d98c83ca1e9d1\",\"listing_id\":\"dir_3959da20e810ee6dc7a6143cc952c91f0ea9ed28bf44acaa4da8713e2deb5abb\",\"official_id\":\"dir_91eba756852b59eb2dae323c9df9e9c0aa618827b8df29e5a3550190f0beef10\",\"path\":\".well-known/wever-router.json\",\"publication\":\"separate_official_listing\",\"repository\":\"onekb/OpenUU\",\"terms_version\":\"wever-listing-activation-2026-12-14\",\"version\":0,\"website\":\"https://openuu.1kb.ren/\"}"
+}
