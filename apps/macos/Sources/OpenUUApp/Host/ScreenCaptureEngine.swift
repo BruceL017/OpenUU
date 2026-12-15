@@ -483,23 +483,29 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 }
             }
             if let bps = originalRelayBitrate, budget.maxLongEdge > 960, encodedPixels > 960 * 540 {
-                // The transport already paces 1080p24 at 3.5 Mbps and
-                // 1440p36/40 at 6.9/8 Mbps. Don't trim the frame rate twice.
-                // Check usable bitrate so a lower client limit still applies.
-                if bps >= 6_900_000 || (bps == 3_500_000 && budget.maxFPS == 24) {
+                // Keep the full cadence at 1440p and on smaller windows.
+                let largeDesktop = encodedPixels > 1600 * 900
+                if bps >= 6_900_000 || (!largeDesktop && bps == 3_500_000 && budget.maxFPS == 24) {
                     return min(tierCap, budget.maxFPS)
                 }
                 // Spend more bits per frame on text over moving video. Keep
                 // small windows and bitrate probes at the old size responsive.
                 if budget.maxLongEdge == 1280 && budget.maxBitrateKbps == 750 {
                     tierCap = min(tierCap, 10)
-                } else if budget.maxLongEdge >= 1280 && (1100...2700).contains(budget.maxBitrateKbps) {
+                } else if largeDesktop && (3_500_000...4_300_000).contains(bps) {
+                    // Keep the 18 fps desktop cadence across both tiers so
+                    // a bitrate increase goes toward sharper text.
+                    tierCap = min(tierCap, 18)
+                } else if budget.maxLongEdge >= 1280 && bps < 3_500_000 {
+                    // A 1080p desktop has 2.25x as many pixels as 720p.
+                    // Let the same budget fund fewer frames while the relay
+                    // measures capacity, including when the client caps bps.
                     let detailFPS = Int((Double(bps) / (Double(encodedPixels) * 0.105)).rounded())
-                    tierCap = min(tierCap, max(12, min(18, detailFPS)))
+                    let floorFPS = encodedPixels > 1280 * 720 ? 6 : 12
+                    tierCap = min(tierCap, max(floorFPS, min(18, detailFPS)))
                 } else {
                     let detailFPS = Int((Double(bps) / (Double(encodedPixels) * 0.09)).rounded())
-                    // Keep at least the adjacent 3.5 Mbps tier's cadence
-                    // when upgrading from 1080p24 to 4.3 Mbps.
+                    // Avoid slowing down small windows on a rate increase.
                     let floorFPS = bps >= 4_300_000 ? 24 : 15
                     tierCap = min(tierCap, max(floorFPS, budget.maxFPS * 3 / 4, detailFPS))
                 }
@@ -507,6 +513,18 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             return min(tierCap, budget.maxFPS)
         }
         return max(15, tierCap)
+    }
+
+    func idleRefinementDelay(frameInterval: TimeInterval) -> TimeInterval? {
+        guard !isFloatingPopover else { return nil }
+        if clientQuality.mode == .high, let bps = originalRelayBitrate, bps >= 1_100_000 {
+            // At 6 fps the next capture is already 167 ms away. Allow for
+            // scheduling jitter so a moving desktop does not get duplicate frames.
+            return max(0.180, frameInterval * 1.5)
+        }
+        guard (activeTransportBudget?.maxFPS ?? 60) > 10,
+              clientQuality.mode != .locked || frameInterval < 0.1 else { return nil }
+        return 0.180
     }
 
     func startCapture(
@@ -1506,13 +1524,13 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
         }
 
-        // Schedule a single post-motion low-QP refinement P-frame 180ms after screen motion stops so text
-        // snaps back to full Retina sharpness once fast scrolling/animation settles.
-        if !isFloatingPopover && (activeTransportBudget?.maxFPS ?? 60) > 10 &&
-            (clientQuality.mode != .locked || (currentConfig?.minimumFrameInterval.seconds ?? 0) < 0.1) {
-            idleRefineWorkItem?.cancel()
+        // Give text one refinement frame after scrolling stops.
+        idleRefineWorkItem?.cancel()
+        if let delay = idleRefinementDelay(frameInterval: currentConfig?.minimumFrameInterval.seconds ?? 0) {
+            let generation = encoderGeneration
             let item = DispatchWorkItem { [weak self] in
-                guard let self,
+                guard let self, !self.streamPaused, self.encoderGeneration == generation,
+                      self.idleRefinementDelay(frameInterval: self.currentConfig?.minimumFrameInterval.seconds ?? 0) != nil,
                       let session = self.compressionSession,
                       let buf = self.lastEncodedPixelBuffer else { return }
                 let baseSec = (self.lastEncodedPTS.isValid && self.lastEncodedPTS.timescale > 0)
@@ -1528,7 +1546,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 )
             }
             idleRefineWorkItem = item
-            captureQueue.asyncAfter(deadline: .now() + .milliseconds(180), execute: item)
+            captureQueue.asyncAfter(deadline: .now() + delay, execute: item)
         }
     }
 

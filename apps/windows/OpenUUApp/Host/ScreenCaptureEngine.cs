@@ -569,12 +569,20 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 int bitrate = ComputeBitrate(dims.EncW, dims.EncH, effFps, tier, rtt, cong, q);
                 if (budget != null) bitrate = Math.Min(bitrate, budget.MaxBitrateKbps * 1000);
                 bool locked = q.Mode == StreamQualityModes.Locked;
+                bool originalRelay = relay && q.Mode == 1 && budget != null && !_isFloatingPopover;
+                long pixels = (long)dims.EncW * dims.EncH;
                 if (locked && tier != StreamNetworkTier.Lan)
                 {
                     // Reserve 0.08 bits per pixel per frame before the native encoder's rate floors.
-                    long pixels = (long)dims.EncW * dims.EncH;
                     int detailFps = (int)(bitrate * 100L / (pixels * 8L));
                     effFps = Math.Min(effFps, Math.Max(1, detailFps));
+                }
+                else if (originalRelay && pixels > 1280 * 720 && bitrate <= 2_700_000)
+                {
+                    // Match macOS Original while probing a relay. Keep the full bitrate
+                    // for fewer frames so the first 1080p desktop stays legible.
+                    int detailFps = (int)Math.Round(bitrate / (pixels * 0.105), MidpointRounding.AwayFromZero);
+                    effFps = Math.Min(effFps, Math.Clamp(detailFps, 6, 18));
                 }
                 bool wantHevc = !q.HevcUnsupported && !_isFloatingPopover && (tier.PrefersHevc() || q.PreferHevc || q.Mode is 3 or 4);
                 byte preferredCodec = wantHevc ? (byte)2 : (byte)1;
@@ -582,7 +590,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 // an unavailable HEVC encoder may have fallen back to H.264.
                 if (relay || locked) bitrate = Math.Max(500_000, bitrate);
                 // Windows MFT accepts at least 15 fps. Pace capture separately below that.
-                int encoderFps = locked ? Math.Max(15, effFps) : effFps;
+                int encoderFps = locked || originalRelay ? Math.Max(15, effFps) : effFps;
                 bool shapeChanged = dims.EncW != activeEncW || dims.EncH != activeEncH || encoderFps != activeFps;
                 // A bitrate-only update can keep the current transform and its reference frames.
                 // Drivers that require a rebuild get immediate cuts but no rapid bounce back.

@@ -4,6 +4,28 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.0-exp.7] - 2026-12-14
+
+### English
+
+OpenUU v0.12.0-exp.7 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- **Update the host first** to improve blurry text on relayed sessions. The controller can stay on exp.6. Select **Original** on the controller for sharper text.
+- On a single relayed stream, Original starts with a long edge of up to 1920 pixels and Auto up to 1280. A long handshake alone no longer forces a low-resolution first frame. Actual dimensions depend on the source and device limits.
+- macOS and Windows hosts reduce frame rate to preserve desktop detail at limited bitrates. macOS can send a refinement frame after scrolling stops. Steady delivery helps a quiet desktop regain resolution after congestion.
+- A larger first frame can take longer to appear. Sustained congestion can still lower resolution or cause dropped frames. In a local 5 Mbps relay test with 269 ms of added round-trip delay, a low-motion 1080p desktop stayed at 1080p for 16 seconds. The first synthetic frame took about 1 second to arrive, up from 0.3 seconds in exp.6. Real networks may differ.
+- End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android keeps build 1200. iOS and HarmonyOS require signing. Verify downloads with SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.7 为自愿试用的 Beta 版，稳定通道仍为 v0.11.0。
+
+- 中继连接下文字模糊时，**请优先更新被控端**。控制端可以继续使用 exp.6，选择「原画」可优先保留文字细节。
+- 单路中继起步时，「原画」长边最高 1920 像素，「自动」最高 1280 像素。握手耗时较长不会单独触发首帧降分辨率。实际尺寸受源画面和设备限制。
+- 码率有限时，macOS 和 Windows 被控端会降低帧率，优先保留桌面细节。macOS 在滚动停止后可以补发一帧。网络拥塞缓解后，即使桌面变化很少，持续稳定的收帧回执也能帮助恢复分辨率。
+- 首帧数据量增大，等待时间可能变长。持续拥塞时仍可能降分辨率或丢帧。本地中继模拟测试设为 5 Mbps，额外增加 269 毫秒往返延迟，低变化的 1080p 桌面在 16 秒内一直保持 1080p。合成首帧送达时间从 exp.6 的约 0.3 秒增至约 1 秒。实际网络体验可能不同。
+- 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号仍为 1200。iOS 和鸿蒙需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
 ## [v0.12.0-exp.6] - 2026-12-14
 
 ### English

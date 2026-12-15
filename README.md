@@ -131,7 +131,7 @@ OpenUU tries up to three physical IPv4 addresses for native P2P. It checks the S
 
 **Locked Original.** Choose Locked Original in the native client’s quality menu to keep the Original resolution when bandwidth falls or a relay switches to a direct connection. The long edge is capped at 2560 pixels, subject to source, device and encoder limits. Resizing a window or rotating a display recalculates the dimensions. On slow links, the host adjusts bitrate and can reduce the frame rate to 1 fps. Compression artifacts may still occur. Both peers must support this mode. Choose Original or Auto to restore adaptive resolution.
 
-**Adaptive relay quality.** The receiver estimates available bandwidth from incoming video frames. The host combines this feedback with round-trip latency and queue pressure to adjust resolution, frame rate and bitrate. Active windows share the budget, subject to encoder minimums. User limits still apply, and switching back to a direct connection clears the relay limits. With older receivers the host steps through quality levels based on video demand, queue pressure and latency.
+**Adaptive relay quality.** On a single relay stream, Original starts with a long edge of up to 1920 pixels and Auto up to 1280. A long handshake alone no longer forces a small first frame. Original lowers the frame rate to keep text sharp at limited bitrates. The first frame can take longer to arrive. The host still reduces resolution when video backs up or available bandwidth drops. Steady frame delivery can restore detail even on a quiet desktop. Source size, device limits and user settings still apply. Active windows share bandwidth. Switching to a direct connection clears the relay limits.
 
 If a connection is slow or stuck on the relay, open **Link Check** in the desktop app for a diagnosis.
 
@@ -367,9 +367,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 16 72
 cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 24 72 2000 adaptive
 cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 24 72 2000 legacy
+cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 20 239 5000 original
+cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 16 269 5000 desktop 214
 ```
 
-This starts a local Iroh relay with direct paths disabled. The first three arguments set each peer's upload limit in kbit/s, duration in seconds and added round-trip delay in milliseconds. The fourth changes the limit for the middle third of the run. The last two commands simulate 5 → 2 → 5 Mbps. Only the proxy knows the bandwidth schedule. The default `adaptive` mode polls the host controller. The `legacy` mode models the previous hint-driven encoder on the same transport.
+This starts a local Iroh relay with direct paths disabled. The first three arguments set each peer's upload limit in kbit/s, duration in seconds and added round-trip delay in milliseconds. The fourth changes the limit for the middle third of the run. Only the proxy knows the bandwidth schedule. The default `adaptive` mode uses Auto. The `legacy` mode models the previous hint-driven encoder. Both `original` and `desktop` send an Original request to the host. The former uses the available video budget and the latter sends small delta frames at up to 6 fps. The optional sixth argument sets the size of a 1080p keyframe in KiB (default 72).
 
 Compare received frame latency, frame rate, longest gap, missing frames, broken reference chains and final quality together. The synthetic video source charges a keyframe scaled to each new resolution. Timing runs from submission to receipt and excludes capture, encoding, decoding and display.
 
