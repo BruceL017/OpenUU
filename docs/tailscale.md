@@ -2,7 +2,7 @@
 
 ## 简体中文
 
-默认关闭。退出正在运行的常规版再启动实验版。两个版本使用相同的应用标识和 OpenUU 配置。实验版为本机签名，macOS 可能要求重新授予录屏或辅助功能权限。
+Tailscale 默认关闭。切换到本地开发构建前，请先退出已安装的版本。两个版本使用相同的应用标识和 OpenUU 配置，macOS 可能要求重新授予录屏或辅助功能权限。
 
 | 使用场景 | 设置 → Tailscale | 身份 |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Quit the regular app before opening the local build. Both use the same bundle id
 
 - **Off** keeps normal networking and does not start a helper or enumerate Tailscale peers.
 - **System client** reads the signed-in client’s status using the app CLI or standard Homebrew paths. This uses the existing OS route and node. Tailscale and OpenUU can use different providers at either end.
-- **Plugin** uses a standalone [tsnet](https://tailscale.com/docs/features/tsnet) process and a separate node. In Settings → Tailscale choose **Download and install** in the macOS Beta or **Install from file** with the matching helper. Enable Plugin, then sign in via the official site. Approve the node if required. No self-hosted controller, system tunnel or manual auth key is needed.
+- **Plugin** uses a standalone [tsnet](https://tailscale.com/docs/features/tsnet) process and a separate node. In Settings → Tailscale choose **Download and install** or **Install from file** with the matching helper. Enable Plugin, then sign in via the official site. Approve the node if required. No self-hosted controller, system tunnel or manual auth key is needed.
 
 Enter the 9-digit OpenUU code, select a peer on the home screen, or enter its tailnet IPv4 address, machine name or [MagicDNS](https://tailscale.com/docs/features/magicdns) name. Enable OpenUU hosting on the remote device, permit its UDP port (default 39481) and use the normal OpenUU password. Visible nodes may not run OpenUU. After a successful session, the local binding uses the stable Tailscale node ID and that session’s OpenUU device ID. Revoke trust to clear the binding. For complete tickets, a matching binding or derived plugin hostname can add a certificate-pinned route to the normal connection race.
 

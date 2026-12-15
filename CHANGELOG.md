@@ -4,6 +4,24 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.0] - 2026-12-15
+
+### English
+
+- **Optional Tailscale on macOS.** In Settings → Tailscale, use your signed-in system client or install the standalone plugin and sign in through Tailscale. The feature is off by default. Existing exp.9 plugins and saved node data work without reinstallation.
+- **Connect by 9-digit device code.** When both devices are visible on the same tailnet, enable hosting on the remote Mac and select **Use only Tailscale for new remote sessions** on the controller. Enter the code and OpenUU access password. If necessary, OpenUU uses its coordination service to identify the host. Control and media stay on Tailscale, which may use its own relay.
+- **See the active path and latency on Mac.** Each session distinguishes Tailscale Direct, Iroh Direct, Tailscale Relay and OpenUU Relay. The status follows route changes automatically.
+- **Recover direct connections and improve relay quality.** Desktop clients can retry direct paths during relayed sessions. macOS and Windows hosts improve text clarity in Original mode, adapt to congestion and recover quality as delivery improves. Locked Original favors resolution on slower links. Android shows route status.
+- **Updating.** End active sessions before installing. macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android uses build 1200. iOS and HarmonyOS packages require signing. Verify downloads with SHA256SUMS.txt.
+
+### 简体中文
+
+- **macOS 新增可选的 Tailscale 连接。** 在「设置 → Tailscale」中复用已登录的系统客户端，或安装独立插件后通过 Tailscale 官网登录。默认关闭。已安装的 exp.9 插件和节点数据可继续使用，无需重装。
+- **直接输入 9 位设备码。** 两台设备在同一 Tailscale 网络中互相可见时，在被控 Mac 开启被控服务，控制端勾选「新建远控连接仅用 Tailscale」，输入设备码和 OpenUU 访问密码即可。必要时，OpenUU 会通过寻址服务查询设备身份。远控和音视频只走 Tailscale，可能经过其自身的中继。
+- **Mac 实时显示连接路径和延迟。** 每条会话分别标明「Tailscale 直连」「Iroh 直连」「Tailscale 中继」或「OpenUU 中继」，路径变化时自动更新。
+- **优化直连恢复和中继画质。** 桌面端在中继会话中可重新尝试直连。macOS 和 Windows 被控端改善了原画模式下的文字清晰度，遇到拥塞时自动调整，网络好转后恢复画质。弱网下可用「锁原画」优先保留分辨率。Android 增加线路状态提示。
+- **更新提示。** 安装前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号为 1200。iOS 和鸿蒙包需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
 ## [v0.12.0-exp.9] - 2026-12-15
 
 ### English

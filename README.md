@@ -307,7 +307,7 @@ open ./build/OpenUU.app
 
 **Optional Tailscale networking on macOS**
 
-Open **Settings → Tailscale**. Leave it off for the existing LAN and Iroh paths. Choose **System client** to use a signed-in local Tailscale installation. In the macOS Beta, choose **Download and install** for the standalone helper or **Install from file** for a matching release asset. Select **Plugin**, then sign in through the official Tailscale website. The helper is a separate node. Only one provider is active at a time.
+Open **Settings → Tailscale**. Leave it off for the existing LAN and Iroh paths. Choose **System client** to use a signed-in local Tailscale installation. Choose **Download and install** for the standalone helper or **Install from file** for a matching release asset. Select **Plugin**, then sign in through the official Tailscale website. The helper is a separate node. Only one provider is active at a time.
 
 Enter the 9-digit OpenUU code on the home screen. With **Tailscale only**, OpenUU checks local trust first and may use the configured coordination service to look up the host identity. Control, audio and video stay on Tailscale. If no unique match is available, select the peer or enter its tailnet IPv4 or MagicDNS name. The host must run OpenUU and allow its UDP port (default 39481). Use the usual OpenUU password. **Tailscale only** restricts new outbound remote sessions to locally known peers. It does not change the host’s other listeners. See [setup, routing and verification](docs/tailscale.md).
 
