@@ -305,13 +305,13 @@ The transport and protocol core is shared Rust (`openuu-core`); each platform ha
 open ./build/OpenUU.app
 ```
 
-**Optional Tailscale networking on macOS**
+**Optional Tailscale networking on macOS and Windows x64**
 
 Open **Settings → Tailscale**. Leave it off for the existing LAN and Iroh paths. Choose **System client** to use a signed-in local Tailscale installation. Choose **Download and install** for the standalone helper or **Install from file** for a matching release asset. Select **Plugin**, then sign in through the official Tailscale website. The helper is a separate node. Only one provider is active at a time.
 
 Enter the 9-digit OpenUU code on the home screen. With **Tailscale only**, OpenUU checks local trust first and may use the configured coordination service to look up the host identity. Control, audio and video stay on Tailscale. If no unique match is available, select the peer or enter its tailnet IPv4 or MagicDNS name. The host must run OpenUU and allow its UDP port (default 39481). Use the usual OpenUU password. **Tailscale only** restricts new outbound remote sessions to locally known peers. It does not change the host’s other listeners. See [setup, routing and verification](docs/tailscale.md).
 
-The Mac device list and workspace show the active path and latency for each session. **Tailscale Direct** and **Tailscale Relay** identify Tailscale paths. **Iroh Direct** and **OpenUU Relay** identify direct and relayed Iroh paths. **Tailscale · Checking** means the node has not reported its path yet.
+The Mac and Windows device lists and workspaces show the active path and latency for each session. **Tailscale Direct** and **Tailscale Relay** identify Tailscale paths. **Iroh Direct** and **OpenUU Relay** identify direct and relayed Iroh paths. **Tailscale · Checking** means the node has not reported its path yet.
 
 Build the optional helper separately with Go 1.27.4 or newer and Python 3. For a local Apple Silicon test build:
 
@@ -323,6 +323,9 @@ MACOS_ARCH=arm64 OPENUU_ENABLE_TS_PLUGIN=1 ./scripts/build-macos.sh
 ```
 
 **Windows Client & Host**
+
+The Windows build also needs Go 1.27.4 and Python 3. It builds the optional helper separately. For a development build, select **Standalone plugin → Install from file** and choose the matching `build\plugins\OpenUU-Tailscale-win-x64.exe`. The plugin supports interactive hosting while OpenUU is running. If the Windows service manages hosting, use the system Tailscale client for incoming connections. The plugin can still make outgoing connections.
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 .\build\OpenUU-Windows\OpenUU.exe
