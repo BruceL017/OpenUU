@@ -90,6 +90,19 @@ export async function ensureIssueReportSchema(db) {
   issueReportSchemaReady = true;
 }
 
+async function runWithIssueReportSchema(db, fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    if (/no such table/i.test(String(err?.message || err))) {
+      issueReportSchemaReady = false;
+      await ensureIssueReportSchema(db);
+      return await fn();
+    }
+    throw err;
+  }
+}
+
 export function issueReportCorsHeaders(extra = {}) {
   return {
     "access-control-allow-origin": "*",
@@ -381,11 +394,11 @@ async function handleSubmitIssueReport(request, env) {
     );
   }
 
-  await ensureIssueReportSchema(env.DB);
-
   const now = Date.now();
   const ipHash = await hashReportClientIp(request);
-  const quota = await checkAndConsumeReportQuota(env.DB, ipHash, now);
+  const quota = await runWithIssueReportSchema(env.DB, () =>
+    checkAndConsumeReportQuota(env.DB, ipHash, now)
+  );
   if (!quota.allowed) {
     return reportJsonResponse(
       {
@@ -402,34 +415,36 @@ async function handleSubmitIssueReport(request, env) {
   const reportId = generateReportId(now);
   const rec = validated.record;
 
-  await env.DB.prepare(`
-    INSERT INTO anonymous_issue_reports (
-      report_id, status, report_type, related_issue_number, category, title,
-      user_locale, client_version, host_version, client_os, host_os,
-      mode, network_path, agent_name, markdown_body, ip_hash,
-      github_issue_url, admin_note, created_at_ms, updated_at_ms
-    ) VALUES (?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?)
-  `)
-    .bind(
-      reportId,
-      rec.report_type,
-      rec.related_issue_number,
-      rec.category,
-      rec.title,
-      rec.user_locale,
-      rec.client_version,
-      rec.host_version,
-      rec.client_os,
-      rec.host_os,
-      rec.mode,
-      rec.network_path,
-      rec.agent_name,
-      rec.markdown_body,
-      ipHash,
-      now,
-      now
-    )
-    .run();
+  await runWithIssueReportSchema(env.DB, () =>
+    env.DB.prepare(`
+      INSERT INTO anonymous_issue_reports (
+        report_id, status, report_type, related_issue_number, category, title,
+        user_locale, client_version, host_version, client_os, host_os,
+        mode, network_path, agent_name, markdown_body, ip_hash,
+        github_issue_url, admin_note, created_at_ms, updated_at_ms
+      ) VALUES (?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?)
+    `)
+      .bind(
+        reportId,
+        rec.report_type,
+        rec.related_issue_number,
+        rec.category,
+        rec.title,
+        rec.user_locale,
+        rec.client_version,
+        rec.host_version,
+        rec.client_os,
+        rec.host_os,
+        rec.mode,
+        rec.network_path,
+        rec.agent_name,
+        rec.markdown_body,
+        ipHash,
+        now,
+        now
+      )
+      .run()
+  );
 
   console.log(
     JSON.stringify({
@@ -477,9 +492,8 @@ async function handleAdminIssueReports(request, reqUrl, subPath, env) {
     return reportJsonResponse({ ok: false, error: "db_unavailable" }, 503);
   }
 
-  await ensureIssueReportSchema(env.DB);
-
-  const reportId = subPath.replace(/^\/+/, "").trim();
+  return runWithIssueReportSchema(env.DB, async () => {
+    const reportId = subPath.replace(/^\/+/, "").trim();
 
   // List reports: GET /v1/issue-report/admin
   if (!reportId) {
@@ -621,7 +635,8 @@ async function handleAdminIssueReports(request, reqUrl, subPath, env) {
     return reportJsonResponse({ ok: true, deleted: normalizedId });
   }
 
-  return reportJsonResponse({ ok: false, error: "method_not_allowed" }, 405);
+    return reportJsonResponse({ ok: false, error: "method_not_allowed" }, 405);
+  });
 }
 
 function renderIssueReportHtml() {

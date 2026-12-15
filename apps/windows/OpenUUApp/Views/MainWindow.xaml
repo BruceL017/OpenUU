@@ -49,7 +49,7 @@
                                    FontWeight="Bold"
                                    Foreground="{StaticResource TextPrimary}" />
                         <TextBlock x:Name="SidebarVersionText"
-                                   Text="v0.12.0"
+                                   Text="v0.12.1"
                                    FontSize="10"
                                    FontFamily="Consolas"
                                    Foreground="{StaticResource TextSecondary}"
@@ -486,7 +486,8 @@
                                     <TextBlock Text="{DynamicResource L_home_my_pin_label}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,5" />
                                     <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
                                         <TextBox x:Name="HostPinBox"
-                                                 Width="148"
+                                                 Width="188"
+                                                 MaxLength="40"
                                                  FontFamily="Consolas"
                                                  FontSize="15.5"
                                                  FontWeight="SemiBold"
@@ -494,7 +495,7 @@
                                                  Style="{StaticResource RoundedTextBoxStyle}"
                                                  TextChanged="HostPinBox_TextChanged" />
                                         <TextBlock x:Name="HostPinMaskedText"
-                                                   Width="148"
+                                                   Width="188"
                                                    FontFamily="Consolas"
                                                    FontSize="18"
                                                    FontWeight="Bold"

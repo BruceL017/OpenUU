@@ -567,6 +567,7 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
     private var parentWatchTimer: Timer?
     private var hasLaunched = false
     private var hasEverHostedNormalWindow = false
+    private var visibleDecodeActivity: NSObjectProtocol?
 
     init(
         appKey: String,
@@ -1052,9 +1053,13 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
         controller.onWindowMovedByUser = { [weak self] in
             self?.refreshFloatingPopoversPlacement()
         }
+        controller.onVisibilityChanged = { [weak self] in
+            self?.reconcileAppNapActivity()
+        }
         controller.onFirstNormalWindowShown = { [weak self] winID in
             guard let self else { return }
             self.hasEverHostedNormalWindow = true
+            self.reconcileAppNapActivity()
             self.activateCurrentProcessCooperatively(fromPID: nil)
             if let win = self.proxyWindows[winID]?.window {
                 win.makeKeyAndOrderFront(nil)
@@ -1084,6 +1089,7 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
             self.ipcClient.sendControl(
                 ProxyToParentControl(kind: .windowClosedByUser, windowID: closedID)
             )
+            self.reconcileAppNapActivity()
         }
 
         proxyWindows[windowID] = controller
@@ -1157,6 +1163,27 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Holds a `.userInitiatedAllowingIdleSystemSleep` activity ONLY while at least one hosted remote window
+    /// is visible on screen (preventing macOS App Nap from throttling live side-by-side video decoding, #53),
+    /// and releases it when all windows are minimized or occluded to preserve battery (#55).
+    private func reconcileAppNapActivity() {
+        let hasVisibleUnoccludedWindow = proxyWindows.values.contains { ctrl in
+            guard !ctrl.isFloatingPopover, let win = ctrl.window else { return false }
+            return win.isVisible && !win.isMiniaturized && win.occlusionState.contains(.visible)
+        }
+        if hasVisibleUnoccludedWindow {
+            if visibleDecodeActivity == nil {
+                visibleDecodeActivity = ProcessInfo.processInfo.beginActivity(
+                    options: [.userInitiatedAllowingIdleSystemSleep],
+                    reason: "OpenUU live remote window video decoding"
+                )
+            }
+        } else if let act = visibleDecodeActivity {
+            ProcessInfo.processInfo.endActivity(act)
+            visibleDecodeActivity = nil
+        }
+    }
+
     private func focusHostedWindows(preferredWindowID: UInt32?, fromPID: Int32? = nil) {
         activateCurrentProcessCooperatively(fromPID: fromPID)
         if let winID = preferredWindowID,
@@ -1167,6 +1194,8 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
                 win.deminiaturize(nil)
             }
             win.makeKeyAndOrderFront(nil)
+            ctrl.notifySurfacedFromDock()
+            reconcileAppNapActivity()
             return
         }
         let normalControllers = proxyWindows.values.filter { !$0.isFloatingPopover }
@@ -1177,9 +1206,11 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
                         win.deminiaturize(nil)
                     }
                     win.makeKeyAndOrderFront(nil)
+                    ctrl.notifySurfacedFromDock()
                 }
             }
         }
+        reconcileAppNapActivity()
     }
 
     // MARK: - NSApplicationDelegate Lifecycle
@@ -1195,12 +1226,18 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
         }
         // If all windows of this remote app were minimized into the Dock, restore the first one on Cmd+Tab.
         let hasVisible = normals.contains { ($0.window?.isVisible == true) && ($0.window?.isMiniaturized == false) }
-        if !hasVisible, let firstWin = normals.first?.window {
+        if !hasVisible, let firstCtrl = normals.first, let firstWin = firstCtrl.window {
             if firstWin.isMiniaturized {
                 firstWin.deminiaturize(nil)
             }
             firstWin.makeKeyAndOrderFront(nil)
+            firstCtrl.notifySurfacedFromDock()
+        } else {
+            for ctrl in normals where ctrl.window?.isVisible == true && ctrl.window?.isMiniaturized == false {
+                ctrl.notifySurfacedFromDock()
+            }
         }
+        reconcileAppNapActivity()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -1218,6 +1255,10 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let act = visibleDecodeActivity {
+            ProcessInfo.processInfo.endActivity(act)
+            visibleDecodeActivity = nil
+        }
         guard !isTerminatingProgrammatically else {
             ipcClient.stop()
             return

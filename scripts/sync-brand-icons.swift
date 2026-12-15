@@ -426,6 +426,122 @@ let favicon = renderRGBA(size: 64) { ctx, rect in
 }
 savePNG(favicon, to: webPublicDir.appendingPathComponent("favicon.png"))
 
+// 5a-ico. favicon.ico (multi-size 16x16, 32x32, 48x48 uncompressed 32-bit BGRA DIB ICO for universal browser/crawler support)
+func renderFaviconDIB(size: Int, image: CGImage) -> Data {
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    var rgba = [UInt8](repeating: 0, count: size * size * 4)
+    rgba.withUnsafeMutableBytes { buf in
+        guard let ctx = CGContext(
+            data: buf.baseAddress,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: size * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            fputs("ERROR: Failed to allocate favicon DIB CGContext (\(size)x\(size))\n", stderr)
+            exit(1)
+        }
+        ctx.interpolationQuality = .high
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        let rect = CGRect(x: 0, y: 0, width: size, height: size)
+        ctx.clear(rect)
+        ctx.draw(image, in: rect)
+    }
+
+    let xorSize = size * size * 4
+    let andRowStride = ((size + 31) / 32) * 4
+    let andSize = andRowStride * size
+    var dib = Data(capacity: 40 + xorSize + andSize)
+    func putU16(_ v: UInt16) { var le = v.littleEndian; dib.append(Data(bytes: &le, count: 2)) }
+    func putU32(_ v: UInt32) { var le = v.littleEndian; dib.append(Data(bytes: &le, count: 4)) }
+    func putI32(_ v: Int32)  { var le = v.littleEndian; dib.append(Data(bytes: &le, count: 4)) }
+
+    // BITMAPINFOHEADER (40 bytes); biHeight is doubled for XOR + AND masks in ICO format
+    putU32(40)
+    putI32(Int32(size))
+    putI32(Int32(size * 2))
+    putU16(1)
+    putU16(32)
+    putU32(0)
+    putU32(UInt32(xorSize + andSize))
+    putI32(0)
+    putI32(0)
+    putU32(0)
+    putU32(0)
+
+    // Bottom-up 32-bit BGRA straight-alpha XOR bitmap
+    for row in stride(from: size - 1, through: 0, by: -1) {
+        let rowBase = row * size * 4
+        for col in 0..<size {
+            let idx = rowBase + col * 4
+            let rp = UInt32(rgba[idx])
+            let gp = UInt32(rgba[idx + 1])
+            let bp = UInt32(rgba[idx + 2])
+            let a  = UInt32(rgba[idx + 3])
+            if a == 0 {
+                dib.append(contentsOf: [0, 0, 0, 0])
+            } else if a == 255 {
+                dib.append(contentsOf: [UInt8(bp), UInt8(gp), UInt8(rp), 255])
+            } else {
+                let r = UInt8(min(255, (rp * 255 + a / 2) / a))
+                let g = UInt8(min(255, (gp * 255 + a / 2) / a))
+                let b = UInt8(min(255, (bp * 255 + a / 2) / a))
+                dib.append(contentsOf: [b, g, r, UInt8(a)])
+            }
+        }
+    }
+
+    // Bottom-up 1-bit AND transparency mask (DWORD-aligned rows)
+    for row in stride(from: size - 1, through: 0, by: -1) {
+        let rowBase = row * size * 4
+        for byteIdx in 0..<andRowStride {
+            var maskByte: UInt8 = 0
+            for bit in 0..<8 {
+                let col = byteIdx * 8 + bit
+                if col < size {
+                    let a = rgba[rowBase + col * 4 + 3]
+                    if a == 0 {
+                        maskByte |= (1 << (7 - bit))
+                    }
+                }
+            }
+            dib.append(maskByte)
+        }
+    }
+    return dib
+}
+
+let webIcoSizes = [16, 32, 48]
+let webIcoPayloads = webIcoSizes.map { renderFaviconDIB(size: $0, image: srcBrandMark) }
+var webIcoData = Data()
+func appendWebLE16(_ v: UInt16) { var le = v.littleEndian; webIcoData.append(Data(bytes: &le, count: 2)) }
+func appendWebLE32(_ v: UInt32) { var le = v.littleEndian; webIcoData.append(Data(bytes: &le, count: 4)) }
+appendWebLE16(0) // Reserved
+appendWebLE16(1) // Type = ICO
+appendWebLE16(UInt16(webIcoSizes.count))
+var webIcoOffset = UInt32(6 + 16 * webIcoSizes.count)
+for (i, sz) in webIcoSizes.enumerated() {
+    let payload = webIcoPayloads[i]
+    webIcoData.append(UInt8(sz))
+    webIcoData.append(UInt8(sz))
+    webIcoData.append(0)
+    webIcoData.append(0)
+    appendWebLE16(1)
+    appendWebLE16(32)
+    appendWebLE32(UInt32(payload.count))
+    appendWebLE32(webIcoOffset)
+    webIcoOffset += UInt32(payload.count)
+}
+for payload in webIcoPayloads {
+    webIcoData.append(payload)
+}
+let webFaviconIcoURL = webPublicDir.appendingPathComponent("favicon.ico")
+try webIcoData.write(to: webFaviconIcoURL)
+print("  -> Wrote \(webFaviconIcoURL.path) (\(webIcoData.count) bytes, 16/32/48 multi-size ICO)")
+
 // 5b. logo-192.png (apple-touch-icon -> opaque porcelain-white plate matching iOS AppIcon)
 let appleTouchIcon = renderOpaqueRGB(size: 192) { ctx, rect in
     ctx.draw(iosAppIcon, in: rect)

@@ -4,7 +4,7 @@ import Foundation
 import SwiftUI
 
 enum AppVersion {
-    static let fallback = "0.12.0"
+    static let fallback = "0.12.1"
     /// Non-empty prerelease identifier (e.g. `"exp.1"`, `"beta.1"`) marks a Beta build and shows the BETA tag.
     /// Leave empty (`""`) on stable releases.
     static let prereleaseTag = ""
@@ -270,6 +270,7 @@ final class AppUpdater: NSObject, ObservableObject {
     var coordURLProvider: (() -> String)?
     var onLog: ((String) -> Void)?
     var onPrepareForRelaunch: (() -> Void)?
+    var shouldSuppressAutomaticPopup: (() -> Bool)?
 
     private var dailyTimer: Timer?
     private var activeDownloadTask: URLSessionDownloadTask?
@@ -331,16 +332,17 @@ final class AppUpdater: NSObject, ObservableObject {
     }
 
     private func runScheduledCheckIfDue(isLaunch: Bool) {
+        let suppressPopup = shouldSuppressAutomaticPopup?() ?? false
         switch policy {
         case .manualOnly:
             return
         case .launchAndDaily:
             if isLaunch || isDailyCheckDue() {
-                Task { await checkForUpdates(manual: false) }
+                Task { await checkForUpdates(manual: false, suppressPopup: suppressPopup) }
             }
         case .dailyOnly:
             if isDailyCheckDue() {
-                Task { await checkForUpdates(manual: false) }
+                Task { await checkForUpdates(manual: false, suppressPopup: suppressPopup) }
             }
         }
     }

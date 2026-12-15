@@ -5,6 +5,7 @@ import CoreAudio
 import CoreMedia
 import Darwin
 import Foundation
+import ObjectiveC
 @preconcurrency import ScreenCaptureKit
 
 /// Captures remote audio for the active OpenUU Host session (either per-app audio in Single-Window mode
@@ -188,17 +189,112 @@ final class HostAudioStreamer: NSObject, SCStreamOutput, @unchecked Sendable {
     }
 
     // MARK: - macOS 14.2+ CoreAudio Process Tap (`CATapMutedWhenTapped`)
+    //
+    // IMPORTANT (Issue #45 — macOS 14.0 / 14.1 launch crash fix):
+    // Apple's macOS SDK mistakenly annotates the `CATapDescription` Swift overlay extensions in
+    // `/usr/lib/swift/libswiftCoreAudio.dylib` as `@available(macOS 14.0, *)` even though those symbols
+    // were not shipped until macOS 14.2 (alongside `AudioHardwareCreateProcessTap`). Referencing
+    // `CATapDescription` or its Swift convenience initializers directly when targeting macOS 14.0 emits
+    // non-weak symbol imports that cause `dyld` to abort at launch on macOS 14.0 and 14.1.
+    // All `CATapDescription` construction and Process Tap C calls below go through the Objective-C
+    // runtime and `dlsym` so zero `CATapDescription` symbols are bound at load time.
+
+    private static var rtldDefault: UnsafeMutableRawPointer? { UnsafeMutableRawPointer(bitPattern: -2) }
+    private static let caTapMutedWhenTappedRawValue: Int = 2 // CATapMuteBehavior.mutedWhenTapped
+
+    @available(macOS 14.2, *)
+    private static func makeDynamicTapDescription(
+        processObjectIDs: [AudioObjectID],
+        globalExcluding: Bool,
+        name: String,
+        tapUUID: UUID
+    ) -> NSObject? {
+        guard let cls: AnyClass = NSClassFromString("CATapDescription") else { return nil }
+
+        let allocSel = NSSelectorFromString("alloc")
+        guard let allocMethod = class_getClassMethod(cls, allocSel) else { return nil }
+        typealias AllocIMP = @convention(c) (AnyClass, Selector) -> UnsafeMutableRawPointer?
+        let allocFn = unsafeBitCast(method_getImplementation(allocMethod), to: AllocIMP.self)
+        guard let rawObj = allocFn(cls, allocSel) else { return nil }
+
+        let initSel = NSSelectorFromString(
+            globalExcluding
+                ? "initStereoGlobalTapButExcludeProcesses:"
+                : "initStereoMixdownOfProcesses:"
+        )
+        guard let initMethod = class_getInstanceMethod(cls, initSel) else {
+            Unmanaged<AnyObject>.fromOpaque(rawObj).release()
+            return nil
+        }
+        typealias InitIMP = @convention(c) (UnsafeMutableRawPointer, Selector, NSArray) -> UnsafeMutableRawPointer?
+        let initFn = unsafeBitCast(method_getImplementation(initMethod), to: InitIMP.self)
+        let numbers = processObjectIDs.map { NSNumber(value: $0) } as NSArray
+        guard let initializedPtr = initFn(rawObj, initSel, numbers) else { return nil }
+        let obj = Unmanaged<NSObject>.fromOpaque(initializedPtr).takeRetainedValue()
+
+        let setNameSel = NSSelectorFromString("setName:")
+        let setUUIDSel = NSSelectorFromString("setUUID:")
+        let setPrivateSel = NSSelectorFromString("setPrivate:")
+        let setMuteSel = NSSelectorFromString("setMuteBehavior:")
+        guard let mName = class_getInstanceMethod(cls, setNameSel),
+              let mUUID = class_getInstanceMethod(cls, setUUIDSel),
+              let mPriv = class_getInstanceMethod(cls, setPrivateSel),
+              let mMute = class_getInstanceMethod(cls, setMuteSel) else {
+            return nil
+        }
+
+        typealias SetObjIMP = @convention(c) (NSObject, Selector, AnyObject) -> Void
+        typealias SetBoolIMP = @convention(c) (NSObject, Selector, ObjCBool) -> Void
+        typealias SetIntIMP = @convention(c) (NSObject, Selector, Int) -> Void
+
+        unsafeBitCast(method_getImplementation(mName), to: SetObjIMP.self)(obj, setNameSel, name as NSString)
+        unsafeBitCast(method_getImplementation(mUUID), to: SetObjIMP.self)(obj, setUUIDSel, tapUUID as NSUUID)
+        unsafeBitCast(method_getImplementation(mPriv), to: SetBoolIMP.self)(obj, setPrivateSel, ObjCBool(true))
+        unsafeBitCast(method_getImplementation(mMute), to: SetIntIMP.self)(obj, setMuteSel, caTapMutedWhenTappedRawValue)
+        return obj
+    }
+
+    @available(macOS 14.2, *)
+    private static func dynamicCreateProcessTap(
+        tapDescription: NSObject,
+        outTapID: UnsafeMutablePointer<AudioObjectID>
+    ) -> OSStatus {
+        guard let sym = dlsym(rtldDefault, "AudioHardwareCreateProcessTap") else {
+            return OSStatus(kAudioHardwareUnsupportedOperationError)
+        }
+        typealias Fn = @convention(c) (UnsafeRawPointer, UnsafeMutablePointer<AudioObjectID>) -> OSStatus
+        let fn = unsafeBitCast(sym, to: Fn.self)
+        return withExtendedLifetime(tapDescription) {
+            let rawDesc = Unmanaged.passUnretained(tapDescription).toOpaque()
+            return fn(rawDesc, outTapID)
+        }
+    }
+
+    @available(macOS 14.2, *)
+    private static func dynamicDestroyProcessTap(_ tapID: AudioObjectID) -> OSStatus {
+        guard let sym = dlsym(rtldDefault, "AudioHardwareDestroyProcessTap") else {
+            return OSStatus(kAudioHardwareUnsupportedOperationError)
+        }
+        typealias Fn = @convention(c) (AudioObjectID) -> OSStatus
+        let fn = unsafeBitCast(sym, to: Fn.self)
+        return fn(tapID)
+    }
 
     @available(macOS 14.2, *)
     private func startGlobalMutedTapOnQueue() -> Bool {
         let myObj = Self.translatePIDToAudioObject(ProcessInfo.processInfo.processIdentifier)
         let excluded = myObj != AudioObjectID(kAudioObjectUnknown) ? [myObj] : []
-        let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: excluded)
-        desc.name = "OpenUU Remote Desktop Audio Tap"
-        desc.uuid = UUID()
-        desc.isPrivate = true
-        desc.muteBehavior = .mutedWhenTapped
-        return activateTapAndAggregateOnQueue(tapDesc: desc, trackedObjects: [])
+        let tapUUID = UUID()
+        guard let desc = Self.makeDynamicTapDescription(
+            processObjectIDs: excluded,
+            globalExcluding: true,
+            name: "OpenUU Remote Desktop Audio Tap",
+            tapUUID: tapUUID
+        ) else {
+            OpenUULogger.shared.warn("AUDIO", "CATapDescription unavailable at runtime, falling back to SCStream")
+            return false
+        }
+        return activateTapAndAggregateOnQueue(tapDesc: desc, tapUUID: tapUUID, trackedObjects: [])
     }
 
     @available(macOS 14.2, *)
@@ -210,12 +306,17 @@ final class HostAudioStreamer: NSObject, SCStreamOutput, @unchecked Sendable {
             OpenUULogger.shared.debug("AUDIO", "armed CoreAudio process-tap listener for bundles=\(wantBundleIDs)")
             return true
         }
-        let desc = CATapDescription(stereoMixdownOfProcesses: Array(matched))
-        desc.name = "OpenUU App Audio Tap"
-        desc.uuid = UUID()
-        desc.isPrivate = true
-        desc.muteBehavior = .mutedWhenTapped
-        let ok = activateTapAndAggregateOnQueue(tapDesc: desc, trackedObjects: matched)
+        let tapUUID = UUID()
+        guard let desc = Self.makeDynamicTapDescription(
+            processObjectIDs: Array(matched),
+            globalExcluding: false,
+            name: "OpenUU App Audio Tap",
+            tapUUID: tapUUID
+        ) else {
+            OpenUULogger.shared.warn("AUDIO", "CATapDescription unavailable at runtime, falling back to SCStream")
+            return false
+        }
+        let ok = activateTapAndAggregateOnQueue(tapDesc: desc, tapUUID: tapUUID, trackedObjects: matched)
         if ok {
             OpenUULogger.shared.info("AUDIO", "started per-app CoreAudio tap processes=\(matched.count) (app muted on host)")
         }
@@ -231,26 +332,34 @@ final class HostAudioStreamer: NSObject, SCStreamOutput, @unchecked Sendable {
         teardownActiveTapAndAggregateOnQueue()
         guard !matched.isEmpty else { return }
 
-        let desc = CATapDescription(stereoMixdownOfProcesses: Array(matched))
-        desc.name = "OpenUU App Audio Tap"
-        desc.uuid = UUID()
-        desc.isPrivate = true
-        desc.muteBehavior = .mutedWhenTapped
-        if activateTapAndAggregateOnQueue(tapDesc: desc, trackedObjects: matched) {
+        let tapUUID = UUID()
+        guard let desc = Self.makeDynamicTapDescription(
+            processObjectIDs: Array(matched),
+            globalExcluding: false,
+            name: "OpenUU App Audio Tap",
+            tapUUID: tapUUID
+        ) else {
+            return
+        }
+        if activateTapAndAggregateOnQueue(tapDesc: desc, tapUUID: tapUUID, trackedObjects: matched) {
             OpenUULogger.shared.info("AUDIO", "updated per-app CoreAudio tap processes=\(matched.count)")
         }
     }
 
     @available(macOS 14.2, *)
-    private func activateTapAndAggregateOnQueue(tapDesc: CATapDescription, trackedObjects: Set<AudioObjectID>) -> Bool {
+    private func activateTapAndAggregateOnQueue(
+        tapDesc: NSObject,
+        tapUUID: UUID,
+        trackedObjects: Set<AudioObjectID>
+    ) -> Bool {
         var tapID = AudioObjectID(kAudioObjectUnknown)
-        let tapErr = AudioHardwareCreateProcessTap(tapDesc, &tapID)
+        let tapErr = Self.dynamicCreateProcessTap(tapDescription: tapDesc, outTapID: &tapID)
         guard tapErr == noErr, tapID != AudioObjectID(kAudioObjectUnknown) else {
             OpenUULogger.shared.warn("AUDIO", "AudioHardwareCreateProcessTap failed status=\(tapErr), falling back to SCStream")
             return false
         }
 
-        let tapUID = Self.readTapUID(tapID) ?? tapDesc.uuid.uuidString
+        let tapUID = Self.readTapUID(tapID) ?? tapUUID.uuidString
         let aggUID = "ren.onekb.openuu.aggtap.\(UUID().uuidString)"
         let aggComposition: [String: Any] = [
             kAudioAggregateDeviceNameKey as String: "OpenUU Audio Tap Device",
@@ -268,7 +377,7 @@ final class HostAudioStreamer: NSObject, SCStreamOutput, @unchecked Sendable {
         var aggID = AudioObjectID(kAudioObjectUnknown)
         let aggErr = AudioHardwareCreateAggregateDevice(aggComposition as CFDictionary, &aggID)
         guard aggErr == noErr, aggID != AudioObjectID(kAudioObjectUnknown) else {
-            _ = AudioHardwareDestroyProcessTap(tapID)
+            _ = Self.dynamicDestroyProcessTap(tapID)
             OpenUULogger.shared.warn("AUDIO", "AudioHardwareCreateAggregateDevice failed status=\(aggErr), falling back to SCStream")
             return false
         }
@@ -302,7 +411,7 @@ final class HostAudioStreamer: NSObject, SCStreamOutput, @unchecked Sendable {
 
         guard ioErr == noErr, let validIOProc = ioProcID else {
             _ = AudioHardwareDestroyAggregateDevice(aggID)
-            _ = AudioHardwareDestroyProcessTap(tapID)
+            _ = Self.dynamicDestroyProcessTap(tapID)
             OpenUULogger.shared.warn("AUDIO", "AudioDeviceCreateIOProcIDWithBlock failed status=\(ioErr)")
             return false
         }
@@ -311,7 +420,7 @@ final class HostAudioStreamer: NSObject, SCStreamOutput, @unchecked Sendable {
         guard startErr == noErr else {
             _ = AudioDeviceDestroyIOProcID(aggID, validIOProc)
             _ = AudioHardwareDestroyAggregateDevice(aggID)
-            _ = AudioHardwareDestroyProcessTap(tapID)
+            _ = Self.dynamicDestroyProcessTap(tapID)
             OpenUULogger.shared.warn("AUDIO", "AudioDeviceStart failed status=\(startErr)")
             return false
         }
@@ -335,7 +444,7 @@ final class HostAudioStreamer: NSObject, SCStreamOutput, @unchecked Sendable {
         }
         if activeTapID != AudioObjectID(kAudioObjectUnknown) {
             if #available(macOS 14.2, *) {
-                _ = AudioHardwareDestroyProcessTap(activeTapID)
+                _ = Self.dynamicDestroyProcessTap(activeTapID)
             }
             activeTapID = AudioObjectID(kAudioObjectUnknown)
         }

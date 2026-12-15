@@ -2005,10 +2005,22 @@ public partial class MainWindow : Window
     private void RegenPinBtn_Click(object sender, RoutedEventArgs e)
     {
         var menu = new ContextMenu();
+        var itemCustom = new MenuItem { Header = L10n.T("home.custom_pin") };
+        itemCustom.Click += (_, _) =>
+        {
+            _state.IsHostPasswordRevealed = true;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                HostPinBox.Focus();
+                HostPinBox.SelectAll();
+            }));
+        };
         var item6 = new MenuItem { Header = L10n.T("home.regen_6") };
         item6.Click += (_, _) => _state.RegenerateHostPin(strong: false);
         var item8 = new MenuItem { Header = L10n.T("home.regen_8") };
         item8.Click += (_, _) => _state.RegenerateHostPin(strong: true);
+        menu.Items.Add(itemCustom);
+        menu.Items.Add(new Separator());
         menu.Items.Add(item6);
         menu.Items.Add(item8);
         menu.PlacementTarget = RegenPinBtn;

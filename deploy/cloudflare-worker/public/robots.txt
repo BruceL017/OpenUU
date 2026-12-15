@@ -1,0 +1,11 @@
+# OpenUU Official Website — https://openuu.1kb.ren
+# Open-source P2P remote desktop & single-window streaming
+
+User-agent: *
+Allow: /
+Allow: /web/
+Disallow: /v1/
+Disallow: /health
+Disallow: /web/popup.html
+
+Sitemap: https://openuu.1kb.ren/sitemap.xml

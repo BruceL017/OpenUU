@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset
+  xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+  xmlns:xhtml="http://www.w3.org/1999/xhtml"
+>
+  <url>
+    <loc>https://openuu.1kb.ren/</loc>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://openuu.1kb.ren/?lang=zh-Hans" />
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://openuu.1kb.ren/?lang=zh-Hant" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://openuu.1kb.ren/?lang=en" />
+    <xhtml:link rel="alternate" hreflang="ja" href="https://openuu.1kb.ren/?lang=ja" />
+    <xhtml:link rel="alternate" hreflang="ko" href="https://openuu.1kb.ren/?lang=ko" />
+    <xhtml:link rel="alternate" hreflang="de" href="https://openuu.1kb.ren/?lang=de" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://openuu.1kb.ren/?lang=es" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://openuu.1kb.ren/?lang=fr" />
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://openuu.1kb.ren/?lang=pt-BR" />
+    <xhtml:link rel="alternate" hreflang="ru" href="https://openuu.1kb.ren/?lang=ru" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://openuu.1kb.ren/" />
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>https://openuu.1kb.ren/web/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://openuu.1kb.ren/privacy.html</loc>
+    <changefreq>monthly</changefreq>
+    <priority>0.5</priority>
+  </url>
+</urlset>

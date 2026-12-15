@@ -243,6 +243,39 @@ final class AppState: ObservableObject {
             UserDefaults.standard.set(autoStartHostOnLaunch, forKey: PrefKey.autoStartHostOnLaunch)
         }
     }
+    @Published private(set) var showMenuBarIcon: Bool = BackgroundPresencePreferences.load().showMenuBarIcon
+    @Published private(set) var hideDockInBackground: Bool = BackgroundPresencePreferences.load().hideDockInBackground
+
+    var backgroundPresencePrefs: BackgroundPresencePreferences {
+        BackgroundPresencePreferences(
+            showMenuBarIcon: showMenuBarIcon,
+            hideDockInBackground: hideDockInBackground
+        )
+    }
+
+    func setShowMenuBarIcon(_ enabled: Bool) {
+        let updated = backgroundPresencePrefs.settingShowMenuBarIcon(enabled)
+        applyBackgroundPresencePreferences(updated)
+    }
+
+    func setHideDockInBackground(_ enabled: Bool) {
+        let updated = backgroundPresencePrefs.settingHideDockInBackground(enabled)
+        applyBackgroundPresencePreferences(updated)
+    }
+
+    private func applyBackgroundPresencePreferences(_ updated: BackgroundPresencePreferences) {
+        let changed = (updated.showMenuBarIcon != showMenuBarIcon) || (updated.hideDockInBackground != hideDockInBackground)
+        updated.save()
+        if showMenuBarIcon != updated.showMenuBarIcon {
+            showMenuBarIcon = updated.showMenuBarIcon
+        }
+        if hideDockInBackground != updated.hideDockInBackground {
+            hideDockInBackground = updated.hideDockInBackground
+        }
+        if changed {
+            MenuBarAndDockCoordinator.shared.syncStatusItemAndActivationPolicy()
+        }
+    }
     @Published var showingPermissionGuideSheet: Bool = false
     @Published var pendingStartHostAfterPermission: Bool = false
     @Published var permissionCheckFeedback: String = ""
@@ -408,6 +441,9 @@ final class AppState: ObservableObject {
         }
         updater.onPrepareForRelaunch = { [weak self] in
             self?.prepareForImmediateExit()
+        }
+        updater.shouldSuppressAutomaticPopup = {
+            !MenuBarAndDockCoordinator.hasOpenUserWindows()
         }
         updater.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -1721,6 +1757,10 @@ final class AppState: ObservableObject {
     func handleMainPanelAppear() {
         refreshPermission()
         refreshLaunchAtLoginStatus()
+        startBackgroundServicesIfNeeded()
+    }
+
+    func startBackgroundServicesIfNeeded() {
         guard !didStartBackgroundServices else { return }
         didStartBackgroundServices = true
         startDiscovery()
@@ -2034,7 +2074,7 @@ final class AppState: ObservableObject {
                 // Poll WAN online status every 120s (60 * 2s) and only when a window is visible,
                 // using a single batched `/v1/resolve-batch` request to preserve public quota.
                 if self.presenceTickCounter % 60 == 0 {
-                    let hasVisibleWindow = NSApp.isActive || NSApp.windows.contains(where: { $0.isVisible })
+                    let hasVisibleWindow = NSApp.isActive || MenuBarAndDockCoordinator.hasOpenUserWindows()
                     if hasVisibleWindow {
                         self.probeAllSavedDevicesNow()
                     }
@@ -2276,6 +2316,8 @@ final class MainPanelCoordinator {
     private nonisolated(unsafe) static var lastNotificationClickTime: CFAbsoluteTime = 0
 
     weak var mainPanelWindow: NSWindow?
+    private var retainedMainPanelWindow: NSWindow?
+    private weak var configuredAppState: AppState?
     var openMainScene: (() -> Void)?
     var onApplicationBecameActiveForPendingTransfer: (() -> Bool)?
     var onExplicitMainPanelRequested: (() -> Void)?
@@ -2352,6 +2394,44 @@ final class MainPanelCoordinator {
         if !NSApp.isActive || (now - lastBecameActiveAt <= 1.0) {
             tuckMainPanelOnResignUntil = now + 2.5
         }
+    }
+
+    func configure(state: AppState) {
+        self.configuredAppState = state
+    }
+
+    @discardableResult
+    private func ensureManagedMainPanelWindow() -> NSWindow? {
+        if let existing = resolveMainPanelWindow() {
+            return existing
+        }
+        guard let state = configuredAppState else {
+            openMainScene?()
+            return resolveMainPanelWindow()
+        }
+
+        let hosting = NSHostingController(rootView: WorkspaceMainView(state: state))
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 980, height: 660),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        win.identifier = Self.mainPanelWindowIdentifier
+        win.title = "OpenUU"
+        win.titleVisibility = .hidden
+        win.titlebarAppearsTransparent = true
+        win.isReleasedWhenClosed = false
+        win.contentMinSize = NSSize(width: 880, height: 590)
+        win.contentViewController = hosting
+        if !win.setFrameUsingName("OpenUUMainPanelWindow") {
+            win.setContentSize(NSSize(width: 980, height: 660))
+            win.center()
+        }
+        win.setFrameAutosaveName("OpenUUMainPanelWindow")
+        retainedMainPanelWindow = win
+        mainPanelWindow = win
+        return win
     }
 
     func registerMainPanelWindow(_ window: NSWindow?) {
@@ -2431,6 +2511,7 @@ final class MainPanelCoordinator {
     func handleApplicationDidBecomeActive() {
         lastBecameActiveAt = CFAbsoluteTimeGetCurrent()
         guard hasFinishedInitialLaunch else { return }
+        guard NSApp.activationPolicy() == .regular else { return }
 
         // If a notification click already queued a remote app activation transfer before OpenUU
         // finished becoming active, complete the cooperative yield right now (while NSApp.isActive == true)
@@ -2474,6 +2555,10 @@ final class MainPanelCoordinator {
         if wasRemoteWindowFocusRecentlyRequested() || Self.wasNotificationClickRecentlyReceived() {
             return
         }
+        if NSApp.activationPolicy() == .accessory {
+            showMainPanel(isAutoTriggered: false)
+            return
+        }
         scheduleDeferredAutoShowMainPanel(delayMilliseconds: 180)
     }
 
@@ -2512,15 +2597,15 @@ final class MainPanelCoordinator {
             onExplicitMainPanelRequested?()
         }
 
+        MenuBarAndDockCoordinator.shared.prepareForShowingWindow()
         NSApp.activate(ignoringOtherApps: true)
-        if let win = resolveMainPanelWindow() {
+        if let win = ensureManagedMainPanelWindow() {
             if win.isMiniaturized {
                 win.deminiaturize(nil)
             }
-            if win.isVisible {
-                win.makeKeyAndOrderFront(nil)
-                return
-            }
+            win.makeKeyAndOrderFront(nil)
+            MenuBarAndDockCoordinator.shared.reconcileActivationPolicy()
+            return
         }
         openMainScene?()
         DispatchQueue.main.async { [weak self] in
@@ -2529,19 +2614,73 @@ final class MainPanelCoordinator {
                 win.deminiaturize(nil)
             }
             win.makeKeyAndOrderFront(nil)
+            MenuBarAndDockCoordinator.shared.reconcileActivationPolicy()
         }
     }
 }
 
 @MainActor
+enum OpenUUApplicationRunner {
+    private static var retainedDelegate: OpenUUAppDelegate?
+
+    static func runMain() -> Never {
+        let app = NSApplication.shared
+        let delegate = OpenUUAppDelegate()
+        retainedDelegate = delegate
+        app.delegate = delegate
+        app.run()
+        Darwin.exit(0)
+    }
+}
+
+@MainActor
 final class OpenUUAppDelegate: NSObject, NSApplicationDelegate {
+    let state = AppState()
+    private var languageObserver: NSObjectProtocol?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        LaunchOriginDetector.captureCurrentAppleEventIfLoginLaunch()
+        // Pre-apply `.accessory` before AppKit finishes startup when background Dock-hiding is enabled,
+        // preventing any transient Dock icon bounce during silent Login Item startup.
+        if state.hideDockInBackground {
+            NSApp.setActivationPolicy(.accessory)
+        } else {
+            NSApp.setActivationPolicy(.regular)
+        }
+        rebuildMainMenu()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        LaunchOriginDetector.captureCurrentAppleEventIfLoginLaunch()
         ClientNotificationManager.shared.configureDelegateOnLaunch()
-        NSApp.setActivationPolicy(.regular)
         if Bundle.main.bundleURL.pathExtension != "app", let icon = IconCompositor.rawAppIcon {
             NSApp.applicationIconImage = icon
         }
-        NSApp.activate(ignoringOtherApps: true)
+
+        languageObserver = NotificationCenter.default.addObserver(
+            forName: .openuuLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.rebuildMainMenu()
+            }
+        }
+
+        MainPanelCoordinator.shared.configure(state: state)
+        MenuBarAndDockCoordinator.shared.configure(state: state)
+        state.startBackgroundServicesIfNeeded()
+
+        let startSilently = LaunchOriginDetector.shouldStartSilentlyInBackground(
+            prefs: state.backgroundPresencePrefs
+        )
+        if startSilently {
+            OpenUULogger.shared.info("STARTUP", "Silent login/background launch in menu bar mode (Dock hidden, no main window)")
+            MenuBarAndDockCoordinator.shared.reconcileActivationPolicy()
+        } else {
+            MainPanelCoordinator.shared.showMainPanel(isAutoTriggered: false)
+        }
+
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(300)) {
             MainPanelCoordinator.shared.markInitialLaunchFinished()
         }
@@ -2563,34 +2702,138 @@ final class OpenUUAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
-}
 
-struct OpenUUApp: App {
-    @NSApplicationDelegateAdaptor(OpenUUAppDelegate.self) var appDelegate
-    @StateObject private var state = AppState()
-    @ObservedObject private var lang = AppLanguageManager.shared
-    @Environment(\.openWindow) private var openWindow
+    // MARK: - Native AppKit Main Menu
 
-    var body: some Scene {
-        Window("OpenUU", id: MainPanelCoordinator.mainPanelSceneID) {
-            WorkspaceMainView(state: state)
-                .onAppear {
-                    MainPanelCoordinator.shared.openMainScene = { [openWindow] in
-                        openWindow(id: MainPanelCoordinator.mainPanelSceneID)
-                    }
-                }
-        }
-        .windowStyle(.hiddenTitleBar)
-        .commands {
-            CommandGroup(after: .windowArrangement) {
-                Button(L10n.t("menu.open_main_panel")) {
-                    MainPanelCoordinator.shared.openMainScene = { [openWindow] in
-                        openWindow(id: MainPanelCoordinator.mainPanelSceneID)
-                    }
-                    MainPanelCoordinator.shared.showMainPanel()
-                }
-                .keyboardShortcut("0", modifiers: [.command])
-            }
-        }
+    private func rebuildMainMenu() {
+        let mainMenu = NSMenu()
+
+        // 1. Application Menu ("OpenUU")
+        let appMenuItem = NSMenuItem()
+        mainMenu.addItem(appMenuItem)
+        let appMenu = NSMenu(title: "OpenUU")
+
+        let aboutItem = NSMenuItem(
+            title: "About OpenUU",
+            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+            keyEquivalent: ""
+        )
+        appMenu.addItem(aboutItem)
+        appMenu.addItem(.separator())
+
+        let settingsItem = NSMenuItem(
+            title: L10n.t("menubar.open_settings"),
+            action: #selector(handleMenuOpenSettings),
+            keyEquivalent: ","
+        )
+        settingsItem.keyEquivalentModifierMask = [.command]
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+
+        appMenu.addItem(.separator())
+
+        let hideItem = NSMenuItem(
+            title: L10n.f("menu.hide_app", "OpenUU"),
+            action: #selector(NSApplication.hide(_:)),
+            keyEquivalent: "h"
+        )
+        appMenu.addItem(hideItem)
+
+        let hideOthersItem = NSMenuItem(
+            title: L10n.t("menu.hide_others"),
+            action: #selector(NSApplication.hideOtherApplications(_:)),
+            keyEquivalent: "h"
+        )
+        hideOthersItem.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(hideOthersItem)
+
+        let showAllItem = NSMenuItem(
+            title: L10n.t("menu.show_all"),
+            action: #selector(NSApplication.unhideAllApplications(_:)),
+            keyEquivalent: ""
+        )
+        appMenu.addItem(showAllItem)
+
+        appMenu.addItem(.separator())
+
+        let quitItem = NSMenuItem(
+            title: L10n.t("menubar.quit"),
+            action: #selector(handleMenuQuit),
+            keyEquivalent: "q"
+        )
+        quitItem.keyEquivalentModifierMask = [.command]
+        quitItem.target = self
+        appMenu.addItem(quitItem)
+        appMenuItem.submenu = appMenu
+
+        // 2. Standard Edit Menu (enables ⌘Z / ⇧⌘Z / ⌘X / ⌘C / ⌘V / ⌘A in all SwiftUI TextFields)
+        let editMenuItem = NSMenuItem()
+        mainMenu.addItem(editMenuItem)
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+
+        // 3. Window Menu
+        let windowMenuItem = NSMenuItem()
+        mainMenu.addItem(windowMenuItem)
+        let windowMenu = NSMenu(title: L10n.t("menu.window"))
+
+        let closeWindowItem = NSMenuItem(
+            title: "Close Window",
+            action: #selector(NSWindow.performClose(_:)),
+            keyEquivalent: "w"
+        )
+        windowMenu.addItem(closeWindowItem)
+
+        let minimizeItem = NSMenuItem(
+            title: L10n.t("menu.minimize"),
+            action: #selector(NSWindow.performMiniaturize(_:)),
+            keyEquivalent: "m"
+        )
+        windowMenu.addItem(minimizeItem)
+
+        let zoomItem = NSMenuItem(
+            title: L10n.t("menu.zoom"),
+            action: #selector(NSWindow.performZoom(_:)),
+            keyEquivalent: ""
+        )
+        windowMenu.addItem(zoomItem)
+
+        windowMenu.addItem(.separator())
+
+        let openMainItem = NSMenuItem(
+            title: L10n.t("menu.open_main_panel"),
+            action: #selector(handleMenuOpenMainPanel),
+            keyEquivalent: "0"
+        )
+        openMainItem.keyEquivalentModifierMask = [.command]
+        openMainItem.target = self
+        windowMenu.addItem(openMainItem)
+        windowMenuItem.submenu = windowMenu
+
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
+    }
+
+    @objc private func handleMenuOpenMainPanel() {
+        MainPanelCoordinator.shared.showMainPanel(isAutoTriggered: false)
+    }
+
+    @objc private func handleMenuOpenSettings() {
+        state.selectedTab = .generalSettings
+        MainPanelCoordinator.shared.showMainPanel(isAutoTriggered: false)
+    }
+
+    @objc private func handleMenuQuit() {
+        state.prepareForImmediateExit()
+        NSApp.terminate(nil)
     }
 }

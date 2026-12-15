@@ -4,6 +4,44 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.1] - 2026-12-15
+
+### English
+
+#### 1. Optional Tailscale on Windows, Android and iOS
+
+- **Windows x64** adds optional Tailscale networking under **Settings → Tailscale**, supporting either a signed-in local system Tailscale client or the standalone plugin (`OpenUU-v0.12.1-Tailscale-win-x64.exe`). Connect with the usual **9-digit OpenUU code and access password** (or tailnet IPv4 / MagicDNS name), restrict new outbound sessions with **Tailscale only**, and view per-session **Tailscale Direct** / **Tailscale Relay** route labels in the device list, workspace and Link Check. When the Windows background service manages unattended hosting, use the system Tailscale client for incoming connections.
+- **Android and iOS** controllers add **Settings → Tailscale → Use system Tailscale**. Connect the official Tailscale app on your phone or tablet to the host's tailnet with MagicDNS enabled, then connect using the 9-digit OpenUU code and password (in automatic mode alongside LAN/Iroh, or **Tailscale only for new connections**).
+
+#### 2. macOS menu bar mode and stability fixes
+
+- **Menu bar item and background Dock hiding ([#52](https://github.com/onekb/OpenUU/issues/52)).** OpenUU adds a top menu bar icon reflecting live Host status (off, waiting for connection, or connected) with quick actions to copy the 9-digit device code, open the main panel (`⌘0`), start or stop the Host service, open Settings (`⌘,`), or quit (`⌘Q`). Under **Settings → Startup & Auto-Host**, enabling **Hide Dock icon when running in the background** hides the Dock icon once all OpenUU windows close and restores it when any window opens. Menu bar and Dock visibility are mutually protected so both cannot be hidden together, and pairing with **Launch at Login** starts OpenUU silently in the menu bar without opening a window or flashing a Dock icon.
+- **Instant video recovery when waking remote windows from the Dock ([#53](https://github.com/onekb/OpenUU/issues/53)).** Fixed a multi-second frozen image after minimizing or backgrounding a remote app window on macOS. `VideoDisplayRenderer` now observes `requiresFlushToResumeDecoding` and flushes broken decoder state while dropping stale in-flight P-frames until a fresh IDR arrives, `ProxyWindowController` requests a fresh keyframe on deminiaturize / unocclusion / Dock wake, and `DockProxyRunner` holds an App Nap prevention activity strictly while a hosted window is visible on screen.
+- **macOS 14.0 and 14.1 launch crash fix ([#45](https://github.com/onekb/OpenUU/issues/45)).** Resolved an immediate `dyld` missing-symbol crash on macOS 14.0 and 14.1 caused by `CATapDescription` Swift overlay symbols in `libswiftCoreAudio.dylib` (shipped starting in macOS 14.2). CoreAudio Process Tap symbols are now resolved dynamically at runtime on macOS 14.2+ with automatic `ScreenCaptureKit` audio fallback on 14.0 and 14.1.
+- **Explicit custom persistent password entry ([#48](https://github.com/onekb/OpenUU/issues/48)).** macOS and Windows highlight persistent custom password editing directly in the Host card label and refresh menu (supporting 6–30+ character passwords) with wider input fields across all 10 UI languages.
+
+**Installation.** End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages and plugins are unsigned. Android uses build 1201. iOS and HarmonyOS packages require signing. Verify downloads with [SHA256SUMS.txt](https://github.com/onekb/OpenUU/releases/download/v0.12.1/SHA256SUMS.txt).
+
+[Compare all changes since v0.12.0](https://github.com/onekb/OpenUU/compare/v0.12.0...v0.12.1)
+
+### 简体中文
+
+#### 1. Windows、Android 与 iOS 可选 Tailscale 接入
+
+- **Windows x64** 在「设置 → Tailscale」中新增可选 Tailscale 组网支持，可直接使用本机已登录的系统 Tailscale 客户端，或安装独立插件（`OpenUU-v0.12.1-Tailscale-win-x64.exe`）。支持继续用 **9 位 OpenUU 设备码与访问密码**（或私网 IPv4 / MagicDNS 名称）发起连接，可选「新建远控连接仅用 Tailscale」，并在设备列表、工作台与链路检测中按会话显示「Tailscale 直连」或「Tailscale 中继」。若由 Windows 后台服务接管无人值守被控，请使用系统 Tailscale 客户端接受入站连接。
+- **Android 与 iOS** 控制端在「设置 → Tailscale」中新增「使用系统 Tailscale」。手机或平板在官方 Tailscale 应用中连入同一 tailnet 并开启 MagicDNS 后，即可用 9 位设备码和访问密码直连（支持自动并行或仅走 Tailscale）。
+
+#### 2. macOS 菜单栏常驻模式与稳定性修复
+
+- **顶部菜单栏图标与后台隐藏 Dock 模式（[#52](https://github.com/onekb/OpenUU/issues/52)）。** 新增右上角菜单栏状态图标，实时反映被控状态（未开启、待机等待连接、远控连接中），下拉菜单支持一键复制 9 位设备码、打开主面板（`⌘0`）、开启或停止被控服务、打开设置（`⌘,`）或退出（`⌘Q`）。在「设置 → 开机启动与自动被控」中开启「后台运行时隐藏程序坞（Dock）图标」后，关闭所有窗口自动收起至菜单栏，打开窗口时自动恢复 Dock 图标；菜单栏与 Dock 图标做了互斥保底，不会同时隐藏。配合「开机自动启动」时，登录 macOS 后直接静默驻留菜单栏，不弹出主窗口、不闪现 Dock 图标。
+- **修复从 Dock 重新唤起远程应用窗口时的画面定格（[#53](https://github.com/onekb/OpenUU/issues/53)）。** 修复了 macOS 单应用窗口最小化或切至后台一两分钟后，从 Dock 唤起时连续点击数秒画面不刷新的问题。渲染器现实时监听并处理 `requiresFlushToResumeDecoding` 解码失步自愈（过滤在途旧无参考 P 帧，待新 IDR 到达立即上屏），窗口取消最小化、解除遮挡或从 Dock 唤起时主动请求新鲜关键帧，且代理子进程仅在窗口可见期间按需持有防 App Nap 断言以兼顾续航。
+- **修复 macOS 14.0 / 14.1 打开闪退（[#45](https://github.com/onekb/OpenUU/issues/45)）。** 修复了 macOS 14.0 与 14.1 因系统 `libswiftCoreAudio.dylib` 尚未包含 macOS 14.2 才提供的 `CATapDescription` 符号而在 `dyld` 启动阶段崩溃的问题，低版本自动回退至 `ScreenCaptureKit` 音频采集。
+- **自定义固定长密码入口优化（[#48](https://github.com/onekb/OpenUU/issues/48)）。** macOS 与 Windows 被控卡片直接标明自定义固定长密码用法，并在密码刷新菜单中新增「自定义固定密码…」快捷展开项（支持 6–30+ 位长密码，10 种界面语言同步更新）。
+
+**安装提示**　更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 安装包和插件未签名。Android 构建号为 1201。iOS 和鸿蒙包需自行签名。可用 [SHA256SUMS.txt](https://github.com/onekb/OpenUU/releases/download/v0.12.1/SHA256SUMS.txt) 校验下载文件。
+
+[查看从 v0.12.0 到 v0.12.1 的完整代码差异](https://github.com/onekb/OpenUU/compare/v0.12.0...v0.12.1)
+
 ## [v0.12.0] - 2026-12-15
 
 ### English

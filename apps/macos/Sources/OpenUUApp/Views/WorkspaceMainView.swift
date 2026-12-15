@@ -485,14 +485,19 @@ struct RemoteControlHomeView: View {
                 HStack(spacing: 8) {
                     if state.isHostPasswordRevealed {
                         TextField(L10n.t("host.pin_placeholder"), text: $state.hostPIN)
-                            .font(.system(size: 16, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 15.5, weight: .semibold, design: .monospaced))
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 136)
+                            .frame(width: 184)
                             .disabled(state.isHostRunning)
+                            .onChange(of: state.hostPIN) { _, newVal in
+                                if newVal.utf8.count > 30 {
+                                    state.hostPIN = String(newVal.prefix(30))
+                                }
+                            }
                     } else {
-                        Text(String(repeating: "•", count: max(6, state.hostPIN.count)))
+                        Text(String(repeating: "•", count: min(16, max(6, state.hostPIN.count))))
                             .font(.system(size: 18, weight: .bold, design: .monospaced))
-                            .frame(width: 136, alignment: .leading)
+                            .frame(width: 184, alignment: .leading)
                     }
 
                     Button {
@@ -505,6 +510,10 @@ struct RemoteControlHomeView: View {
 
                     if !state.isHostRunning {
                         Menu {
+                            Button(L10n.t("host.pin_custom_edit")) {
+                                state.isHostPasswordRevealed = true
+                            }
+                            Divider()
                             Button(L10n.t("host.pin_refresh_6")) { state.regenerateHostPIN(strong: false) }
                             Button(L10n.t("host.pin_refresh_8")) { state.regenerateHostPIN(strong: true) }
                         } label: {
