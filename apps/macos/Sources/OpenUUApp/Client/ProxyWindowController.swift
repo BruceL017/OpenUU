@@ -52,6 +52,9 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     var onWindowClosedByUser: ((UInt32) -> Void)?
     var onWindowMovedByUser: (() -> Void)?
     var onFirstNormalWindowShown: ((UInt32) -> Void)?
+    var onVisibilityChanged: (() -> Void)?
+    private var wasWindowOccluded = false
+    private var lastResignedKeyAt: CFAbsoluteTime = 0
     var onToggleAudioMute: (() -> Void)? {
         get { interactiveView.onToggleAudioMute }
         set { interactiveView.onToggleAudioMute = newValue }
@@ -365,12 +368,18 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         if !isFloatingPopover && currentWindowID == MultiWindowCaptureManager.fullDesktopWindowID {
             syncSystemShortcutTapState()
         }
-        if currentWindowID != 0, isDisplayLayerStillBlank() {
-            armDisplayReadyWatchdog()
+        if currentWindowID != 0 {
+            if isDisplayLayerStillBlank() {
+                renderer.flushAndRequestKeyframe()
+                armDisplayReadyWatchdog()
+            } else if lastResignedKeyAt > 0 && (CFAbsoluteTimeGetCurrent() - lastResignedKeyAt) >= 1.2 {
+                renderer.refreshAfterWindowWake(idleThresholdSec: 1.2)
+            }
         }
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        lastResignedKeyAt = CFAbsoluteTimeGetCurrent()
         interactiveView.releaseAllTrackedKeys()
         systemShortcutTap?.handleWindowResignedKey()
     }
@@ -389,11 +398,43 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
+        wasWindowOccluded = true
         detachedBarPanel?.orderOut(nil)
+        onVisibilityChanged?()
     }
 
     func windowDidDeminiaturize(_ notification: Notification) {
+        wasWindowOccluded = false
         ensureDetachedBarAttached()
+        if currentWindowID != 0 {
+            renderer.refreshAfterWindowWake(idleThresholdSec: 0)
+        }
+        onVisibilityChanged?()
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        let isVisibleNow = window?.occlusionState.contains(.visible) == true
+        if !isVisibleNow {
+            wasWindowOccluded = true
+        } else if wasWindowOccluded {
+            wasWindowOccluded = false
+            if currentWindowID != 0 {
+                renderer.refreshAfterWindowWake(idleThresholdSec: 0.8)
+            }
+        }
+        onVisibilityChanged?()
+    }
+
+    func notifySurfacedFromDock() {
+        if currentWindowID != 0 {
+            if isDisplayLayerStillBlank() {
+                renderer.flushAndRequestKeyframe()
+                armDisplayReadyWatchdog()
+            } else {
+                renderer.refreshAfterWindowWake(idleThresholdSec: 0.5)
+            }
+        }
+        onVisibilityChanged?()
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
@@ -658,7 +699,8 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func isDisplayLayerStillBlank() -> Bool {
-        if renderer.displayLayer.sampleBufferRenderer.status == .failed {
+        let sbr = renderer.displayLayer.sampleBufferRenderer
+        if sbr.status == .failed || sbr.requiresFlushToResumeDecoding {
             return true
         }
         if #available(macOS 14.4, *) {

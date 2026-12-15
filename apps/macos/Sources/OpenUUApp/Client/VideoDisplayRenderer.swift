@@ -168,6 +168,62 @@ final class FastVideoRouter: @unchecked Sendable {
     }
 }
 
+/// Pure state machine deciding when `VideoDisplayRenderer` must flush its `AVSampleBufferVideoRenderer`,
+/// drop stale non-keyframe P-frames while waiting for a fresh IDR, or request a wake keyframe (#53).
+struct VideoDecoderRecoveryState {
+    private(set) var awaitingKeyframeAfterFlush: Bool = true
+
+    enum FrameDecision: Equatable {
+        case enqueue(flushFirst: Bool, displayImmediately: Bool)
+        case dropAndRequestKeyframe(flushFirst: Bool)
+    }
+
+    mutating func noteExplicitFlush() {
+        awaitingKeyframeAfterFlush = true
+    }
+
+    mutating func evaluateIncomingFrame(
+        isKeyframe: Bool,
+        isFirstScheduledFrame: Bool,
+        rendererFailed: Bool,
+        requiresFlushToResume: Bool,
+        shouldFlushForBacklog: Bool
+    ) -> FrameDecision {
+        let unhealthy = rendererFailed || requiresFlushToResume
+        if unhealthy {
+            awaitingKeyframeAfterFlush = true
+        }
+
+        if awaitingKeyframeAfterFlush && !isKeyframe {
+            return .dropAndRequestKeyframe(flushFirst: unhealthy)
+        }
+
+        let wasAwaiting = awaitingKeyframeAfterFlush
+        if isKeyframe {
+            awaitingKeyframeAfterFlush = false
+        }
+        let flushFirst = unhealthy || shouldFlushForBacklog
+        let displayImmediately = isFirstScheduledFrame || wasAwaiting || unhealthy
+        return .enqueue(flushFirst: flushFirst, displayImmediately: displayImmediately)
+    }
+
+    static func shouldRequestKeyframeOnWake(
+        rendererFailed: Bool,
+        requiresFlushToResume: Bool,
+        lastFrameArrivalAt: CFAbsoluteTime,
+        now: CFAbsoluteTime,
+        idleThresholdSec: Double
+    ) -> (needsFlush: Bool, requestKeyframe: Bool) {
+        if rendererFailed || requiresFlushToResume {
+            return (needsFlush: true, requestKeyframe: true)
+        }
+        if idleThresholdSec <= 0 || lastFrameArrivalAt <= 0 || (now - lastFrameArrivalAt) >= idleThresholdSec {
+            return (needsFlush: false, requestKeyframe: true)
+        }
+        return (needsFlush: false, requestKeyframe: false)
+    }
+}
+
 /// Hardware-accelerated H.264 renderer backed by `AVSampleBufferDisplayLayer` with a Client-clock VSync Frame Pacer.
 /// - Drives `displayLayer.controlTimebase` strictly from the Client Mac's local `CMClockGetHostTimeClock()` (rate = 1.0),
 ///   completely decoupling playback from the Host Mac's boot clock (zero clock-drift stalls).
@@ -184,6 +240,8 @@ final class VideoDisplayRenderer: @unchecked Sendable {
     private nonisolated(unsafe) var sbRenderer: AVSampleBufferVideoRenderer?
     private nonisolated(unsafe) var controlTimebase: CMTimebase?
     private var isConfiguredOnMainActor: Bool = false
+    private var recoveryState = VideoDecoderRecoveryState()
+    private nonisolated(unsafe) var rendererObservers: [NSObjectProtocol] = []
     private var cachedGopPackets: [EncodedVideoPacket] = []
     private var sawPacketBeforeKeyframe: Bool = false
     private var lastKeyframeRequestAt: CFAbsoluteTime = 0
@@ -226,6 +284,12 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         setupClientClockTimebase()
     }
 
+    deinit {
+        for obs in rendererObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
     private func setupClientClockTimebase() {
         var tb: CMTimebase?
         let hostClock = CMClockGetHostTimeClock()
@@ -249,6 +313,7 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         displayLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
         nonisolated(unsafe) let renderer = displayLayer.sampleBufferRenderer
         sbRenderer = renderer
+        installRendererHealthObservers(for: renderer)
         if let tb = controlTimebase {
             displayLayer.controlTimebase = tb
         }
@@ -271,13 +336,81 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         }
     }
 
+    private func installRendererHealthObservers(for renderer: AVSampleBufferVideoRenderer) {
+        for obs in rendererObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        rendererObservers.removeAll()
+
+        let nc = NotificationCenter.default
+        let flushObs = nc.addObserver(
+            forName: AVSampleBufferVideoRenderer.requiresFlushToResumeDecodingDidChangeNotification,
+            object: renderer,
+            queue: nil
+        ) { [weak self] _ in
+            self?.handleRendererHealthNotification()
+        }
+        let failObs = nc.addObserver(
+            forName: AVSampleBufferVideoRenderer.didFailToDecodeNotification,
+            object: renderer,
+            queue: nil
+        ) { [weak self] _ in
+            self?.handleRendererHealthNotification()
+        }
+        rendererObservers = [flushObs, failObs]
+    }
+
+    private func handleRendererHealthNotification() {
+        renderQueue.async { [weak self] in
+            guard let self, let renderer = self.sbRenderer else { return }
+            if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+                self.lastScheduledPTS = 0
+                self.cachedGopPackets.removeAll(keepingCapacity: true)
+                self.recoveryState.noteExplicitFlush()
+                renderer.flush()
+                self.maybeRequestKeyframe(now: CFAbsoluteTimeGetCurrent(), force: true)
+            }
+        }
+    }
+
     func flushAndRequestKeyframe() {
         renderQueue.async { [weak self] in
             guard let self else { return }
             self.lastScheduledPTS = 0
             self.cachedGopPackets.removeAll(keepingCapacity: true)
+            self.recoveryState.noteExplicitFlush()
             self.sbRenderer?.flush()
             self.maybeRequestKeyframe(now: CFAbsoluteTimeGetCurrent(), force: true)
+        }
+    }
+
+    /// Called when a remote window is deminiaturized from the Dock, unoccluded, or refocused after sitting
+    /// in the background (#53). Immediately flushes if the hardware decoder lost its reference state during
+    /// App Nap / backgrounding (keeping the last displayed image on screen to avoid a black flash), or requests
+    /// a fresh IDR keyframe when the stream has been idle beyond `idleThresholdSec`.
+    func refreshAfterWindowWake(idleThresholdSec: Double = 1.2) {
+        renderQueue.async { [weak self] in
+            guard let self else { return }
+            let now = CFAbsoluteTimeGetCurrent()
+            let failed = (self.sbRenderer?.status == .failed)
+            let requiresFlush = (self.sbRenderer?.requiresFlushToResumeDecoding == true)
+            let action = VideoDecoderRecoveryState.shouldRequestKeyframeOnWake(
+                rendererFailed: failed,
+                requiresFlushToResume: requiresFlush,
+                lastFrameArrivalAt: self.lastFrameArrivalAt,
+                now: now,
+                idleThresholdSec: idleThresholdSec
+            )
+            if action.needsFlush {
+                self.lastScheduledPTS = 0
+                self.cachedGopPackets.removeAll(keepingCapacity: true)
+                self.recoveryState.noteExplicitFlush()
+                self.sbRenderer?.flush()
+                self.maybeRequestKeyframe(now: now, force: true)
+            } else if action.requestKeyframe {
+                self.lastScheduledPTS = 0
+                self.maybeRequestKeyframe(now: now, force: false)
+            }
         }
     }
 
@@ -536,26 +669,36 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         )
         guard sbStatus == noErr, let sampleBuffer else { return }
 
-        if isFirstFrame,
-           let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) {
-            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
-            CFDictionarySetValue(
-                dict,
-                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
-            )
-        }
+        guard let renderer = sbRenderer else { return }
+        let decision = recoveryState.evaluateIncomingFrame(
+            isKeyframe: packetIsKeyframe,
+            isFirstScheduledFrame: isFirstFrame,
+            rendererFailed: renderer.status == .failed,
+            requiresFlushToResume: renderer.requiresFlushToResumeDecoding,
+            shouldFlushForBacklog: shouldFlushBeforeEnqueue
+        )
 
-        if let renderer = sbRenderer {
-            if renderer.status == .failed {
+        switch decision {
+        case .dropAndRequestKeyframe(let flushFirst):
+            if flushFirst {
                 renderer.flush()
-                if !packetIsKeyframe {
-                    lastScheduledPTS = 0
-                    maybeRequestKeyframe(now: startTime)
-                    return
-                }
-            } else if shouldFlushBeforeEnqueue {
+            }
+            lastScheduledPTS = 0
+            maybeRequestKeyframe(now: startTime)
+            return
+
+        case .enqueue(let flushFirst, let displayImmediately):
+            if flushFirst {
                 renderer.flush()
+            }
+            if displayImmediately,
+               let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) {
+                let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+                CFDictionarySetValue(
+                    dict,
+                    Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                    Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
+                )
             }
             renderer.enqueue(sampleBuffer)
         }
