@@ -74,6 +74,9 @@ object OpenUUNativeBridge {
     external fun nativeGetIdentityJson(handle: Long): String
 
     @JvmStatic
+    external fun nativeSetTailscaleMode(mode: Int): Int
+
+    @JvmStatic
     external fun nativeSetWanConfigJson(handle: Long, wanJson: String): Int
 
     @JvmStatic

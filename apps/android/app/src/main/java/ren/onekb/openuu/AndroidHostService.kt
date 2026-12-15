@@ -201,6 +201,9 @@ class AndroidHostService : Service(), NativeCallbackListener {
     @Volatile
     private var currentRttMs: Int = 0
 
+    @Volatile
+    private var currentLinkTransport: String = ""
+
     private data class EffectiveHostStreamParams(
         val maxLongEdge: Int,
         val fps: Int,
@@ -564,6 +567,8 @@ class AndroidHostService : Service(), NativeCallbackListener {
     private fun finishBindingHostRuntime(bindPort: Int, preferredPin: String) {
         if (hostRuntimeHandle == 0L) {
             OpenUUNativeBridge.nativeInitAndroidContext(applicationContext)
+            val prefs = getSharedPreferences("openuu_host_prefs", Context.MODE_PRIVATE)
+            OpenUUNativeBridge.nativeSetTailscaleMode(prefs.getInt("tailscale_mode", 0).coerceIn(0, 2))
             OpenUUNativeBridge.nativeSetAppDirs(filesDir.absolutePath, cacheDir.absolutePath)
             val devName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "OpenUU-Android" }
             hostRuntimeHandle = OpenUUNativeBridge.nativeCreateRuntime(devName, this)
@@ -865,6 +870,7 @@ class AndroidHostService : Service(), NativeCallbackListener {
             }
             is ControlEvent.LinkQuality -> {
                 congestion.setLinkMode(evt.linkMode)
+                currentLinkTransport = evt.linkTransport
                 currentRttMs = evt.rttMs
                 currentPhysicalLan = evt.physicalLan
                 val verifiedLan = isVerifiedPhysicalLanSession()
@@ -1017,6 +1023,7 @@ class AndroidHostService : Service(), NativeCallbackListener {
         congestion.reset()
         currentPhysicalLan = false
         currentRttMs = 0
+        currentLinkTransport = ""
     }
 
     private fun computeEffectiveStreamParams(): EffectiveHostStreamParams {
@@ -1787,7 +1794,7 @@ class AndroidHostService : Service(), NativeCallbackListener {
     }
 
     private fun formatHostLinkBadge(linkMode: String, rttMs: Int): String {
-        val modeLabel = when (linkMode) {
+        val modeLabel = if (currentLinkTransport == "tailscale_system") "Tailscale" else when (linkMode) {
             "lan" -> L10n.t("hsvc.link_lan")
             "p2p", "ipv6", "wan_direct" -> L10n.t("hsvc.link_p2p")
             "relay", "wan_relay" -> L10n.t("hsvc.link_relay")

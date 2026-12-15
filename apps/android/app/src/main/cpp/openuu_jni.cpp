@@ -494,6 +494,12 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeGetIdentityJson(
 }
 
 extern "C" JNIEXPORT jint JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSetTailscaleMode(JNIEnv *, jclass, jint mode) {
+    if (mode < 0 || mode > 2) return -1;
+    return openuu_set_mobile_tailscale(static_cast<uint8_t>(mode));
+}
+
+extern "C" JNIEXPORT jint JNICALL
 Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSetWanConfigJson(
     JNIEnv *env,
     jclass /*clazz*/,

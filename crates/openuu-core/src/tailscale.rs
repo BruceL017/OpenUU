@@ -1,23 +1,25 @@
 //! Only peers attested by the selected local provider are route candidates.
 //! The private socket path and network inventory never enter public tickets.
-use crate::{
-    identity::DeviceIdentity, transport::quinn_server_config, ts_socket, wan::OpenUUTicket,
-};
+use crate::{identity::DeviceIdentity, wan::OpenUUTicket};
 use quinn::Endpoint;
-#[cfg(unix)]
-use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use serde::Deserialize;
-use std::{
-    ffi::{c_char, CStr},
-    io,
-    net::{IpAddr, SocketAddr},
-    sync::LazyLock,
-    time::Duration,
-};
+use std::{io, net::{IpAddr, SocketAddr}};
+
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+pub(crate) mod mobile;
+
+#[cfg(any(target_os = "macos", windows))]
+use crate::{transport::quinn_server_config, ts_socket};
+#[cfg(any(target_os = "macos", windows))]
+use std::{ffi::{c_char, CStr}, sync::LazyLock, time::Duration};
+#[cfg(any(target_os = "macos", windows))]
 use tokio::sync::watch;
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+#[cfg(target_os = "macos")]
 use std::{io::IoSlice, mem::MaybeUninit, os::fd::AsFd};
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 use tokio::net::{UnixDatagram, UnixStream};
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -42,8 +44,10 @@ pub struct Network {
     pub socket: Option<String>,
     pub peers: Vec<Peer>,
 }
+#[cfg(any(target_os = "macos", windows))]
 static NETWORK: LazyLock<watch::Sender<Network>> =
     LazyLock::new(|| watch::channel(Network::default()).0);
+#[cfg(any(target_os = "macos", windows))]
 pub fn current() -> Network {
     NETWORK.borrow().clone()
 }
@@ -121,6 +125,7 @@ pub struct CodeTarget {
 pub const NOT_VISIBLE: &str = "Tailscale device not visible";
 pub const AMBIGUOUS: &str = "Tailscale device match ambiguous";
 pub const MISMATCH: &str = "Tailscale device identity mismatch";
+#[cfg(any(target_os = "macos", windows))]
 pub const NO_PEERS: &str = "Tailscale has no visible peers";
 pub const LOOKUP_FAILED: &str = "Tailscale device code lookup failed";
 
@@ -170,7 +175,7 @@ impl Network {
     // Resolve identity only. No LAN, relay or public addresses in a coordinator
     // ticket may reach the Tailscale-only dial path.
     pub async fn resolve_code(
-        &self,
+        &mut self,
         id: &DeviceIdentity,
         code: &str,
         password: &str,
@@ -182,6 +187,7 @@ impl Network {
         if code.len() != 9 || !code.bytes().all(|b| b.is_ascii_digit()) {
             return Err(UNIFIED_AUTH_OR_CODE_ERR);
         }
+        #[cfg(any(target_os = "macos", windows))]
         if self.peers.is_empty() {
             return Err(NO_PEERS);
         }
@@ -204,6 +210,8 @@ impl Network {
             } else {
                 &tp.endpoint_id
             };
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            self.discover(endpoint, &tp.device_name).await?;
             match self.match_ip(&tp.device_id, endpoint, &tp.device_name) {
                 Ok(ip) => {
                     let port = cached
@@ -244,11 +252,11 @@ impl Network {
             crate::error::OpenUUError::PairingRejected(_) => UNIFIED_AUTH_OR_CODE_ERR,
             _ => LOOKUP_FAILED,
         })?;
-        self.match_lookup(id, code, known, info)
+        self.match_lookup(id, code, known, info).await
     }
 
-    fn match_lookup(
-        &self,
+    async fn match_lookup(
+        &mut self,
         id: &DeviceIdentity,
         code: &str,
         known: Option<&crate::identity::TrustedPeer>,
@@ -278,6 +286,8 @@ impl Network {
                 return Err(MISMATCH);
             }
         }
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        self.discover(&t.endpoint_id, &t.device_name).await?;
         let ip = self.match_ip(&t.device_id, &t.endpoint_id, &t.device_name)?;
         Ok(CodeTarget {
             addr: SocketAddr::new(ip, t.lan_quic_port),
@@ -290,6 +300,7 @@ impl Network {
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
 pub fn path(ip: IpAddr) -> Option<(crate::wan::LinkMode, crate::wan::LinkTransport)> {
     use crate::wan::{LinkMode, LinkTransport};
     // Sample both values under one snapshot. Keep conservative relay budgets
@@ -305,6 +316,7 @@ pub fn path(ip: IpAddr) -> Option<(crate::wan::LinkMode, crate::wan::LinkTranspo
     })
 }
 
+#[cfg(any(target_os = "macos", windows))]
 /// The desktop client passes only filtered local status. Empty snapshots clear stale routes.
 #[no_mangle]
 pub unsafe extern "C" fn openuu_set_tailscale_json(json: *const c_char) -> i32 {
@@ -331,7 +343,7 @@ pub unsafe extern "C" fn openuu_set_tailscale_json(json: *const c_char) -> i32 {
 
 // Keep the control stream alive until the last QUIC socket reference drops.
 // A separate connected datagram FD preserves message boundaries and backpressure.
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 pub async fn bind(
     path: &str,
     port: u16,
@@ -420,17 +432,23 @@ impl Network {
         if self.peer(ip).is_none() {
             return Err(unavailable());
         }
+        #[cfg(any(target_os = "macos", windows))]
         if self.plugin {
             return bind(self.socket.as_deref().ok_or_else(unavailable)?, 0, None).await;
         }
         let local = self
             .local
-            .filter(|ip| ts_socket::tail_ip(*ip))
+            .filter(|ip| crate::wan::tail_ip(*ip))
             .ok_or_else(unavailable)?;
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        if mobile::tunnel_source(ip) != Some(local) {
+            return Err(unavailable());
+        }
         Endpoint::client(SocketAddr::new(local, 0))
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
 pub async fn client(ip: IpAddr) -> io::Result<Option<Endpoint>> {
     if !ts_socket::tail_ip(ip) {
         return Ok(None);
@@ -442,12 +460,14 @@ pub async fn client(ip: IpAddr) -> io::Result<Option<Endpoint>> {
     Ok(None)
 }
 
+#[cfg(any(target_os = "macos", windows))]
 pub struct Host {
     changes: watch::Receiver<Network>,
     endpoint: Option<(String, Endpoint)>,
     identity: DeviceIdentity,
     port: u16,
 }
+#[cfg(any(target_os = "macos", windows))]
 impl Host {
     pub fn new(identity: DeviceIdentity, port: u16) -> Self {
         Self {
@@ -483,6 +503,7 @@ impl Host {
         }
     }
 }
+#[cfg(any(target_os = "macos", windows))]
 impl Drop for Host {
     fn drop(&mut self) {
         if let Some((_, ep)) = &self.endpoint {
@@ -507,10 +528,19 @@ impl Network {
             (ticket.device_id, addr, ticket.cert_fingerprint)
         } else {
             let tp = id.find_trusted_by_code_or_id(target)?;
+            #[cfg(any(target_os = "macos", windows))]
             let addr = self
                 .unique(|p| p.device == tp.device_id)
                 .map(|ip| SocketAddr::new(ip, default_port))
                 .or_else(|| self.candidate(&OpenUUTicket::decode(&tp.last_ticket).ok()?))?;
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            let addr = {
+                let ip = self.match_ip(&tp.device_id, &tp.endpoint_id, &tp.device_name).ok()?;
+                let port = OpenUUTicket::decode(&tp.last_ticket).ok()
+                    .filter(|t| t.device_id == tp.device_id && t.lan_quic_port != 0)
+                    .map_or(default_port, |t| t.lan_quic_port);
+                SocketAddr::new(ip, port)
+            };
             (tp.device_id.clone(), addr, tp.cert_fingerprint.clone())
         };
         let pin = id
@@ -597,11 +627,11 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn lookup_must_match_the_requested_code_and_certified_host() {
+    #[tokio::test]
+    async fn lookup_must_match_the_requested_code_and_certified_host() {
         let id = DeviceIdentity::ephemeral("Client").unwrap();
         let host = DeviceIdentity::ephemeral("Host").unwrap();
-        let net: Network =
+        let mut net: Network =
             serde_json::from_str(r#"{"peers":[{"name":"Host","ip":"100.80.0.1"}]}"#).unwrap();
         let mut t = OpenUUTicket {
             v: 1,
@@ -622,26 +652,26 @@ mod tests {
             .unwrap();
         let code = t.device_code.clone();
         assert_eq!(
-            net.match_lookup(&id, &code, None, response.clone())
+            net.match_lookup(&id, &code, None, response.clone()).await
                 .unwrap()
                 .addr
                 .ip(),
             net.peers[0].ip
         );
         assert!(matches!(
-            net.match_lookup(&id, "000000000", None, response.clone()),
+            net.match_lookup(&id, "000000000", None, response.clone()).await,
             Err(MISMATCH)
         ));
         response.device_id = "wrong".into();
         assert!(matches!(
-            net.match_lookup(&id, &code, None, response.clone()),
+            net.match_lookup(&id, &code, None, response.clone()).await,
             Err(MISMATCH)
         ));
         response.device_id = t.device_id.clone();
         t.cert_fingerprint.clear();
         response.ticket = t.encode().unwrap();
         assert!(matches!(
-            net.match_lookup(&id, &code, None, response),
+            net.match_lookup(&id, &code, None, response).await,
             Err(MISMATCH)
         ));
     }

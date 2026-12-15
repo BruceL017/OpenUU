@@ -1,6 +1,15 @@
-# OpenUU · Tailscale for macOS and Windows x64
+# OpenUU · Tailscale for macOS, Windows x64, Android and iOS
 
 ## 简体中文
+
+### 手机端设置
+
+1. 在 Android 或 iOS 上打开 Tailscale 官方应用，登录并连接到被控端所在的网络。启用 MagicDNS，允许 OpenUU 使用该 VPN。电脑可使用系统客户端或 OpenUU 独立插件。被控端需运行 OpenUU，网络策略需放行对应的 UDP 端口，默认是 39481。
+2. 在 OpenUU 设置中打开「使用系统 Tailscale」。此选项默认关闭，手机无需另装插件。输入 9 位设备码和 OpenUU 访问密码。自动模式保留局域网和 Iroh。勾选「新建远控连接仅用 Tailscale」后，必要时仍通过寻址服务核对身份，远控、音视频仅走 Tailscale，匹配失败就停止。现有会话和被控端监听不受影响。
+3. 手机通过 Tailscale 本地 DNS 服务查询插件节点名和系统主机名。若系统主机名与 Tailscale 中的设备名不同，可输入完整 MagicDNS 名称或 Tailscale IPv4 地址。手填 IPv4 时也会反查节点名，需能访问本机的 Tailscale DNS 服务。设备码连接会核对 OpenUU 证书指纹。
+4. 手机会话显示「Tailscale」及延迟。系统 VPN 未提供直连或 DERP 中继信息。切换网络或重新连接 VPN 后，请重新发起连接。
+
+### 桌面端设置
 
 Tailscale 默认关闭。切换到本地开发构建前，请先退出已安装的版本。两个版本使用相同的应用标识和 OpenUU 配置，macOS 可能要求重新授予录屏或辅助功能权限。
 
@@ -25,6 +34,15 @@ Tailscale 默认关闭。切换到本地开发构建前，请先退出已安装�
 开发分支请从同一次 Windows 构建中取出插件文件并在设置里选择「从文件安装」。正式分发时客户端按版本依次尝试 R2、Cloudflare CDN 和 GitHub。安装及启动时均核对内置 SHA-256。卸载插件保留节点数据，如需移除授权，请先退出插件账号。
 
 ## English
+
+### Mobile setup
+
+1. On Android or iOS, sign in to the official Tailscale app and connect to the host’s tailnet. Enable MagicDNS and allow OpenUU to use the VPN. The computer can use the system client or the standalone plugin. Start the OpenUU host and allow its UDP port, 39481 by default.
+2. Turn on **Use system Tailscale** in OpenUU settings. It defaults to off and needs no mobile plugin. Enter the 9-digit code and the OpenUU password. Automatic mode keeps LAN and Iroh available. **Tailscale only for new connections** may still use the coordinator to verify identity. It keeps control, audio and video on Tailscale and stops if matching fails. Existing sessions and host listeners are unchanged.
+3. OpenUU queries the local Tailscale DNS service for the plugin node and the system hostname. If the Tailscale machine name differs from the hostname, enter the full MagicDNS name or Tailscale IPv4 address. A manually entered IPv4 address also requires reverse lookup through the Tailscale DNS service. Code-based connections verify the OpenUU certificate fingerprint.
+4. The mobile session badge shows Tailscale and latency. The system VPN does not report whether this session is direct or relayed through DERP to OpenUU. Reconnect after switching networks or restarting the VPN.
+
+### Desktop setup
 
 Quit the regular app before opening the local build. Both use the same bundle identifier and OpenUU configuration. Local signing may require renewed screen recording and accessibility permissions.
 

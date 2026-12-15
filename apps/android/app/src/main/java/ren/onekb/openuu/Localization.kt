@@ -299,6 +299,16 @@ object L10n {
     }
 
     fun translateCoreMessage(raw: String): String {
+        when (raw.removePrefix("connect failed: ")) {
+            "Tailscale VPN unavailable" -> return t("tail.vpn")
+            "Tailscale MagicDNS unavailable" -> return t("tail.dns")
+            "Tailscale peer unavailable" -> return t("tail.peer")
+            "Tailscale device not visible" -> return t("tail.peer")
+            "Tailscale device match ambiguous" -> return t("tail.peer")
+            "Tailscale device identity mismatch" -> return t("tail.mismatch")
+            "Tailscale device code lookup failed" -> return t("tail.lookup")
+            "Matching Tailscale device code" -> return t("tail.checking")
+        }
         val lang = current
         if (lang == ResolvedLanguage.ZH_HANS || raw.isEmpty()) return raw
         extraTable(lang)?.let { table ->
@@ -764,6 +774,17 @@ object L10n {
         "settings.view_upgrade" to Entry("查看新版本更新内容并一键安装 ➔", "檢視新版本更新內容並一鍵安裝 ➔", "View release notes & install ➔"),
         "settings.view_notes" to Entry("查看当前版本说明 ➔", "檢視目前版本說明 ➔", "View current release notes ➔"),
         "settings.default_quality" to Entry("默认远控画质与流畅度", "預設遠控畫質與流暢度", "Default Quality & Smoothness"),
+        "tail.enable" to Entry("使用系统 Tailscale", "使用系統 Tailscale", "Use system Tailscale"),
+        "tail.only" to Entry("新建远控连接仅用 Tailscale", "新建遠端連線僅用 Tailscale", "Tailscale only for new connections"),
+        "tail.hint" to Entry("请先在 Tailscale 应用中登录并连接。开启 MagicDNS 后，可用 9 位设备码和访问密码匹配同一网络的设备，也可输入 Tailscale IP。", "請先在 Tailscale App 登入並連線。開啟 MagicDNS 後，可用 9 位裝置碼與存取密碼配對同一網路的裝置，也可輸入 Tailscale IP。", "Connect in the Tailscale app first. With MagicDNS, use your 9-digit code and password to find a device on the same tailnet. You can also enter its Tailscale IP."),
+        "tail.auto" to Entry("同时尝试常规线路，连接后显示实际使用的线路。", "同時嘗試一般線路，連線後顯示實際使用的線路。", "OpenUU also tries its usual routes and shows which one connected."),
+        "tail.strict" to Entry("必要时通过 OpenUU 寻址服务核对身份。远控和音视频仅走 Tailscale，失败时不切换线路。", "必要時透過 OpenUU 尋址服務核對身分。遠端控制與影音僅走 Tailscale，失敗時不切換線路。", "OpenUU may look up device identity. Control, audio and video stay on Tailscale with no fallback."),
+        "tail.vpn" to Entry("未检测到 Tailscale 网络。请先在 Tailscale 应用中连接，并允许 OpenUU 使用该网络。", "未偵測到 Tailscale 網路。請先在 Tailscale App 連線並允許 OpenUU 使用該網路。", "Connect the Tailscale app and allow OpenUU to use its VPN."),
+        "tail.dns" to Entry("无法解析 Tailscale 设备。请检查 MagicDNS 和网络连接。", "無法解析 Tailscale 裝置。請檢查 MagicDNS 與網路連線。", "Check MagicDNS and the connection in the Tailscale app."),
+        "tail.peer" to Entry("未匹配到唯一设备。请确认两端在同一 Tailscale 网络，或直接输入对方的 Tailscale IP。", "找不到唯一裝置。請確認兩端在同一 Tailscale 網路，或直接輸入對方的 Tailscale IP。", "No unique match. Check that both devices are on the same tailnet or enter the remote Tailscale IP."),
+        "tail.mismatch" to Entry("Tailscale 设备身份不符，已停止连接。", "Tailscale 裝置身分不符，已停止連線。", "Tailscale identity mismatch. Connection stopped."),
+        "tail.lookup" to Entry("设备码查询失败，请检查寻址服务或输入 Tailscale IP。", "裝置碼查詢失敗，請檢查尋址服務或輸入 Tailscale IP。", "Device lookup failed. Check the coordinator or enter the Tailscale IP."),
+        "tail.checking" to Entry("正在匹配 Tailscale 设备…", "正在比對 Tailscale 裝置…", "Matching Tailscale device…"),
         "settings.section_wan" to Entry("跨网协调与中继 (WAN)", "跨網協調與中繼 (WAN)", "WAN Signaling & Relay"),
         "settings.relay_token" to Entry("Relay Auth Token（可选）", "Relay Auth Token（選填）", "Relay Auth Token (optional)"),
         "settings.public_fallback" to Entry("允许回退公共中继", "允許回退公共中繼", "Allow Public Relay Fallback"),

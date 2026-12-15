@@ -305,6 +305,10 @@ The transport and protocol core is shared Rust (`openuu-core`); each platform ha
 open ./build/OpenUU.app
 ```
 
+**Android and iOS**
+
+Connect the official Tailscale app on your phone to the same tailnet as the host. Enable MagicDNS and turn on **Settings → Tailscale → Use system Tailscale** in OpenUU. Enter the 9-digit code and your usual OpenUU password. Automatic mode keeps LAN and Iroh available. **Tailscale only for new connections** blocks fallback. The session badge shows Tailscale and latency when that path wins. See the [mobile setup guide](docs/tailscale.md#mobile-setup).
+
 **Optional Tailscale networking on macOS and Windows x64**
 
 Open **Settings → Tailscale**. Leave it off for the existing LAN and Iroh paths. Choose **System client** to use a signed-in local Tailscale installation. Choose **Download and install** for the standalone helper or **Install from file** for a matching release asset. Select **Plugin**, then sign in through the official Tailscale website. The helper is a separate node. Only one provider is active at a time.

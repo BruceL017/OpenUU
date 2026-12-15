@@ -315,6 +315,17 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     val logs: StateFlow<List<String>> = _logs.asStateFlow()
 
     private val hostPrefs = appContext.getSharedPreferences("openuu_host_prefs", Context.MODE_PRIVATE)
+    private val _tailscaleMode = MutableStateFlow(hostPrefs.getInt("tailscale_mode", 0).coerceIn(0, 2))
+    val tailscaleMode = _tailscaleMode.asStateFlow()
+    private var linkTransport = ""
+
+    fun setTailscaleMode(mode: Int) {
+        require(mode in 0..2)
+        if (OpenUUNativeBridge.nativeSetTailscaleMode(mode) != 0) return
+        _tailscaleMode.value = mode
+        hostPrefs.edit().putInt("tailscale_mode", mode).apply()
+    }
+
     val localHostState: StateFlow<LocalHostUiState> = AndroidHostService.hostState
     val enhancedEngineState: StateFlow<EnhancedEngineState> = WirelessAdbActivator.state
 
@@ -416,7 +427,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         val mode = _linkMode.value
         val rtt = _linkRttMs.value
         if (mode.isBlank()) return
-        val label = when (mode) {
+        val label = if (linkTransport == "tailscale_system") "Tailscale" else when (mode) {
             "lan" -> L10n.t("vm.link_lan")
             "wan_direct" -> L10n.t("vm.link_p2p")
             "wan_relay" -> L10n.t("vm.link_relay")
@@ -668,6 +679,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     private fun initNativeRuntime() {
         try {
             val tlsRc = OpenUUNativeBridge.nativeInitAndroidContext(appContext)
+            OpenUUNativeBridge.nativeSetTailscaleMode(_tailscaleMode.value)
             if (tlsRc != 0) {
                 Log.w(TAG, "nativeInitAndroidContext returned $tlsRc")
                 appendLog(L10n.t("vm.log_tls_err", tlsRc))
@@ -888,6 +900,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     }
 
     fun connectDirect(hostIp: String, port: Int, pin: String) {
+        if (_tailscaleMode.value != 0) return connectSmart(hostIp, port, pin)
         val cleanIp = hostIp.trim()
         if (cleanIp.isEmpty() || runtimeHandle == 0L) return
         clearConnectionTracking()
@@ -921,6 +934,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     private fun clearConnectionTracking() {
         routeOptimization.reset()
         _linkMode.value = ""
+        linkTransport = ""
         _linkRttMs.value = 0
         _linkBadge.value = ""
         knownNormalWindowIds.clear()
@@ -2387,9 +2401,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
                             syncMobileViewportToHost(force = true)
                         }
                     }
+                    linkTransport = evt.linkTransport
                     _linkMode.value = evt.linkMode
                     _linkRttMs.value = evt.rttMs
-                    if (_connectionPhase.value.isConnected) {
+                    if (linkTransport == "tailscale_system") {
+                        routeOptimization.reset()
+                    } else if (_connectionPhase.value.isConnected) {
                         routeOptimization.onLinkMode(evt.linkMode)
                     }
                     refreshLocalizedLinkBadge()

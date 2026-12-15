@@ -380,6 +380,18 @@ enum L10n {
     }
 
     static func translateCoreMessage(_ raw: String) -> String {
+        let reason = raw.hasPrefix("connect failed: ") ? String(raw.dropFirst("connect failed: ".count)) : raw
+        switch reason {
+        case "Tailscale VPN unavailable": return t("tail.vpn")
+        case "Tailscale MagicDNS unavailable": return t("tail.dns")
+        case "Tailscale peer unavailable": return t("tail.peer")
+        case "Tailscale device not visible": return t("tail.peer")
+        case "Tailscale device match ambiguous": return t("tail.peer")
+        case "Tailscale device identity mismatch": return t("tail.mismatch")
+        case "Tailscale device code lookup failed": return t("tail.lookup")
+        case "Matching Tailscale device code": return t("tail.checking")
+        default: break
+        }
         let lang = current
         if lang == .zhHans || raw.isEmpty { return raw }
 
@@ -720,6 +732,17 @@ enum L10n {
         "settings.coord_status": Entry(zhHans: "信令状态", zhHant: "信令狀態", en: "Signaling"),
         "settings.ready": Entry(zhHans: "就绪", zhHant: "就緒", en: "Ready"),
         "settings.reading_identity": Entry(zhHans: "正在读取身份信息...", zhHant: "正在讀取身分資訊...", en: "Loading identity..."),
+        "tail.enable": Entry(zhHans: "使用系统 Tailscale", zhHant: "使用系統 Tailscale", en: "Use system Tailscale"),
+        "tail.only": Entry(zhHans: "新建远控连接仅用 Tailscale", zhHant: "新建遠端連線僅用 Tailscale", en: "Tailscale only for new connections"),
+        "tail.hint": Entry(zhHans: "请先在 Tailscale 应用中登录并连接。开启 MagicDNS 后，可用 9 位设备码和访问密码匹配同一网络的设备，也可输入 Tailscale IP。", zhHant: "請先在 Tailscale App 登入並連線。開啟 MagicDNS 後，可用 9 位裝置碼與存取密碼配對同一網路的裝置，也可輸入 Tailscale IP。", en: "Connect in the Tailscale app first. With MagicDNS, use your 9-digit code and password to find a device on the same tailnet. You can also enter its Tailscale IP."),
+        "tail.auto": Entry(zhHans: "同时尝试常规线路，连接后显示实际使用的线路。", zhHant: "同時嘗試一般線路，連線後顯示實際使用的線路。", en: "OpenUU also tries its usual routes and shows which one connected."),
+        "tail.strict": Entry(zhHans: "必要时通过 OpenUU 寻址服务核对身份。远控和音视频仅走 Tailscale，失败时不切换线路。", zhHant: "必要時透過 OpenUU 尋址服務核對身分。遠端控制與影音僅走 Tailscale，失敗時不切換線路。", en: "OpenUU may look up device identity. Control, audio and video stay on Tailscale with no fallback."),
+        "tail.vpn": Entry(zhHans: "未检测到 Tailscale 网络。请先在 Tailscale 应用中连接，并允许 OpenUU 使用该网络。", zhHant: "未偵測到 Tailscale 網路。請先在 Tailscale App 連線並允許 OpenUU 使用該網路。", en: "Connect the Tailscale app and allow OpenUU to use its VPN."),
+        "tail.dns": Entry(zhHans: "无法解析 Tailscale 设备。请检查 MagicDNS 和网络连接。", zhHant: "無法解析 Tailscale 裝置。請檢查 MagicDNS 與網路連線。", en: "Check MagicDNS and the connection in the Tailscale app."),
+        "tail.peer": Entry(zhHans: "未匹配到唯一设备。请确认两端在同一 Tailscale 网络，或直接输入对方的 Tailscale IP。", zhHant: "找不到唯一裝置。請確認兩端在同一 Tailscale 網路，或直接輸入對方的 Tailscale IP。", en: "No unique match. Check that both devices are on the same tailnet or enter the remote Tailscale IP."),
+        "tail.mismatch": Entry(zhHans: "Tailscale 设备身份不符，已停止连接。", zhHant: "Tailscale 裝置身分不符，已停止連線。", en: "Tailscale identity mismatch. Connection stopped."),
+        "tail.lookup": Entry(zhHans: "设备码查询失败，请检查寻址服务或输入 Tailscale IP。", zhHant: "裝置碼查詢失敗，請檢查尋址服務或輸入 Tailscale IP。", en: "Device lookup failed. Check the coordinator or enter the Tailscale IP."),
+        "tail.checking": Entry(zhHans: "正在匹配 Tailscale 设备…", zhHant: "正在比對 Tailscale 裝置…", en: "Matching Tailscale device…"),
         "settings.section_wan": Entry(zhHans: "WAN 跨网与中继配置", zhHant: "WAN 跨網與中繼設定", en: "WAN & Relay Configuration"),
         "settings.coord_url": Entry(zhHans: "信令服务 Coord URL", zhHant: "信令服務 Coord URL", en: "Signaling Coord URL"),
         "settings.relay_url": Entry(zhHans: "中继服务 Relay URL", zhHant: "中繼服務 Relay URL", en: "Relay URL"),

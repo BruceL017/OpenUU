@@ -82,6 +82,7 @@ pub enum LinkTransport {
     Webrtc,
     Tailscale,
     TailscalePending,
+    TailscaleSystem,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -305,6 +306,10 @@ fn addr_priority(ip: IpAddr) -> u8 {
             }
         }
     }
+}
+
+pub fn tail_ip(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v) if matches!(v.octets(), [100, 64..=127, _, _]))
 }
 
 pub fn is_lan_or_private_ip(ip: IpAddr) -> bool {

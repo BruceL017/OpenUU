@@ -19,9 +19,7 @@ pub use windows_pipe::Pipe;
 #[cfg(windows)]
 mod windows_pipe;
 
-pub fn tail_ip(ip: IpAddr) -> bool {
-    matches!(ip, IpAddr::V4(v) if matches!(v.octets(), [100, 64..=127, _, _]))
-}
+pub use crate::wan::tail_ip;
 
 #[derive(Debug)]
 struct Socket {

@@ -2138,6 +2138,23 @@ private fun SettingsAndLogsSheet(
                 }
             }
 
+            val tailMode by viewModel.tailscaleMode.collectAsState()
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Tailscale", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("tail.enable"), color = TextPrimary, modifier = Modifier.weight(1f))
+                    Switch(checked = tailMode != 0, onCheckedChange = { viewModel.setTailscaleMode(if (it) 1 else 0) })
+                }
+                Text(tr("tail.hint"), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                if (tailMode != 0) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr("tail.only"), color = TextPrimary, modifier = Modifier.weight(1f))
+                        Switch(checked = tailMode == 2, onCheckedChange = { viewModel.setTailscaleMode(if (it) 2 else 1) })
+                    }
+                    Text(tr(if (tailMode == 2) "tail.strict" else "tail.auto"), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+            }
+
             // WAN Coord & Relay Config
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(tr("settings.section_wan"), style = MaterialTheme.typography.labelMedium, color = TextSecondary)

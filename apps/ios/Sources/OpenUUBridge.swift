@@ -484,6 +484,7 @@ struct ControlEventMessage: Codable, Sendable {
     let blob_id: String?
     let local_path: String?
     let link_mode: String?
+    let link_transport: String?
     let rtt_ms: UInt32?
     let remote_addr: String?
     let peer_os: String?
@@ -574,6 +575,11 @@ final class OpenUUBridge: @unchecked Sendable {
         let json = String(cString: cstr)
         guard let data = json.data(using: .utf8) else { return [] }
         return (try? JSONDecoder().decode([DiscoveredPeer].self, from: data)) ?? []
+    }
+
+    func setTailscaleMode(_ mode: Int) {
+        precondition((0...2).contains(mode))
+        openuu_set_mobile_tailscale(UInt8(mode))
     }
 
     @discardableResult

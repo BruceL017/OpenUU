@@ -392,6 +392,14 @@ final class MobileSessionViewModel: ObservableObject {
     @Published var videoTelemetry: VideoStreamTelemetry = .empty
     @Published var notificationBanner: RemoteNotificationBanner?
     @Published var logs: [String] = []
+    @Published private(set) var tailscaleMode = 0
+
+    func setTailscaleMode(_ mode: Int) {
+        bridge.setTailscaleMode(mode)
+        tailscaleMode = mode
+        UserDefaults.standard.set(mode, forKey: "openuu.ios.tailscaleMode")
+    }
+
     @Published var wanConfig: WanConfigModel = .default
 
     // Connect form & canvas zoom state
@@ -436,6 +444,7 @@ final class MobileSessionViewModel: ObservableObject {
     private var lastConnectedPin: String = ""
     private var autoOpenDesktopOnConnect: Bool = false
     private var currentLinkMode: String = ""
+    private var currentLinkTransport: String?
     private var lastSentStreamQuality: ResolvedStreamQuality?
     private var lastSyncedClipHash: String = ""
     private var userOverrodeTouchModeInSession: Bool = false
@@ -470,6 +479,8 @@ final class MobileSessionViewModel: ObservableObject {
         )
         self.deviceBook = DeviceBookStore(appSupportDir: openuuSupport)
 
+        let savedMode = UserDefaults.standard.integer(forKey: "openuu.ios.tailscaleMode")
+        setTailscaleMode((0...2).contains(savedMode) ? savedMode : 0)
         setupBridgeCallbacks()
         setupRendererCallbacks()
         setupPasteboardObservers()
@@ -683,6 +694,10 @@ final class MobileSessionViewModel: ObservableObject {
     }
 
     func connectDirect(hostIP: String, port: UInt16, pin: String) {
+        if tailscaleMode != 0 {
+            connectSmart(target: hostIP, port: port, pin: pin)
+            return
+        }
         let cleanIP = hostIP.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanIP.isEmpty else { return }
         clearWindowTrackingState()
@@ -839,6 +854,7 @@ final class MobileSessionViewModel: ObservableObject {
         linkBadge = ""
         linkRttMs = 0
         currentLinkMode = ""
+        currentLinkTransport = nil
         remotePeerOS = ""
         userOverrodeTouchModeInSession = false
         hasLoadedInstalledApps = false
@@ -1885,6 +1901,7 @@ final class MobileSessionViewModel: ObservableObject {
     }
 
     private func localizedLinkModeLabel(_ mode: String) -> String {
+        if currentLinkTransport == "tailscale_system" { return "Tailscale" }
         switch mode {
         case "lan": return L10n.t("vm.link_lan")
         case "wan_direct": return L10n.t("vm.link_p2p")
@@ -1973,6 +1990,7 @@ final class MobileSessionViewModel: ObservableObject {
                 }
             }
             currentLinkMode = mode
+            currentLinkTransport = evt.link_transport
             linkRttMs = rtt
             videoRenderer.setWanJitterMode(mode != "lan")
             let label = localizedLinkModeLabel(mode)

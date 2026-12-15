@@ -785,7 +785,8 @@ sealed class ControlEvent {
         val rttMs: Int,
         val remoteAddr: String,
         val peerOs: String = "",
-        val physicalLan: Boolean = false
+        val physicalLan: Boolean = false,
+        val linkTransport: String = ""
     ) : ControlEvent()
     data class HostScreenPowerReq(
         val screenOff: Boolean
@@ -917,6 +918,7 @@ sealed class ControlEvent {
                     }
                     "link_quality" -> LinkQuality(
                         linkMode = obj.optString("link_mode", "lan"),
+                        linkTransport = obj.optString("link_transport", ""),
                         rttMs = obj.optInt("rtt_ms", 0),
                         remoteAddr = obj.optString("remote_addr", ""),
                         peerOs = obj.optString("peer_os", ""),

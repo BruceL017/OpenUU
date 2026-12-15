@@ -256,6 +256,26 @@ struct SettingsLogsSheet: View {
                 }
                 .listRowBackground(OpenUUTheme.surface)
 
+                Section {
+                    Toggle(L10n.t("tail.enable"), isOn: Binding(
+                        get: { viewModel.tailscaleMode != 0 },
+                        set: { viewModel.setTailscaleMode($0 ? 1 : 0) }
+                    ))
+                    if viewModel.tailscaleMode != 0 {
+                        Toggle(L10n.t("tail.only"), isOn: Binding(
+                            get: { viewModel.tailscaleMode == 2 },
+                            set: { viewModel.setTailscaleMode($0 ? 2 : 1) }
+                        ))
+                    }
+                } header: {
+                    Text("Tailscale")
+                } footer: {
+                    Text(L10n.t("tail.hint") + (viewModel.tailscaleMode == 0 ? "" :
+                        " " + L10n.t(viewModel.tailscaleMode == 2 ? "tail.strict" : "tail.auto")))
+                }
+                .tint(OpenUUTheme.liveDot)
+                .listRowBackground(OpenUUTheme.surface)
+
                 Section(L10n.t("settings.section_wan")) {
                     TextField(L10n.t("settings.coord_url"), text: $coordURL)
                         .font(.system(.callout, design: .monospaced))

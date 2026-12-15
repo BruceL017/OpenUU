@@ -305,6 +305,10 @@ OpenUU 默认使用公共节点，开箱即可跨公网连接，不需要先准�
 open ./build/OpenUU.app
 ```
 
+**Android 和 iOS**
+
+先在手机的 Tailscale 官方应用中连接到被控端所在的网络，并启用 MagicDNS。在 OpenUU 的 **设置 → Tailscale** 打开「使用系统 Tailscale」，输入 9 位设备码和 OpenUU 访问密码即可。自动模式保留局域网和 Iroh，勾选「新建远控连接仅用 Tailscale」后不再回退。实际走 Tailscale 时，会话显示 Tailscale 和延迟。详见[手机端设置](docs/tailscale.md#手机端设置)。
+
 **macOS 和 Windows x64 可选 Tailscale 网络扩展**
 
 打开 **设置 → Tailscale**。默认关闭，保留现有局域网和 Iroh 路径。已有 Tailscale 的用户选择 **系统客户端** 即可使用本机登录状态。可直接 **下载并安装** 独立组件，也可选择 **从文件安装** 对应版本和架构的插件，选择 **独立插件** 后通过 Tailscale 官网登录。插件作为独立节点入网，每次只启用一种接入方式。

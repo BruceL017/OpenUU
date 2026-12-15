@@ -2986,9 +2986,18 @@ unsafe fn openuu_connect_smart_inner(
         let cur_id = identity_arc.lock().unwrap().clone();
         // Strict mode may look up a numeric code, but only the local tailnet
         // supplies a dial address. Never send private names to public DNS.
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         let (raw_target, tail_route, tail_pin, tail_code) = {
-            let net = crate::tailscale::current();
+            #[cfg(any(target_os = "macos", windows))]
+            let mut net = crate::tailscale::current();
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            let mut net = match crate::tailscale::mobile::for_target(&cur_id, &raw_target, fallback_port).await {
+                Ok(net) => net,
+                Err(reason) => {
+                    emit_step(&format!("connect failed: {reason}"));
+                    return;
+                }
+            };
             let (host, _) = split_host_and_port(&raw_target, fallback_port);
             let code = normalize_device_code(&raw_target);
             if net.only && code.len() == 9 {
@@ -3012,9 +3021,9 @@ unsafe fn openuu_connect_smart_inner(
                 (raw_target, None, None, None)
             }
         };
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         let tail_only = tail_route.is_some();
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
         let (tail_only, tail_pin) = (false, None);
         let norm_code = normalize_device_code(&raw_target);
 
@@ -3392,7 +3401,7 @@ unsafe fn openuu_connect_smart_inner(
                 Ok(addr) => {
                     emit_step(&format!("正在向 {addr} 发起 QUIC 加密握手与身份验证..."));
                     let connect = async {
-                        #[cfg(any(target_os = "macos", windows))]
+                        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
                         if let Some(route) = tail_route {
                             let endpoint = route.endpoint(addr.ip()).await?;
                             return crate::transport::dial_quinn(addr, tail_pin, Some(&cur_id), Some(endpoint))
@@ -3406,7 +3415,7 @@ unsafe fn openuu_connect_smart_inner(
                                 session.close();
                                 return;
                             }
-                            #[cfg(any(target_os = "macos", windows))]
+                            #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
                             if let Some(target) = &tail_code {
                                 if ack.device_id != target.device_id
                                     || (!target.endpoint_id.is_empty()
@@ -3419,9 +3428,9 @@ unsafe fn openuu_connect_smart_inner(
                             }
                             if let Ok(mut guard) = identity_arc.lock() {
                                 let old = guard.trusted_peers.get(&ack.device_id).cloned();
-                                #[cfg(any(target_os = "macos", windows))]
+                                #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
                                 let code_and_ticket = tail_code.map(|t| (t.code, t.ticket));
-                                #[cfg(not(any(target_os = "macos", windows)))]
+                                #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
                                 let code_and_ticket: Option<(String, Option<String>)> = None;
                                 let (device_code, ticket) = code_and_ticket.unwrap_or_default();
                                 let _ = guard.trust_peer(TrustedPeer {
@@ -3644,6 +3653,30 @@ unsafe fn openuu_connect_smart_inner(
             }
         }
 
+        // Mobile MagicDNS lookups run inside the race and never delay the normal routes.
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        if let Some(ticket) = resolved_ticket.as_ref().filter(|_| crate::tailscale::mobile::enabled()) {
+            let ticket = ticket.clone();
+            let fp = cur_id.trusted_peers.get(&ticket.device_id)
+                .map(|p| p.cert_fingerprint.clone()).filter(|s| !s.is_empty())
+                .unwrap_or_else(|| ticket.cert_fingerprint.clone());
+            if fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit()) {
+                race_set.spawn(async move {
+                    let dial = async {
+                        let (addr, endpoint) = crate::tailscale::mobile::candidate(&ticket).await?;
+                        crate::transport::dial_quinn(addr, Some(fp), None, Some(endpoint)).await
+                    };
+                    match tokio::time::timeout(Duration::from_secs(8), dial).await {
+                        Ok(Ok(transport)) => DialRaceOutcome::DirectReady { is_lan: false, transport },
+                        Ok(Err(e)) => DialRaceOutcome::DirectFailed(e),
+                        Err(_) => DialRaceOutcome::DirectFailed(crate::error::OpenUUError::Wan(
+                            "Tailscale timeout".into(),
+                        )),
+                    }
+                });
+            }
+        }
+
         // Resolve only from the private tsnet peer map. Never put overlay IPs
         // into public tickets. A losing dial never gets the pairing PIN.
         #[cfg(feature = "embedded-tsnet")]
@@ -3819,6 +3852,8 @@ unsafe fn openuu_connect_smart_inner(
                         #[cfg(any(target_os = "macos", windows))]
                         let overlay = overlay || link.remote_addr.parse::<SocketAddr>()
                             .is_ok_and(|a| crate::tailscale::path(a.ip()).is_some());
+                        #[cfg(any(target_os = "ios", target_os = "android"))]
+                        let overlay = overlay || link.link_transport == crate::wan::LinkTransport::TailscaleSystem;
                         let conn_msg = if overlay {
                             format!("connected to host: {} (Tailscale {}ms)", ack.device_name, link.rtt_ms)
                         } else if is_lan {
@@ -6359,7 +6394,7 @@ mod tests {
                 let value: serde_json::Value = serde_json::from_slice(snap.as_bytes()).unwrap();
                 assert_eq!(value["trusted_peers"][0]["device_code"], code);
                 let mut id = (*rt).snapshot_identity();
-                let net = crate::tailscale::current();
+                let mut net = crate::tailscale::current();
                 // No coordinator, PIN or manual binding is needed to match a known peer.
                 id.wan_config.coord_url.clear();
                 let cached = (*rt).tokio_rt.block_on(net.resolve_code(&id, &code, "", 39481)).unwrap();
