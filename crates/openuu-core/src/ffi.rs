@@ -37,7 +37,7 @@ const CLIENT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 use crate::wan::{
     bind_iroh_endpoint_with_port, compute_pin_proof_hex, coord_register_heartbeat,
     coord_resolve_batch, coord_resolve_code, coord_resolve_endpoint, is_lan_or_private_ip,
-    local_private_ipv4s, parse_custom_relay_urls, probe_public_ipv4_ephemeral,
+    local_private_ipv4s, parse_custom_relay_urls, probe_host_refresh,
     shares_ipv4_lan_subnet, BatchProbeQueryItem, OpenUUTicket, PinRateLimiter, StunProbeOutcome,
     DEFAULT_IROH_HOST_PORT, RATE_LIMIT_ERR, TICKET_PREFIX, UNIFIED_AUTH_OR_CODE_ERR,
 };
@@ -94,6 +94,7 @@ struct RelayBindKey {
     relay_auth_token: String,
     enable_public_fallback: bool,
     allow_insecure_tls: bool,
+    allow_direct_interface: bool,
 }
 
 impl RelayBindKey {
@@ -103,12 +104,22 @@ impl RelayBindKey {
             relay_auth_token: cfg.relay_auth_token.trim().to_string(),
             enable_public_fallback: cfg.enable_public_fallback,
             allow_insecure_tls: cfg.allow_insecure_tls,
+            allow_direct_interface: cfg.allow_direct_interface,
         }
     }
 }
 
 const STUN_REFRESH_INTERVAL: Duration = Duration::from_secs(180);
 const IDLE_CLIENT_STUN_MAX_AGE: Duration = Duration::from_secs(60);
+const RELAY_REPROBE_MIN_INTERVAL: Duration = Duration::from_secs(15);
+
+fn host_refresh_allowed(cfg: &WanConfig, pinned: bool) -> bool {
+    (!pinned || cfg.allow_direct_interface)
+        && !crate::wan::loopback_only_relays(
+            &parse_custom_relay_urls(&cfg.relay_url),
+            cfg.enable_public_fallback,
+        )
+}
 
 struct SharedIrohEntry {
     endpoint: iroh::Endpoint,
@@ -118,11 +129,19 @@ struct SharedIrohEntry {
     forwarding_hint: Option<SocketAddr>,
     relay_key: RelayBindKey,
     preferred_port: u16,
+    // Each binding has its own signal. A late disconnect from a retired
+    // endpoint cannot invalidate or wake its replacement.
+    relay_reprobe: watch::Sender<bool>,
 }
 
 impl SharedIrohEntry {
     fn can_reuse_idle(&self, shared: &SharedIrohState) -> bool {
         if shared.network_changed_since(self.probe_started) || self.forwarding_hint.is_some() {
+            return false;
+        }
+        if crate::wan::bound_route_stale(&self.endpoint)
+            || (!shared.is_in_use() && *self.relay_reprobe.borrow())
+        {
             return false;
         }
         // A warm relay can outlive its idle UDP mapping even on the same network.
@@ -136,13 +155,17 @@ impl SharedIrohEntry {
         };
         // QAD or port mapping can provide an independent candidate. Our own
         // injected addresses also appear in endpoint.addr() and cannot prove freshness.
-        self.probe_started.elapsed() < max_age
-            || self.endpoint.addr().ip_addrs().any(|a| {
-                a.is_ipv4()
-                    && !is_lan_or_private_ip(a.ip())
-                    && !crate::wan::is_unusable_direct_ip(a.ip())
-                    && !self.stun.external_addrs.contains(a)
-            })
+        if self.probe_started.elapsed() < max_age {
+            return true;
+        }
+        let virtual_ips = crate::wan::local_virtual_interface_ips();
+        self.endpoint.addr().ip_addrs().any(|a| {
+            a.is_ipv4()
+                && !is_lan_or_private_ip(a.ip())
+                && !crate::wan::is_unusable_direct_ip(a.ip())
+                && !virtual_ips.contains(&a.ip().to_canonical())
+                && !self.stun.external_addrs.contains(a)
+        })
     }
 
     fn measured_stun(&self, shared: &SharedIrohState) -> StunProbeOutcome {
@@ -153,31 +176,44 @@ impl SharedIrohEntry {
         }
     }
 
-    // Only an actual rebind can measure the endpoint's port with our STUN
-    // pre-probe. A separate socket tells us the current public IP only.
+    // STUN from an ephemeral port can use a different gateway. It cannot
+    // disprove a mapping measured on our socket. A real network change,
+    // however, invalidates that mapping even when the public IP is unchanged.
     fn update_public_ip(
         &mut self,
-        ip: std::net::Ipv4Addr,
-    ) -> Option<(Vec<SocketAddr>, Option<SocketAddr>)> {
-        let ip = std::net::IpAddr::V4(ip);
-        if self.stun.external_addrs.iter().any(|a| a.ip() == ip)
-            || self.forwarding_hint.is_some_and(|a| a.ip() == ip)
-        {
-            return None;
+        ip: Option<std::net::Ipv4Addr>,
+        network_switched: bool,
+    ) -> (Vec<SocketAddr>, Option<SocketAddr>) {
+        if ip.is_none() && !network_switched {
+            return (Vec::new(), None);
         }
-        let fixed = self.preferred_port != 0
-            && self
-                .endpoint
-                .bound_sockets()
-                .iter()
-                .any(|sa| sa.is_ipv4() && sa.port() == self.preferred_port);
-        if !fixed && self.stun.external_addrs.is_empty() && self.forwarding_hint.is_none() {
-            return None;
+        let mut stale = if network_switched {
+            std::mem::take(&mut self.stun).external_addrs
+        } else {
+            Vec::new()
+        };
+        let new_hint = ip.and_then(|ip| {
+            let ip = std::net::IpAddr::V4(ip);
+            let fixed = self.preferred_port != 0
+                && self
+                    .endpoint
+                    .bound_sockets()
+                    .iter()
+                    .any(|sa| sa.is_ipv4() && sa.port() == self.preferred_port);
+            // Retain at most one static forwarding hint for e.g. PPPoE
+            // changes without a local interface change. Never guess a
+            // dynamic port or count the hint as an observed STUN response.
+            (fixed && !self.stun.external_addrs.iter().any(|a| a.ip() == ip))
+                .then(|| SocketAddr::new(ip, self.preferred_port))
+        });
+        if self.forwarding_hint == new_hint {
+            return (stale, None);
         }
-        let mut stale = std::mem::take(&mut self.stun).external_addrs;
         stale.extend(self.forwarding_hint.take());
-        self.forwarding_hint = fixed.then(|| SocketAddr::new(ip, self.preferred_port));
-        Some((stale, self.forwarding_hint))
+        self.forwarding_hint = new_hint;
+        // A new static hint may coincide with the previous measured address.
+        stale.retain(|addr| Some(*addr) != new_hint);
+        (stale, new_hint)
     }
 }
 
@@ -247,7 +283,12 @@ impl SharedIrohState {
             })
     }
 
-    async fn refresh_external_ip(&self, ep: &iroh::Endpoint, ip: std::net::Ipv4Addr) {
+    async fn refresh_external_ip(
+        &self,
+        ep: &iroh::Endpoint,
+        ip: Option<std::net::Ipv4Addr>,
+        network_switched: bool,
+    ) {
         let _guard = self.init_lock.lock().await;
         if ep.is_closed() {
             return;
@@ -256,7 +297,7 @@ impl SharedIrohState {
             .entry
             .lock()
             .ok()
-            .and_then(|mut entry| entry.as_mut()?.update_public_ip(ip));
+            .and_then(|mut entry| entry.as_mut().map(|e| e.update_public_ip(ip, network_switched)));
         if let Some((stale, hint)) = update {
             // Only edit our injected candidates. Iroh manages QAD and UPnP.
             if let Some(hint) = hint {
@@ -284,18 +325,74 @@ impl Drop for SharedIrohHostLease {
     }
 }
 
-struct SharedIrohClientLease(Arc<SharedIrohState>);
+struct SharedIrohClientLease {
+    shared: Arc<SharedIrohState>,
+    relay_reprobe: watch::Sender<bool>,
+}
 
 impl SharedIrohClientLease {
-    fn new(shared: Arc<SharedIrohState>) -> Self {
+    fn new(shared: &Arc<SharedIrohState>, relay_reprobe: &watch::Sender<bool>) -> Self {
         shared.client_leases.fetch_add(1, Ordering::SeqCst);
-        Self(shared)
+        Self {
+            shared: Arc::clone(shared),
+            relay_reprobe: relay_reprobe.clone(),
+        }
     }
 }
 
 impl Drop for SharedIrohClientLease {
     fn drop(&mut self) {
-        self.0.client_leases.fetch_sub(1, Ordering::SeqCst);
+        self.shared.client_leases.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+enum IrohSession {
+    Host(watch::Sender<bool>),
+    Client(SharedIrohClientLease),
+}
+
+impl IrohSession {
+    fn relay_reprobe_signal(&self) -> &watch::Sender<bool> {
+        match self {
+            Self::Host(signal) => signal,
+            Self::Client(lease) => &lease.relay_reprobe,
+        }
+    }
+}
+
+// A closed Iroh connection has no paths and is reported as Relay with
+// zero RTT. Only live samples may arm or disarm a relay-only retry.
+struct RelayOnlySession {
+    signal: watch::Sender<bool>,
+    saw_direct: AtomicBool,
+}
+
+// Keep the endpoint lease with the installed session. An explicit disconnect
+// must release it before a synchronous reconnect, even if the old control
+// task has not noticed EOF yet.
+struct ActiveIroh {
+    _lease: IrohSession,
+    relay_only: Option<Arc<RelayOnlySession>>,
+}
+
+impl RelayOnlySession {
+    fn track(signal: watch::Sender<bool>, initial: crate::wan::LinkMode) -> Option<Self> {
+        (initial == crate::wan::LinkMode::WanRelay).then_some(Self {
+            signal,
+            saw_direct: AtomicBool::new(false),
+        })
+    }
+
+    fn observe(&self, mode: crate::wan::LinkMode) {
+        if mode != crate::wan::LinkMode::WanRelay {
+            self.saw_direct.store(true, Ordering::Release);
+        }
+    }
+
+    fn disconnected(&self) {
+        if !self.saw_direct.load(Ordering::Acquire) {
+            self.signal.send_replace(true);
+        }
     }
 }
 
@@ -380,7 +477,43 @@ fn recent_relay_peer(peer: &TrustedPeer, endpoint_id: &str, now_ms: u64) -> bool
 #[derive(Default)]
 struct SessionSlot {
     current: Mutex<Option<Arc<PeerSession>>>,
+    // Always access while holding current, including during replacement.
+    iroh: Mutex<Option<ActiveIroh>>,
     lifecycle: Mutex<()>,
+}
+
+impl SessionSlot {
+    // None means a local disconnect. A passive EOF may only retire its own
+    // session and must never act on a replacement or a second manual close.
+    fn disconnect(&self, expected: Option<&Arc<PeerSession>>) -> bool {
+        let Ok(mut current) = self.current.lock() else {
+            return false;
+        };
+        let Some(session) = current.as_ref() else {
+            return false;
+        };
+        if expected.is_some_and(|old| !Arc::ptr_eq(old, session)) {
+            return false;
+        }
+        let binding = self.iroh.lock().ok().and_then(|mut g| g.take());
+        if let Some(route) = binding.as_ref().and_then(|b| b.relay_only.as_ref()) {
+            // Catch a late migration between the last poll and EOF. Empty
+            // paths after close are not evidence either way.
+            let direct = session.iroh_connection().is_some_and(|conn| {
+                conn.paths()
+                    .iter()
+                    .any(|p| p.is_selected() && !p.is_relay())
+            });
+            if !direct && !session.is_webrtc_p2p_active() {
+                route.disconnected();
+            }
+        }
+        if expected.is_none() {
+            session.close();
+        }
+        current.take();
+        true
+    }
 }
 
 pub struct OpenUURuntime {
@@ -409,7 +542,7 @@ async fn acquire_shared_iroh_for_host(
     shared: &Arc<SharedIrohState>,
     identity_arc: &Arc<Mutex<DeviceIdentity>>,
     preferred_port: u16,
-) -> crate::error::Result<(iroh::Endpoint, StunProbeOutcome)> {
+) -> crate::error::Result<(iroh::Endpoint, StunProbeOutcome, watch::Sender<bool>)> {
     let _guard = shared.init_lock.lock().await;
     let cur_id = identity_arc.lock().unwrap().clone();
     let want_key = RelayBindKey::from_wan(&cur_id.wan_config);
@@ -426,7 +559,11 @@ async fn acquire_shared_iroh_for_host(
                     || other_host_in_use
                     || (key_matches && port_matches && existing.can_reuse_idle(shared))
                 {
-                    return Ok((existing.endpoint.clone(), existing.measured_stun(shared)));
+                    return Ok((
+                        existing.endpoint.clone(),
+                        existing.measured_stun(shared),
+                        existing.relay_reprobe.clone(),
+                    ));
                 }
                 if let Some(taken) = entry_guard.take() {
                     old_to_close = Some(taken.endpoint);
@@ -442,6 +579,7 @@ async fn acquire_shared_iroh_for_host(
 
     let probe_started = Instant::now();
     let (ep, stun) = bind_iroh_endpoint_with_port(&cur_id, false, true, preferred_port).await?;
+    let relay_reprobe = watch::channel(false).0;
     if let Ok(mut entry_guard) = shared.entry.lock() {
         *entry_guard = Some(SharedIrohEntry {
             endpoint: ep.clone(),
@@ -450,9 +588,10 @@ async fn acquire_shared_iroh_for_host(
             forwarding_hint: None,
             relay_key: want_key,
             preferred_port,
+            relay_reprobe: relay_reprobe.clone(),
         });
     }
-    Ok((ep, stun))
+    Ok((ep, stun, relay_reprobe))
 }
 
 async fn acquire_shared_iroh_for_client(
@@ -470,7 +609,7 @@ async fn acquire_shared_iroh_for_client(
                 && (shared.is_in_use()
                     || (existing.relay_key == want_key && existing.can_reuse_idle(shared)))
             {
-                let lease = SharedIrohClientLease::new(Arc::clone(shared));
+                let lease = SharedIrohClientLease::new(shared, &existing.relay_reprobe);
                 return Ok((existing.endpoint.clone(), lease));
             }
         }
@@ -487,7 +626,7 @@ async fn acquire_shared_iroh_for_client(
                 if shared.is_in_use()
                     || (existing.relay_key == want_key && existing.can_reuse_idle(shared))
                 {
-                    let lease = SharedIrohClientLease::new(Arc::clone(shared));
+                    let lease = SharedIrohClientLease::new(shared, &existing.relay_reprobe);
                     return Ok((existing.endpoint.clone(), lease));
                 }
                 if let Some(taken) = entry_guard.take() {
@@ -504,7 +643,8 @@ async fn acquire_shared_iroh_for_client(
 
     let probe_started = Instant::now();
     let (ep, stun) = bind_iroh_endpoint_with_port(&cur_id, false, false, 0).await?;
-    let lease = SharedIrohClientLease::new(Arc::clone(shared));
+    let relay_reprobe = watch::channel(false).0;
+    let lease = SharedIrohClientLease::new(shared, &relay_reprobe);
     if let Ok(mut entry_guard) = shared.entry.lock() {
         *entry_guard = Some(SharedIrohEntry {
             endpoint: ep.clone(),
@@ -513,6 +653,7 @@ async fn acquire_shared_iroh_for_client(
             forwarding_hint: None,
             relay_key: want_key,
             preferred_port: 0,
+            relay_reprobe,
         });
     }
     Ok((ep, lease))
@@ -547,6 +688,7 @@ async fn prewarm_shared_iroh_endpoint(
             forwarding_hint: None,
             relay_key: want_key,
             preferred_port: 0,
+            relay_reprobe: watch::channel(false).0,
         });
     }
     Ok(ep)
@@ -1186,16 +1328,30 @@ fn attach_session_callbacks(
     ctx: SendPtr,
     connected_msg: &str,
     disconnect_msg: &'static str,
-    iroh_client_lease: Option<SharedIrohClientLease>,
+    iroh: Option<IrohSession>,
 ) {
     // The host advances its capture generation synchronously in on_status.
     // Do not let a retiring encoder write into the newly published session.
     let lifecycle = active_session.lifecycle.lock().unwrap();
     session.switching_capture.store(true, Ordering::Release);
+    let initial_link = session.link_telemetry();
+    let monitor_video = matches!(iroh, Some(IrohSession::Host(_)));
+    let relay_only = session
+        .iroh_connection()
+        .filter(|conn| conn.paths().iter().any(|p| p.is_selected() && p.is_relay()))
+        .and(iroh.as_ref())
+        .and_then(|lease| {
+            RelayOnlySession::track(lease.relay_reprobe_signal().clone(), initial_link.mode)
+        })
+        .map(Arc::new);
     if let Ok(mut guard) = active_session.current.lock() {
         if let Some(prev) = guard.replace(Arc::clone(&session)) {
             prev.close();
         }
+        *active_session.iroh.lock().unwrap() = iroh.map(|lease| ActiveIroh {
+            _lease: lease,
+            relay_only: relay_only.clone(),
+        });
     }
 
     if !connected_msg.is_empty() {
@@ -1210,7 +1366,6 @@ fn attach_session_callbacks(
     }
 
     // Emit initial link quality immediately
-    let initial_link = session.link_telemetry();
     let peer_os_str = session.peer_os().to_string();
     emit_control_json(
         on_control,
@@ -1224,7 +1379,6 @@ fn attach_session_callbacks(
         },
     );
 
-    let monitor_video = session.iroh_connection().is_some() && iroh_client_lease.is_none();
     let mut last_budget = crate::transport::RelayBudget::default();
     let mut last_path = if monitor_video { session.video_path() } else { Default::default() };
     if last_path.mode() == Some(initial_link.mode) {
@@ -1240,7 +1394,6 @@ fn attach_session_callbacks(
     let active_for_ctrl = Arc::clone(&active_session);
     let current_ctrl = current.clone();
     tokio::spawn(async move {
-        let _iroh_client_lease = iroh_client_lease;
         loop {
             tokio::select! {
                 env = channels.control_rx.recv() => {
@@ -1265,23 +1418,7 @@ fn attach_session_callbacks(
         // active one. A replaced session (or one already closed via `openuu_disconnect` /
         // `openuu_stop_host`) must not emit a spurious disconnect that tears down a live successor.
         let _lifecycle = active_for_ctrl.lifecycle.lock().unwrap();
-        let was_active = active_for_ctrl.current
-            .lock()
-            .ok()
-            .map(|mut guard| {
-                if guard
-                    .as_ref()
-                    .map(|cur| Arc::ptr_eq(cur, &session_for_ctrl))
-                    .unwrap_or(false)
-                {
-                    guard.take();
-                    true
-                } else {
-                    false
-                }
-            })
-            .unwrap_or(false);
-        if was_active {
+        if active_for_ctrl.disconnect(Some(&session_for_ctrl)) {
             emit_status(on_status, ctx, disconnect_msg);
         }
     });
@@ -1384,6 +1521,9 @@ fn attach_session_callbacks(
                 break;
             }
             let cur = session.link_telemetry();
+            if let Some(route) = &relay_only {
+                route.observe(cur.mode);
+            }
             let migrated = cur.mode != last_mode;
             let rtt_diff = cur.rtt_ms.abs_diff(last_rtt);
             if cur.mode != last_mode || cur.physical_lan != last_physical_lan || rtt_diff >= 8 {
@@ -1596,6 +1736,7 @@ pub unsafe extern "C" fn openuu_runtime_destroy(rt: *mut OpenUURuntime) {
         boxed.cancel_in_flight_connect();
         boxed.cancel_in_flight_diag();
         boxed.host_running.store(false, Ordering::SeqCst);
+        boxed.active_session.disconnect(None);
         boxed.stop_host_wan_signal_and_release_lease();
         let prev_refs = boxed.shared_iroh.runtime_refs.fetch_sub(1, Ordering::SeqCst);
         if prev_refs <= 1 {
@@ -1694,7 +1835,7 @@ pub unsafe extern "C" fn openuu_set_wan_config_json(
     } else {
         return -4;
     };
-    // Only reset the shared iroh endpoint when relay settings actually changed AND no host or
+    // Only reset the shared iroh endpoint when bind settings actually changed AND no host or
     // active client session is currently using it (avoids evicting our own host from the relay).
     if relay_changed {
         let shared = Arc::clone(&rt.shared_iroh);
@@ -2149,7 +2290,7 @@ pub unsafe extern "C" fn openuu_start_host(
                 *st = "正在连接跨网打洞/中继网络...".to_string();
             }
             let mut network_hb = shared_iroh_wan.network_change.subscribe();
-            let (iroh_ep, stun_init) = match acquire_shared_iroh_for_host(
+            let (iroh_ep, stun_init, relay_signal) = match acquire_shared_iroh_for_host(
                 &shared_iroh_wan,
                 &identity_arc_wan,
                 preferred_iroh_port,
@@ -2183,6 +2324,7 @@ pub unsafe extern "C" fn openuu_start_host(
             }
 
             // Background event-driven ticket refresher, ISP PPPoE IP-rotation self-healer & Coordinator heartbeat
+            let mut relay_hb = relay_signal.subscribe();
             let ep_hb = iroh_ep.clone();
             let id_hb = Arc::clone(&identity_arc_wan);
             let ticket_hb = Arc::clone(&ticket_slot);
@@ -2213,6 +2355,12 @@ pub unsafe extern "C" fn openuu_start_host(
                 let mut previous_v4s = local_v4s();
                 let mut next_probe = Instant::now() + STUN_REFRESH_INTERVAL;
                 let mut network_switched = false;
+                let mut relay_reprobe = false;
+                let mut relay_probe_after = Instant::now();
+                let pinned = ep_hb
+                    .bound_sockets()
+                    .iter()
+                    .any(|a| a.is_ipv4() && !a.ip().is_unspecified());
 
                 let mut last_registered_ticket = String::new();
                 let mut last_registered_coord = String::new();
@@ -2225,7 +2373,21 @@ pub unsafe extern "C" fn openuu_start_host(
 
                     if Instant::now() >= next_probe {
                         let started = Instant::now();
-                        let ip = probe_public_ipv4_ephemeral().await;
+                        // Changing the setting never tears down a running
+                        // host, but don't start new pinned probes after opt-out.
+                        let permitted = host_refresh_allowed(&id_hb.lock().unwrap().wan_config, pinned);
+                        if std::mem::take(&mut relay_reprobe) && permitted {
+                            // Let Iroh refresh its own candidates in place.
+                            // Never rotate the listener underneath accept(),
+                            // a pending handshake or an outbound sibling.
+                            ep_hb.network_change().await;
+                        }
+                        relay_probe_after = started + RELAY_REPROBE_MIN_INTERVAL;
+                        let ip = if permitted {
+                            probe_host_refresh(&ep_hb).await
+                        } else {
+                            None
+                        };
                         if *stop_rx_hb.borrow() || !running_hb.load(Ordering::SeqCst) {
                             break;
                         }
@@ -2234,17 +2396,18 @@ pub unsafe extern "C" fn openuu_start_host(
                             continue;
                         }
                         // Android may signal network loss just before a new route is usable.
-                        let retry = network_switched && ip.is_none();
-                        network_switched = false;
+                        let switched = std::mem::take(&mut network_switched);
+                        let retry = permitted && switched && ip.is_none();
                         let interval = if retry {
                             Duration::from_secs(5)
                         } else {
                             STUN_REFRESH_INTERVAL
                         };
                         next_probe = Instant::now() + interval;
-                        if let Some(ip) = ip {
-                            shared_iroh_wan.refresh_external_ip(&ep_hb, ip).await;
-                        }
+                        let lost_route = !permitted || crate::wan::bound_route_stale(&ep_hb);
+                        shared_iroh_wan
+                            .refresh_external_ip(&ep_hb, ip.filter(|_| !lost_route), switched || lost_route)
+                            .await;
                         if let Some(stun) = shared_iroh_wan.cached_stun_outcome() {
                             let nat = stun.nat_type_code();
                             let changed = diag_hb.write().ok().and_then(|mut snap| {
@@ -2349,6 +2512,15 @@ pub unsafe extern "C" fn openuu_start_host(
                             network_switched = true;
                             next_probe = Instant::now() + Duration::from_millis(500);
                         }
+                        changed = relay_hb.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                            relay_reprobe = true;
+                            // Coalesce bursts, but never postpone an earlier
+                            // network-change or scheduled refresh deadline.
+                            next_probe = next_probe.min(relay_probe_after);
+                        }
                         res = addr_watcher.updated() => {
                             if res.is_ok() {
                                 // Coalesce rapid interface / QAD / UPnP burst updates into a single HTTP register
@@ -2408,6 +2580,7 @@ pub unsafe extern "C" fn openuu_start_host(
                 let stop_rx_task = stop_rx.clone();
                 let limiter = limiter_wan.clone();
                 let pin = pin_wan.clone();
+                let session_reprobe = relay_signal.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
                     let cur_id = identity_arc.lock().unwrap().clone();
@@ -2469,7 +2642,7 @@ pub unsafe extern "C" fn openuu_start_host(
                                 ctx,
                                 &conn_msg,
                                 "client disconnected",
-                                None,
+                                Some(IrohSession::Host(session_reprobe)),
                             );
                         }
                         Ok(Err(crate::error::OpenUUError::PreHandshakeClosed(_))) => {}
@@ -2693,6 +2866,71 @@ pub unsafe extern "C" fn openuu_connect_smart(
         )
     }))
     .unwrap_or(-99)
+}
+
+// UDP can work in only one direction. After a failed mixed dial, avoid
+// racing the same IPs again during QUIC setup. This changes the seed for
+// one dial, not the endpoint's transports or the saved ticket. Iroh learns
+// peer addresses over the authenticated connection and can still migrate.
+fn relay_bootstrap(addr: &EndpointAddr) -> Option<EndpointAddr> {
+    if addr.relay_urls().next().is_none() || addr.ip_addrs().next().is_none() {
+        return None;
+    }
+    Some(EndpointAddr::from_parts(
+        addr.id,
+        addr.relay_urls().cloned().map(TransportAddr::Relay),
+    ))
+}
+
+// A host may have re-registered its UDP mapping while the first dial was in
+// flight. Refresh by the original endpoint key, never by resubmitting a PIN.
+const RETRY_LOOKUP_LIMIT: Duration = Duration::from_millis(1200);
+
+fn saved_retry_peer<'a>(
+    identity: &'a DeviceIdentity,
+    target: &str,
+    addr: &EndpointAddr,
+    retry_allowed: bool,
+    has_pin: bool,
+) -> Option<&'a TrustedPeer> {
+    if !retry_allowed || has_pin {
+        return None;
+    }
+    identity
+        .find_trusted_by_code_or_id(target)
+        .filter(|peer| peer.endpoint_id == addr.id.to_string())
+}
+
+fn refreshed_retry_route(
+    encoded: &str,
+    original: &EndpointAddr,
+    device_id: &str,
+    extra_relays: &[iroh::RelayUrl],
+) -> Option<(OpenUUTicket, EndpointAddr)> {
+    let mut ticket = OpenUUTicket::decode(encoded).ok()?;
+    if ticket.endpoint_id != original.id.to_string()
+        || (!device_id.is_empty() && !ticket.device_id.is_empty() && ticket.device_id != device_id)
+    {
+        return None;
+    }
+    ticket.direct_addrs.retain(|sa| {
+        let ip = sa.ip().to_canonical();
+        sa.port() != 0 && !ip.is_loopback() && !crate::wan::is_unusable_direct_ip(ip)
+    });
+    ticket.relay_urls.retain(|s| {
+        s.parse::<iroh::RelayUrl>().is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.host().is_some()
+                && url.port() != Some(0)
+        })
+    });
+    // An empty update must not replace a usable route with a configured
+    // fallback. Metadata-only changes do not justify another handshake.
+    if ticket.direct_addrs.is_empty() && ticket.relay_urls.is_empty() {
+        return None;
+    }
+    let addr = ticket.to_endpoint_addr(extra_relays).ok()?;
+    (addr != *original).then_some((ticket, addr))
 }
 
 unsafe fn openuu_connect_smart_inner(
@@ -3285,7 +3523,11 @@ unsafe fn openuu_connect_smart_inner(
             !ticket.relay_urls.is_empty() && cur_id.trusted_peers.get(&ticket.device_id)
                 .is_some_and(|peer| recent_relay_peer(peer, &ticket.endpoint_id, now_epoch_ms()))
         });
-        let first_dial_timeout = if recent_reconnect {
+        let mixed_dial = relay_bootstrap(&ep_addr).is_some();
+        let first_dial_timeout = if mixed_dial {
+            // Leave time for a clean relay handshake inside the 22 s budget.
+            Duration::from_secs(6)
+        } else if recent_reconnect {
             Duration::from_secs(8)
         } else if has_warm_ep {
             Duration::from_secs(14)
@@ -3489,7 +3731,8 @@ unsafe fn openuu_connect_smart_inner(
         }
 
         // No application Hello or PIN has been sent on a failed dial.
-        let retry_cold_dial = recent_reconnect && winner.is_none();
+        let retry_mixed_dial = mixed_dial && winner.is_none();
+        let retry_before_hello = (recent_reconnect || mixed_dial) && winner.is_none();
         let mut direct_handshake_failed = false;
         let mut connect_res: crate::error::Result<(
             Arc<PeerSession>,
@@ -3621,7 +3864,7 @@ unsafe fn openuu_connect_smart_inner(
         // On non-auth WAN errors: refresh (or reset when idle) the shared `iroh::Endpoint`
         // (handles Wi-Fi/5G/VPN changes and mobile Doze/background socket suspension without
         // breaking an active Host or sibling remote sessions), optionally refresh a stale
-        // `openuu://` ticket, and retry once.
+        // ticket, and retry once.
         if let Err(ref first_err) = connect_res {
             if !matches!(first_err, crate::error::OpenUUError::PairingRejected(_)) {
                 refresh_or_reset_shared_iroh_after_error(&shared_iroh).await;
@@ -3630,38 +3873,53 @@ unsafe fn openuu_connect_smart_inner(
                     return;
                 }
 
+                let retry_allowed = retry_before_hello || has_warm_ep || direct_handshake_failed;
+                let explicit_ticket = raw_target.starts_with(TICKET_PREFIX);
+                let expected_device = if explicit_ticket {
+                    resolved_ticket
+                        .as_ref()
+                        .filter(|t| t.endpoint_id == ep_addr.id.to_string())
+                        .map(|t| t.device_id.as_str())
+                } else {
+                    saved_retry_peer(
+                        &cur_id,
+                        &raw_target,
+                        &ep_addr,
+                        retry_allowed,
+                        !pin_owned.is_empty(),
+                    )
+                    .map(|peer| peer.device_id.as_str())
+                };
                 let mut refreshed_ticket = false;
-                if raw_target.starts_with(TICKET_PREFIX)
-                    && !cur_id.wan_config.coord_url.trim().is_empty()
+                let mut lookup_elapsed = Duration::ZERO;
+                if let Some(device_id) =
+                    expected_device.filter(|_| !cur_id.wan_config.coord_url.trim().is_empty())
                 {
-                    if let Some(ref orig_ticket) = resolved_ticket {
-                        if orig_ticket.endpoint_id.len() == 64 {
-                            emit_step("原连接串可能已变更，正在向寻址服务查询最新地址...");
-                            if let Ok(resp) = coord_resolve_endpoint(
-                                &cur_id.wan_config.coord_url,
-                                cur_id.wan_config.allow_insecure_tls,
-                                &orig_ticket.endpoint_id,
-                            )
-                            .await
-                            {
-                                if resp.found && !resp.ticket.is_empty() && resp.ticket != raw_target
-                                {
-                                    if let Ok(fresh_ticket) = OpenUUTicket::decode(&resp.ticket) {
-                                        if let Ok(fresh_addr) =
-                                            fresh_ticket.to_endpoint_addr(&extra_relays)
-                                        {
-                                            resolved_ticket = Some(fresh_ticket);
-                                            ep_addr = fresh_addr;
-                                            refreshed_ticket = true;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    emit_step("原连接串可能已变更，正在向寻址服务查询最新地址...");
+                    let started = Instant::now();
+                    let endpoint_id = ep_addr.id.to_string();
+                    let lookup = coord_resolve_endpoint(
+                        &cur_id.wan_config.coord_url,
+                        cur_id.wan_config.allow_insecure_tls,
+                        &endpoint_id,
+                    );
+                    let refreshed = tokio::time::timeout(RETRY_LOOKUP_LIMIT, lookup)
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .filter(|resp| resp.found && resp.ticket != raw_target)
+                        .and_then(|resp| {
+                            refreshed_retry_route(&resp.ticket, &ep_addr, device_id, &extra_relays)
+                        });
+                    lookup_elapsed = started.elapsed();
+                    if let Some((fresh_ticket, fresh_addr)) = refreshed {
+                        resolved_ticket = Some(fresh_ticket);
+                        ep_addr = fresh_addr;
+                        refreshed_ticket = true;
                     }
                 }
 
-                if retry_cold_dial || refreshed_ticket || has_warm_ep || direct_handshake_failed {
+                if retry_allowed || (explicit_ticket && refreshed_ticket) {
                     if !is_current() {
                         return;
                     }
@@ -3673,17 +3931,23 @@ unsafe fn openuu_connect_smart_inner(
                     if let Ok((fresh_ep, retry_lease)) =
                         acquire_shared_iroh_for_client(&shared_iroh, &identity_arc).await
                     {
-                        let retry_timeout = if retry_cold_dial {
+                        let retry_timeout = if retry_before_hello {
                             dial_timeout - first_dial_timeout
                         } else {
                             dial_timeout
+                        }
+                        .saturating_sub(lookup_elapsed);
+                        let retry_target = if retry_mixed_dial && !refreshed_ticket {
+                            relay_bootstrap(&ep_addr).unwrap_or_else(|| ep_addr.clone())
+                        } else {
+                            ep_addr.clone()
                         };
                         connect_res = match tokio::time::timeout(
                             retry_timeout,
                             connect_via_iroh_with_progress(
                                 &fresh_ep,
                                 &cur_id,
-                                ep_addr.clone(),
+                                retry_target,
                                 &pin_owned,
                                 |step| emit_step(step),
                             ),
@@ -3757,7 +4021,7 @@ unsafe fn openuu_connect_smart_inner(
                     ctx,
                     &conn_msg,
                     "disconnected from host",
-                    Some(client_lease),
+                    Some(IrohSession::Client(client_lease)),
                 );
             }
             Err(e) => {
@@ -3821,11 +4085,7 @@ pub unsafe extern "C" fn openuu_disconnect(rt: *mut OpenUURuntime) {
     }
     let rt = &*rt;
     rt.cancel_in_flight_connect();
-    if let Ok(mut guard) = rt.active_session.current.lock() {
-        if let Some(session) = guard.take() {
-            session.close();
-        }
-    }
+    rt.active_session.disconnect(None);
 }
 
 #[no_mangle]
@@ -3961,6 +4221,7 @@ pub unsafe extern "C" fn openuu_diagnose_active_session(
             return -3;
         };
         let shared_iroh = Arc::clone(&rt_ref.shared_iroh);
+        let diag_config = rt_ref.snapshot_identity().wan_config;
         let peer_ep_id = session.iroh_connection().map(|c| c.remote_id().to_string());
         let saved_ticket = rt_ref.identity.lock().ok().and_then(|id| {
             let ep = peer_ep_id.as_deref().unwrap_or("");
@@ -3982,7 +4243,9 @@ pub unsafe extern "C" fn openuu_diagnose_active_session(
                 if let Some(n) = cached_nat {
                     n
                 } else {
-                    crate::wan::diagnose_nat_type().await.to_string()
+                    crate::wan::diagnose_nat_type(&diag_config, shared_iroh.current_live_endpoint())
+                        .await
+                        .to_string()
                 }
             };
             let diag_fut = session.run_link_diagnostics(true, 0, "", "", false, |step| {
@@ -4556,7 +4819,12 @@ pub unsafe extern "C" fn openuu_diagnose_target(
                         if let Some(n) = cached_nat {
                             n
                         } else {
-                            crate::wan::diagnose_nat_type().await.to_string()
+                            crate::wan::diagnose_nat_type(
+                                &cur_id.wan_config,
+                                shared_iroh.current_live_endpoint(),
+                            )
+                            .await
+                            .to_string()
                         }
                     };
                     let diag_fut = session.run_link_diagnostics(
@@ -4631,13 +4899,8 @@ pub unsafe extern "C" fn openuu_stop_host(rt: *mut OpenUURuntime) {
     }
     let rt = &*rt;
     rt.host_running.store(false, Ordering::SeqCst);
+    rt.active_session.disconnect(None);
     rt.stop_host_wan_signal_and_release_lease();
-
-    if let Ok(mut guard) = rt.active_session.current.lock() {
-        if let Some(session) = guard.take() {
-            session.close();
-        }
-    }
     if let Ok(mut ep_guard) = rt.host_endpoint.lock() {
         if let Some(ep) = ep_guard.take() {
             ep.close(0u32.into(), b"host stopped");
@@ -5681,6 +5944,85 @@ mod tests {
     }
 
     #[test]
+    fn relay_bootstrap_changes_only_the_mixed_dial_seed() {
+        let key = iroh::SecretKey::from_bytes(&[13; 32]).public();
+        let public = "113.88.70.225:39482".parse().unwrap();
+        let direct = EndpointAddr::new(key).with_ip_addr(public);
+        let relay = EndpointAddr::new(key)
+            .with_relay_url("https://one.invalid/".parse().unwrap())
+            .with_relay_url("https://two.invalid/".parse().unwrap());
+        assert!(relay_bootstrap(&direct).is_none());
+        assert!(relay_bootstrap(&relay).is_none());
+        let mixed = relay.clone().with_ip_addr(public);
+        assert_eq!(relay_bootstrap(&mixed), Some(relay));
+        assert_eq!(mixed.ip_addrs().next(), Some(&public));
+    }
+
+    #[test]
+    fn saved_route_lookup_requires_an_existing_retry_and_matching_passwordless_peer() {
+        let mut identity = DeviceIdentity::ephemeral("retry-client").unwrap();
+        let addr = EndpointAddr::new(iroh::SecretKey::from_bytes(&[11; 32]).public());
+        let peer = TrustedPeer {
+            endpoint_id: addr.id.to_string(),
+            device_id: "saved-host".into(),
+            device_code: "123456789".into(),
+            device_name: String::new(),
+            cert_fingerprint: String::new(),
+            last_relay_url: String::new(),
+            last_ticket: String::new(),
+            last_connected_ms: 1000,
+            allow_inbound: false,
+        };
+        identity.trusted_peers.insert(peer.device_id.clone(), peer);
+        for target in ["123 456 789", "saved-host", &addr.id.to_string()] {
+            assert!(saved_retry_peer(&identity, target, &addr, true, false).is_some());
+            assert!(saved_retry_peer(&identity, target, &addr, true, true).is_none());
+            assert!(saved_retry_peer(&identity, target, &addr, false, false).is_none());
+        }
+        let other = EndpointAddr::new(iroh::SecretKey::from_bytes(&[12; 32]).public());
+        assert!(saved_retry_peer(&identity, "saved-host", &other, true, false).is_none());
+        assert!(saved_retry_peer(&identity, "unknown", &addr, true, false).is_none());
+    }
+
+    #[test]
+    fn refreshed_route_rejects_wrong_peer_and_unusable_or_unchanged_addresses() {
+        let key = iroh::SecretKey::from_bytes(&[13; 32]).public();
+        let old = "113.88.70.225:39482".parse().unwrap();
+        let new = "113.88.70.225:49512".parse().unwrap();
+        let original = EndpointAddr::new(key).with_ip_addr(old);
+        let mut ticket = OpenUUTicket {
+            v: 1,
+            endpoint_id: key.to_string(),
+            device_id: "host".into(),
+            device_name: "renamed".into(),
+            device_code: String::new(),
+            relay_urls: vec!["invalid".into(), "file:///tmp/".into()],
+            direct_addrs: vec![
+                "198.18.0.9:39482".parse().unwrap(),
+                "127.0.0.1:39482".parse().unwrap(),
+                "113.88.70.225:0".parse().unwrap(),
+            ],
+            lan_quic_port: 0,
+            cert_fingerprint: String::new(),
+        };
+        let refresh =
+            |t: &OpenUUTicket| refreshed_retry_route(&t.encode().unwrap(), &original, "host", &[]);
+        assert!(refresh(&ticket).is_none());
+        ticket.direct_addrs.push(old);
+        assert!(refresh(&ticket).is_none());
+        *ticket.direct_addrs.last_mut().unwrap() = new;
+        let (clean, route) = refresh(&ticket).unwrap();
+        assert_eq!(clean.direct_addrs, vec![new]);
+        assert!(clean.relay_urls.is_empty());
+        assert_eq!(route, EndpointAddr::new(key).with_ip_addr(new));
+        ticket.device_id = "other-host".into();
+        assert!(refresh(&ticket).is_none());
+        ticket.device_id = "host".into();
+        ticket.endpoint_id = iroh::SecretKey::from_bytes(&[14; 32]).public().to_string();
+        assert!(refresh(&ticket).is_none());
+    }
+
+    #[test]
     fn replaced_session_can_no_longer_dispatch_buffered_callbacks() {
         let old = Arc::new(1);
         let slot = Mutex::new(Some(old.clone()));
@@ -6519,7 +6861,94 @@ mod tests {
             forwarding_hint: None,
             relay_key: RelayBindKey::from_wan(&WanConfig::default()),
             preferred_port: port,
+            relay_reprobe: watch::channel(false).0,
         }
+    }
+
+    #[tokio::test]
+    async fn ffi_shared_iroh_retries_relay_only_disconnect_on_next_idle_dial() {
+        use crate::wan::LinkMode::{Lan, WanDirect, WanRelay};
+
+        let shared = Arc::new(SharedIrohState::new());
+        let mut entry = local_iroh_entry().await;
+        entry.preferred_port = 0;
+        let retired = entry.relay_reprobe.clone();
+        let mut hb = retired.subscribe();
+        assert!(RelayOnlySession::track(retired.clone(), WanDirect).is_none());
+        for direct in [WanDirect, Lan] {
+            let route = RelayOnlySession::track(retired.clone(), WanRelay).unwrap();
+            route.observe(direct);
+            route.observe(WanRelay);
+            route.disconnected();
+            assert!(!hb.has_changed().unwrap());
+            assert!(entry.can_reuse_idle(&shared));
+        }
+
+        let client = SharedIrohClientLease::new(&shared, &entry.relay_reprobe);
+        let route = RelayOnlySession::track(retired.clone(), WanRelay).unwrap();
+        route.observe(WanRelay);
+        route.disconnected();
+        assert!(hb.has_changed().unwrap());
+        assert!(*hb.borrow_and_update());
+        assert!(
+            entry.can_reuse_idle(&shared),
+            "another client still holds the endpoint"
+        );
+        drop(client);
+        let host = SharedIrohHostLease::new(Arc::clone(&shared));
+        assert!(
+            entry.can_reuse_idle(&shared),
+            "a listening host keeps its socket"
+        );
+        drop(host);
+        assert!(
+            !entry.can_reuse_idle(&shared),
+            "an idle client must measure a fresh mapping"
+        );
+        let mut identity = DeviceIdentity::ephemeral("idle-client").unwrap();
+        identity.wan_config.relay_url = "https://127.0.0.1:1".into();
+        identity.wan_config.enable_public_fallback = false;
+        entry.relay_key = RelayBindKey::from_wan(&identity.wan_config);
+        let old = entry.endpoint.clone();
+        *shared.entry.lock().unwrap() = Some(entry);
+        let (successor, lease) =
+            acquire_shared_iroh_for_client(&shared, &Arc::new(Mutex::new(identity)))
+                .await
+                .unwrap();
+        assert!(old.is_closed());
+        drop(lease);
+        route.disconnected();
+        assert!(
+            hb.has_changed().unwrap(),
+            "repeated exits must wake the heartbeat"
+        );
+        assert!(shared
+            .entry
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .can_reuse_idle(&shared));
+        successor.close().await;
+    }
+
+    #[test]
+    fn ffi_direct_interface_permission_participates_in_endpoint_reuse() {
+        let legacy: WanConfig = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.allow_direct_interface);
+        assert!(host_refresh_allowed(&legacy, false));
+        assert!(!host_refresh_allowed(&legacy, true));
+        let mut enabled: WanConfig =
+            serde_json::from_str(r#"{"allow_direct_interface":true}"#).unwrap();
+        assert_ne!(
+            RelayBindKey::from_wan(&legacy),
+            RelayBindKey::from_wan(&enabled)
+        );
+        assert!(host_refresh_allowed(&enabled, true));
+        enabled.relay_url = "https://127.0.0.1:1".into();
+        enabled.enable_public_fallback = false;
+        assert!(!host_refresh_allowed(&enabled, true));
+        assert!(!host_refresh_allowed(&enabled, false));
     }
 
     #[tokio::test]
@@ -6536,16 +6965,32 @@ mod tests {
             .contains(&old));
         *shared.entry.lock().unwrap() = Some(entry);
         shared
-            .refresh_external_ip(&ep, "203.0.113.1".parse().unwrap())
+            .refresh_external_ip(&ep, Some("203.0.113.1".parse().unwrap()), false)
             .await;
         assert_eq!(
             shared.cached_stun_outcome().unwrap().external_addrs,
             vec![old]
         );
         let mut watcher = ep.watch_addr();
-        shared
-            .refresh_external_ip(&ep, "203.113.0.2".parse().unwrap())
-            .await;
+        // A split route seen by the periodic probe must not evict the
+        // original endpoint from the address set, even on repeated probes.
+        let alternate = Some("203.113.0.2".parse().unwrap());
+        for _ in 0..2 {
+            shared.refresh_external_ip(&ep, alternate, false).await;
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !watcher.get().ip_addrs().any(|a| *a == hint) {
+                watcher.updated().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(watcher.get().ip_addrs().any(|a| *a == old));
+        let measured = shared.cached_stun_outcome().unwrap();
+        assert_eq!(measured.external_addrs, vec![old]);
+        assert_eq!(measured.nat_type_code(), "cone");
+
+        shared.refresh_external_ip(&ep, alternate, true).await;
         assert_eq!(
             shared.cached_stun_outcome().unwrap().nat_type_code(),
             "unknown"
@@ -6573,12 +7018,37 @@ mod tests {
         let mut entry = local_iroh_entry().await;
         entry.preferred_port = 0;
         let old = entry.stun.external_addrs.clone();
-        let update = entry.update_public_ip("203.113.0.2".parse().unwrap());
-        assert_eq!(update, Some((old, None)));
+        let ip = Some("203.113.0.2".parse().unwrap());
+        assert_eq!(entry.update_public_ip(ip, false), (vec![], None));
+        assert_eq!(entry.stun.external_addrs, old);
+        assert_eq!(entry.update_public_ip(ip, true), (old, None));
         assert_eq!(entry.stun.nat_type_code(), "unknown");
-        assert!(entry
-            .update_public_ip("203.113.0.3".parse().unwrap())
-            .is_none());
+        assert_eq!(entry.update_public_ip(ip, false), (vec![], None));
+        entry.endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn ffi_shared_iroh_split_exit_replaces_only_the_hint_until_a_network_change() {
+        let mut entry = local_iroh_entry().await;
+        let measured = entry.stun.external_addrs.clone();
+        let first = "203.113.0.2".parse().unwrap();
+        let second = "203.113.0.3".parse().unwrap();
+        let hint1 = SocketAddr::new(std::net::IpAddr::V4(first), entry.preferred_port);
+        let hint2 = SocketAddr::new(std::net::IpAddr::V4(second), entry.preferred_port);
+        assert_eq!(
+            entry.update_public_ip(Some(first), false),
+            (vec![], Some(hint1))
+        );
+        assert_eq!(entry.update_public_ip(None, false), (vec![], None));
+        assert_eq!(
+            entry.update_public_ip(Some(second), false),
+            (vec![hint1], Some(hint2))
+        );
+        let original = Some("203.0.113.1".parse().unwrap());
+        assert_eq!(entry.update_public_ip(original, false), (vec![hint2], None));
+        assert_eq!(entry.stun.external_addrs, measured);
+        assert_eq!(entry.update_public_ip(None, true), (measured, None));
+        assert!(entry.stun.external_addrs.is_empty());
         entry.endpoint.close().await;
     }
 
@@ -6602,7 +7072,7 @@ mod tests {
         entry.probe_started -= IDLE_CLIENT_STUN_MAX_AGE;
         assert!(!entry.can_reuse_idle(&shared));
 
-        let client = SharedIrohClientLease::new(Arc::clone(&shared));
+        let client = SharedIrohClientLease::new(&shared, &entry.relay_reprobe);
         assert!(entry.can_reuse_idle(&shared));
         drop(client);
         let host = SharedIrohHostLease::new(Arc::clone(&shared));
@@ -6629,6 +7099,7 @@ mod tests {
         let ep = entry.endpoint.clone();
         let now = Instant::now();
         let before_bind = entry.probe_started - Duration::from_secs(1);
+        let signal = entry.relay_reprobe.clone();
         shared.network_change.send_replace(Some(now));
         assert!(!entry.can_reuse_idle(&shared));
         *shared.entry.lock().unwrap() = Some(entry);
@@ -6637,7 +7108,7 @@ mod tests {
             !ep.is_closed(),
             "a delayed old notification cannot close a fresh bind"
         );
-        let lease = SharedIrohClientLease::new(Arc::clone(&shared));
+        let lease = SharedIrohClientLease::new(&shared, &signal);
         refresh_or_reset_shared_iroh(&shared, Some(now)).await;
         assert!(!ep.is_closed());
         assert_eq!(
@@ -6679,13 +7150,14 @@ mod tests {
             )
             .unwrap();
             assert_eq!(openuu_set_wan_config_json(host_rt, wan_json_1.as_ptr()), 0);
+            assert!(!(*probe_rt).snapshot_identity().wan_config.allow_direct_interface);
 
             // Simulate Host holding its shared iroh endpoint
             let host_lease = SharedIrohHostLease::new(Arc::clone(&(*host_rt).shared_iroh));
             if let Ok(mut guard) = (*host_rt).host_iroh_lease.lock() {
                 *guard = Some(host_lease);
             }
-            let (host_ep, _) = (*host_rt)
+            let (host_ep, _, relay_signal) = (*host_rt)
                 .tokio_rt
                 .block_on(acquire_shared_iroh_for_host(
                     &(*host_rt).shared_iroh,
@@ -6695,6 +7167,7 @@ mod tests {
                 .expect("host shared iroh endpoint should bind");
             let host_sockets = host_ep.bound_sockets();
             assert!(!host_ep.is_closed());
+            relay_signal.send_replace(true);
 
             // Sibling probeBridge operations (unchanged setWanConfig, discovery prewarm, online probe)
             // must NEVER replace or close the active host endpoint
@@ -6710,10 +7183,16 @@ mod tests {
 
             // Even changing relay_url while host is active must not kill the live host endpoint
             let wan_json_2 = CString::new(
-                r#"{"coord_url":"","relay_url":"https://127.0.0.1:2","relay_auth_token":"tok2","enable_public_fallback":false,"allow_insecure_tls":false}"#,
+                r#"{"coord_url":"","relay_url":"https://127.0.0.1:2","relay_auth_token":"tok2","enable_public_fallback":false,"allow_insecure_tls":false,"allow_direct_interface":true}"#,
             )
             .unwrap();
             assert_eq!(openuu_set_wan_config_json(probe_rt, wan_json_2.as_ptr()), 0);
+            let json = openuu_get_identity_json(host_rt);
+            assert!(!json.is_null());
+            let snapshot: serde_json::Value =
+                serde_json::from_slice(CStr::from_ptr(json).to_bytes()).unwrap();
+            openuu_free_string(json);
+            assert_eq!(snapshot["wan_config"]["allow_direct_interface"], true);
             std::thread::sleep(Duration::from_millis(80));
             assert!(!host_ep.is_closed(), "setWanConfig while host is active must not close host endpoint");
 
@@ -6731,6 +7210,10 @@ mod tests {
                 "client and host must share one underlying iroh::Endpoint to prevent relay eviction"
             );
             assert_eq!(host_shared.client_leases.load(Ordering::SeqCst), 1);
+            let client_session = IrohSession::Client(client_lease);
+            assert!(client_session
+                .relay_reprobe_signal()
+                .same_channel(&relay_signal));
 
             // A failed client dial refreshing after error must NOT close the shared endpoint while active
             (*sess_rt)
@@ -6753,7 +7236,7 @@ mod tests {
             );
 
             // Once all leases drop and idle cleanup runs, the shared endpoint closes cleanly
-            drop(client_lease);
+            drop(client_session);
             (*host_rt)
                 .tokio_rt
                 .block_on(close_shared_iroh_if_idle(&(*host_rt).shared_iroh));
@@ -6915,7 +7398,20 @@ mod tests {
             assert!(received, "host accept_iroh_session must receive message from remote phone");
 
             drop(borrowed_lease);
+            let shared = Arc::clone(&(*phone_rt).shared_iroh);
+            assert_eq!(shared.client_leases.load(Ordering::SeqCst), 1);
             openuu_disconnect(phone_rt);
+            // A manual disconnect is synchronous even when control_rx has
+            // not drained yet. A direct path must not trigger a retry.
+            assert_eq!(shared.client_leases.load(Ordering::SeqCst), 0);
+            assert!(!*shared
+                .entry
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .relay_reprobe
+                .borrow());
             openuu_stop_host(host_rt);
             openuu_runtime_destroy(phone_rt);
             openuu_runtime_destroy(probe_rt);

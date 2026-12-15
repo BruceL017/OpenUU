@@ -615,6 +615,13 @@ public sealed class AppState : ObservableBase, IDisposable
         set => SetField(ref _wanAllowInsecureTls, value);
     }
 
+    private bool _wanAllowDirectInterface;
+    public bool WanAllowDirectInterface
+    {
+        get => _wanAllowDirectInterface;
+        private set => SetField(ref _wanAllowDirectInterface, value);
+    }
+
     private string? _selectedSessionId;
     public string? SelectedSessionId
     {
@@ -1120,7 +1127,8 @@ public sealed class AppState : ObservableBase, IDisposable
         RelayUrl = WanRelayUrl.Trim(),
         RelayAuthToken = WanRelayAuthToken.Trim(),
         EnablePublicFallback = WanEnablePublicFallback,
-        AllowInsecureTls = WanAllowInsecureTls
+        AllowInsecureTls = WanAllowInsecureTls,
+        AllowDirectInterface = WanAllowDirectInterface
     };
 
     public RemotePeerSession? GetSession(string deviceId)
@@ -1444,13 +1452,17 @@ public sealed class AppState : ObservableBase, IDisposable
         DeviceBook.SyncFromTrustedPeers(sortedTrusted);
 
         if (syncWanFields)
-        {
-            WanCoordUrl = snap.WanConfig.CoordUrl;
-            WanRelayUrl = snap.WanConfig.RelayUrl;
-            WanRelayAuthToken = snap.WanConfig.RelayAuthToken ?? "";
-            WanEnablePublicFallback = snap.WanConfig.EnablePublicFallback;
-            WanAllowInsecureTls = snap.WanConfig.AllowInsecureTls;
-        }
+            ApplyWanFields(snap.WanConfig);
+    }
+
+    private void ApplyWanFields(WanConfigModel cfg)
+    {
+        WanCoordUrl = cfg.CoordUrl;
+        WanRelayUrl = cfg.RelayUrl;
+        WanRelayAuthToken = cfg.RelayAuthToken ?? "";
+        WanEnablePublicFallback = cfg.EnablePublicFallback;
+        WanAllowInsecureTls = cfg.AllowInsecureTls;
+        WanAllowDirectInterface = cfg.AllowDirectInterface;
     }
 
     public void ProbeAllSavedDevicesNow()
@@ -1473,10 +1485,15 @@ public sealed class AppState : ObservableBase, IDisposable
         ProbeBridge.ProbeDevicesOnline(queries);
     }
 
-    public void SaveWanSettings()
+    public bool SaveWanSettings(WanConfigModel cfg)
     {
-        var cfg = CurrentWanConfigModel();
-        HostBridge.SetWanConfig(cfg);
+        bool directChanged = cfg.AllowDirectInterface != WanAllowDirectInterface;
+        if (!HostBridge.SetWanConfig(cfg))
+        {
+            StatusLog = L10n.T("state.wan_save_failed");
+            return false;
+        }
+        ApplyWanFields(cfg);
         ProbeBridge.SetWanConfig(cfg);
         DiagBridge.SetWanConfig(cfg);
         foreach (var s in _sessions.Values)
@@ -1487,9 +1504,9 @@ public sealed class AppState : ObservableBase, IDisposable
         }
         RefreshIdentitySnapshot(syncWanFields: !IsServiceModeActive);
         ProbeAllSavedDevicesNow();
-        StatusLog = IsHostRunning
-            ? L10n.T("state.wan_saved_restart")
-            : L10n.T("state.wan_saved");
+        StatusLog = L10n.T(directChanged ? "state.direct_interface_saved"
+            : IsHostRunning ? "state.wan_saved_restart" : "state.wan_saved");
+        return true;
     }
 
     public void RegenerateHostPin(bool strong = false)
@@ -1705,6 +1722,17 @@ public sealed class AppState : ObservableBase, IDisposable
                 System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
                     ApplyServiceStatus(st, syncWanFields: false));
             }
+            // An older background service can acknowledge the patch while silently
+            // ignoring a new property. Check what it actually read back.
+            if (patch.WanConfig is { } wan &&
+                (resp?.Ok != true || resp.Status?.WanConfig?.AllowDirectInterface != wan.AllowDirectInterface))
+            {
+                System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+                {
+                    if (WanAllowDirectInterface == wan.AllowDirectInterface)
+                        StatusLog = L10n.T("state.wan_service_unconfirmed");
+                });
+            }
         });
     }
 
@@ -1866,13 +1894,7 @@ public sealed class AppState : ObservableBase, IDisposable
             DeviceBook.SyncFromTrustedPeers(sortedTrusted);
 
             if (syncWanFields && st.WanConfig != null)
-            {
-                WanCoordUrl = st.WanConfig.CoordUrl;
-                WanRelayUrl = st.WanConfig.RelayUrl;
-                WanRelayAuthToken = st.WanConfig.RelayAuthToken ?? "";
-                WanEnablePublicFallback = st.WanConfig.EnablePublicFallback;
-                WanAllowInsecureTls = st.WanConfig.AllowInsecureTls;
-            }
+                ApplyWanFields(st.WanConfig);
 
             if (st.RecentLogs is { Count: > 0 })
             {

@@ -209,7 +209,7 @@ public static class ServiceHostConfigStore
         return cfg;
     }
 
-    public static void Save(string path, ServiceHostConfigModel cfg)
+    public static bool Save(string path, ServiceHostConfigModel cfg)
     {
         try
         {
@@ -219,9 +219,11 @@ public static class ServiceHostConfigStore
             string tmp = path + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(cfg, JsonOpts), Encoding.UTF8);
             File.Move(tmp, path, overwrite: true);
+            return true;
         }
         catch
         {
+            return false;
         }
     }
 }

@@ -525,6 +525,7 @@ public partial class MainWindow : Window
                 if (WanTokenBox.Text != _state.WanRelayAuthToken) WanTokenBox.Text = _state.WanRelayAuthToken;
                 WanFallbackCheck.IsChecked = _state.WanEnablePublicFallback;
                 WanInsecureCheck.IsChecked = _state.WanAllowInsecureTls;
+                WanDirectInterfaceCheck.IsChecked = _state.WanAllowDirectInterface;
             }
         }
         finally
@@ -2289,31 +2290,25 @@ public partial class MainWindow : Window
 
     private void ResetPublicWanBtn_Click(object sender, RoutedEventArgs e)
     {
-        _wanFormDirty = false;
-        _state.WanCoordUrl = "https://openuu.1kb.ren";
-        _state.WanRelayUrl = "https://openuu-relay.1kb.ren";
-        _state.WanRelayAuthToken = AppState.DefaultRelayToken;
-        _state.WanEnablePublicFallback = true;
-        _state.WanAllowInsecureTls = false;
-        _state.SaveWanSettings();
+        // Switching servers must not change the user's saved routing consent.
+        _wanFormDirty = !_state.SaveWanSettings(new WanConfigModel
+        {
+            AllowDirectInterface = _state.WanAllowDirectInterface
+        });
         SyncAllFromState();
     }
 
     private void SaveWanBtn_Click(object sender, RoutedEventArgs e)
     {
-        string coord = WanCoordBox.Text.Trim();
-        string relay = WanRelayBox.Text.Trim();
-        string token = WanTokenBox.Text.Trim();
-        bool fallback = WanFallbackCheck.IsChecked == true;
-        bool insecure = WanInsecureCheck.IsChecked == true;
-
-        _wanFormDirty = false;
-        _state.WanCoordUrl = coord;
-        _state.WanRelayUrl = relay;
-        _state.WanRelayAuthToken = token;
-        _state.WanEnablePublicFallback = fallback;
-        _state.WanAllowInsecureTls = insecure;
-        _state.SaveWanSettings();
+        _wanFormDirty = !_state.SaveWanSettings(new WanConfigModel
+        {
+            CoordUrl = WanCoordBox.Text.Trim(),
+            RelayUrl = WanRelayBox.Text.Trim(),
+            RelayAuthToken = WanTokenBox.Text.Trim(),
+            EnablePublicFallback = WanFallbackCheck.IsChecked == true,
+            AllowInsecureTls = WanInsecureCheck.IsChecked == true,
+            AllowDirectInterface = WanDirectInterfaceCheck.IsChecked == true
+        });
         SyncAllFromState();
     }
 
@@ -3347,6 +3342,19 @@ public partial class MainWindow : Window
             var badgeRow = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
             badgeRow.Children.Add(CreateDiagEnvTag(L10n.F("diag.proxy_detected_badge", evaluated.ActiveProxyBadge), true));
             col.Children.Add(badgeRow);
+        }
+
+        if (report.LocalTunDetected && (!report.Ok || report.LinkMode == "wan_relay") && !_state.WanAllowDirectInterface)
+        {
+            var settings = CreateDiagGuideButton("\uE713", L10n.T("diag.open_direct_interface"), primary: true);
+            settings.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
+            settings.Margin = new Thickness(0, 10, 0, 0);
+            settings.Click += (_, _) =>
+            {
+                _state.SelectedTab = SidebarTab.NetworkLogs;
+                Dispatcher.BeginInvoke(() => WanDirectInterfaceCheck.Focus());
+            };
+            col.Children.Add(settings);
         }
 
         col.Children.Add(new TextBlock

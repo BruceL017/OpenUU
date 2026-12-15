@@ -347,6 +347,7 @@ final class AppState: ObservableObject {
     @Published var wanRelayAuthToken: String = AppState.defaultRelayToken
     @Published var wanEnablePublicFallback: Bool = true
     @Published var wanAllowInsecureTLS: Bool = false
+    @Published private(set) var wanAllowDirectInterface = false
     @Published var hostLinkBadge: String = ""
 
     private var discoveryTimer: Timer?
@@ -1011,7 +1012,8 @@ final class AppState: ObservableObject {
             relay_url: wanRelayURL.trimmingCharacters(in: .whitespacesAndNewlines),
             relay_auth_token: wanRelayAuthToken.trimmingCharacters(in: .whitespacesAndNewlines),
             enable_public_fallback: wanEnablePublicFallback,
-            allow_insecure_tls: wanAllowInsecureTLS
+            allow_insecure_tls: wanAllowInsecureTLS,
+            allow_direct_interface: wanAllowDirectInterface
         )
     }
 
@@ -1334,6 +1336,7 @@ final class AppState: ObservableObject {
             wanRelayAuthToken = snap.wan_config.relay_auth_token ?? ""
             wanEnablePublicFallback = snap.wan_config.enable_public_fallback
             wanAllowInsecureTLS = snap.wan_config.allow_insecure_tls
+            wanAllowDirectInterface = snap.wan_config.allow_direct_interface ?? false
         }
     }
 
@@ -1355,9 +1358,16 @@ final class AppState: ObservableObject {
         probeBridge.probeDevicesOnline(queries)
     }
 
-    func saveWanSettings() {
-        let cfg = currentWanConfigModel()
-        hostBridge.setWanConfig(cfg)
+    @discardableResult
+    func saveWanSettings(allowDirectInterface: Bool? = nil) -> Bool {
+        var cfg = currentWanConfigModel()
+        let requestedDirect = allowDirectInterface ?? wanAllowDirectInterface
+        let directChanged = requestedDirect != wanAllowDirectInterface
+        cfg.allow_direct_interface = requestedDirect
+        guard hostBridge.setWanConfig(cfg) else {
+            statusLog = L10n.t("log.wan_save_failed")
+            return false
+        }
         probeBridge.setWanConfig(cfg)
         diagBridge.setWanConfig(cfg)
         for sess in sessions.values {
@@ -1365,9 +1375,14 @@ final class AppState: ObservableObject {
         }
         refreshIdentitySnapshot(syncWanFields: true)
         probeAllSavedDevicesNow()
-        statusLog = isHostRunning
-            ? L10n.t("log.wan_saved_restart")
-            : L10n.t("log.wan_saved")
+        if directChanged {
+            statusLog = L10n.t("log.direct_interface_saved")
+        } else {
+            statusLog = isHostRunning
+                ? L10n.t("log.wan_saved_restart")
+                : L10n.t("log.wan_saved")
+        }
+        return true
     }
 
     func refreshLocalizedState() {

@@ -913,16 +913,19 @@ public sealed class ServiceHostWorker : IDisposable
         }
         if (p.WanConfig != null)
         {
-            if (!p.WanConfig.Equals(_cfg.WanConfig))
-                wanChanged = true;
+            // A routing preference takes effect on the next endpoint bind. Saving it
+            // alone must not stop the service or disconnect an active desktop.
+            wanChanged = !p.WanConfig.HasSameServerSettings(_cfg.WanConfig);
+            if (!_hostBridge.SetWanConfig(p.WanConfig))
+                throw new IOException(L10n.T("state.wan_save_failed"));
             _cfg.WanConfig = p.WanConfig;
-            _hostBridge.SetWanConfig(p.WanConfig);
         }
 
-        ServiceHostConfigStore.Save(_configPath, _cfg);
+        if (!ServiceHostConfigStore.Save(_configPath, _cfg) && p.WanConfig != null)
+            throw new IOException(L10n.T("state.wan_save_failed"));
 
-        // Apply new PIN/port live if idle (no active streams), or apply updated WAN config cleanly.
-        if (allowRestartIfNeeded && _isHostRunning && ((pinOrPortChanged && _activeStreamCount == 0) || wanChanged))
+        // Apply server, PIN or port changes only when no stream is active.
+        if (allowRestartIfNeeded && _isHostRunning && _activeStreamCount == 0 && (pinOrPortChanged || wanChanged))
         {
             StopHostInternal();
             StartHostInternal(_cfg.HostPort, _cfg.HostPin);

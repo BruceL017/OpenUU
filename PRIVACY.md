@@ -18,6 +18,10 @@ OpenUU only establishes network connections when explicitly used or configured b
 2. **Signaling & Relay Nodes (Optional / Self-Hostable)**: When connecting over the internet using a 9-digit device code, OpenUU communicates with the configured coordination and relay nodes (by default the public OpenUU nodes at `openuu.1kb.ren` and standard `iroh` relay infrastructure) solely to exchange encrypted connection metadata and relay end-to-end encrypted traffic when direct P2P is unavailable. Users may replace these with their own self-hosted coordination and relay servers at any time (see [`deploy/README.md`](./deploy/README.md)).
 3. **Update Checks**: When the user checks for updates or enables update checks in Settings, OpenUU queries release metadata from the OpenUU release mirror (`openuu.1kb.ren/v1/latest-release`) or GitHub Releases (`github.com/onekb/OpenUU/releases`). No personally identifiable information is sent.
 
+### Optional physical adapter access on macOS and Windows
+
+The **Allow direct P2P over physical adapters** setting is off by default. When enabled, native IPv4 probes and peer connections may travel outside a local VPN or proxy. STUN providers and remote peers may see your real public IP and UDP port. If the system supplies a synthetic Fake-IP for `stun.cloudflare.com`, OpenUU may ask Cloudflare DNS over HTTPS for that public hostname only. This lookup contains no device code, peer address, credentials or private relay name. Builds limited to OpenUU's own STUN server skip it. To return all native connections to system routing, turn the option off, save and restart OpenUU and any Windows background service.
+
 ## Local Data Storage
 
 Configuration preferences, trusted-device public keys, and local diagnostic logs are stored strictly on your local device and are never uploaded automatically.

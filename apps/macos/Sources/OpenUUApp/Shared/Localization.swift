@@ -1145,6 +1145,16 @@ enum L10n {
         "net.token_placeholder": Entry(zhHans: "中继服务 Bearer Token（无鉴权可留空）", zhHant: "中繼服務 Bearer Token（無驗證可留空）", en: "Relay Bearer Token (leave empty if open)"),
         "net.public_fallback": Entry(zhHans: "保留全球公共节点作为终极兜底", zhHant: "保留全球公共節點作為終極備援", en: "Allow public relay fallback"),
         "net.insecure_tls": Entry(zhHans: "允许自签 TLS 证书", zhHant: "允許自簽 TLS 憑證", en: "Allow self-signed TLS"),
+        "net.direct_interface": Entry(
+            zhHans: "允许 P2P 通过物理网卡直连",
+            zhHant: "允許 P2P 透過實體網卡直連",
+            en: "Allow direct P2P over physical adapters"
+        ),
+        "net.direct_interface_hint": Entry(
+            zhHans: "默认跟随系统路由。开启后可能绕过本机代理或 VPN，向 STUN 服务器和对端公开真实公网 IP。探测失败会自动回退。保存后请重启 OpenUU。",
+            zhHant: "預設跟隨系統路由。開啟後可能略過本機代理或 VPN，向 STUN 伺服器和對端公開真實公網 IP。探測失敗會自動回復。儲存後請重新啟動 OpenUU。",
+            en: "Uses system routing by default. Enabling this may bypass a local proxy or VPN and reveal your public IP to STUN servers and peers. Failed probes fall back automatically. Save and restart OpenUU."
+        ),
         "net.use_public_btn": Entry(zhHans: "使用公共服务域名", zhHant: "使用公共服務網域", en: "Use Public Servers"),
         "net.save_btn": Entry(zhHans: "保存网络配置", zhHant: "儲存網路設定", en: "Save Network Config"),
         "net.selfhost_desc": Entry(
@@ -1355,6 +1365,8 @@ enum L10n {
             en: "[Network] WAN settings saved (restart Host Mode to register on new server)"
         ),
         "log.wan_saved": Entry(zhHans: "[网络] 已保存跨网打洞与中继配置", zhHant: "[網路] 已儲存跨網打洞與中繼設定", en: "[Network] WAN traversal & relay settings saved"),
+        "log.wan_save_failed": Entry(zhHans: "[网络] 网络配置保存失败", zhHant: "[網路] 網路設定儲存失敗", en: "[Network] Could not save network settings"),
+        "log.direct_interface_saved": Entry(zhHans: "[网络] 已保存直连设置，请重启 OpenUU", zhHant: "[網路] 已儲存直連設定，請重新啟動 OpenUU", en: "[Network] Direct connection setting saved. Restart OpenUU to apply it."),
         "log.copied_code": Entry(zhHans: "已复制本机设备代码: %@", zhHant: "已複製本機裝置代碼: %@", en: "Copied device code: %@"),
         "invite.template": Entry(
             zhHans: "【OpenUU 远程协助】\n设备代码：%@\n访问密码：%@",
@@ -1490,9 +1502,9 @@ enum L10n {
             en: "Make sure Host Mode is enabled on the remote computer, it is online, and the access password is correct."
         ),
         "diag.fail_hint_tun": Entry(
-            zhHans: "另外检测到本机开启了代理虚拟网卡（%@），若持续连不上可尝试关闭 TUN 代理后再试。",
-            zhHant: "另外偵測到本機開啟了代理虛擬網卡（%@），若持續連不上可嘗試關閉 TUN 代理後再試。",
-            en: "A local VPN/TUN adapter (%@) was also detected; try disabling TUN mode if connections fail."
+            zhHans: "检测到本机虚拟网卡（%@）。可在「网络与日志」中检查物理网卡直连设置。",
+            zhHant: "偵測到本機虛擬網卡（%@）。可在「網路與日誌」中檢查實體網卡直連設定。",
+            en: "A local VPN/TUN adapter (%@) was detected. Review direct P2P settings in Network & Logs."
         ),
         "diag.cat_path": Entry(zhHans: "连接通道", zhHant: "連線通道", en: "Connection Route"),
         "diag.cat_lag": Entry(zhHans: "卡顿与网速", zhHant: "卡頓與網速", en: "Lag & Bandwidth"),
@@ -1524,9 +1536,9 @@ enum L10n {
         ),
         "diag.path_relay_tun_title": Entry(zhHans: "走了中转服务器（检测到本机开启了代理/VPN）", zhHant: "走了中轉伺服器（偵測到本機開啟了代理/VPN）", en: "Routed via Relay (Local VPN / TUN Proxy Active)"),
         "diag.path_relay_tun_desc": Entry(
-            zhHans: "本机正在运行虚拟网卡代理（%@），很容易把点对点打洞流量拦掉导致被迫走中转变慢。建议关掉代理软件的 TUN 模式或把 OpenUU 加入直连白名单后再测。",
-            zhHant: "本機正在執行虛擬網卡代理（%@），很容易把點對點打洞流量攔掉導致被迫走中轉變慢。建議關掉代理軟體的 TUN 模式或把 OpenUU 加入直連白名單後再測。",
-            en: "An active virtual proxy adapter (%@) can block UDP hole-punching and force slower relay routing. Disable TUN mode or whitelist OpenUU for direct traffic."
+            zhHans: "本机虚拟网卡（%@）可能影响 UDP 打洞。可先在「网络与日志」中检查物理网卡直连设置，无需修改代理规则。",
+            zhHant: "本機虛擬網卡（%@）可能影響 UDP 打洞。可先在「網路與日誌」中檢查實體網卡直連設定，無需修改代理規則。",
+            en: "A local VPN/TUN adapter (%@) may affect UDP hole punching. Review direct P2P settings in Network & Logs before changing proxy rules."
         ),
         "diag.path_relay_title": Entry(zhHans: "当前走公共中转服务器（未能点对点直连）", zhHant: "目前走公共中轉伺服器（未能點對點直連）", en: "Routed via Public Encrypted Relay"),
         "diag.path_relay_desc": Entry(
@@ -1698,7 +1710,12 @@ enum L10n {
         "diag.router_ai_hint": Entry(zhHans: "复制后粘贴给 AI 智能体（如 ChatGPT、Claude、豆包、WorkBuddy 等），附上光猫/路由器型号或后台截图即可让它带你配置（桌面 Agent 也可直接协助排查网关与后台设置）", zhHant: "複製後貼給 AI 智能體（如 ChatGPT、Claude、豆包、WorkBuddy 等），附上光貓/路由器型號或後台截圖即可讓它帶你設定（桌面 Agent 也可直接協助排查閘道與後台設定）", en: "Paste into an AI Agent (ChatGPT, Claude, Doubao, WorkBuddy, etc.) with your modem/router model or admin screenshot — desktop agents can also inspect local gateway/UPnP state directly."),
         "diag.proxy_card_title": Entry(zhHans: "代理软件直连分流指南（避免劫持打洞与绕道海外）", zhHant: "代理軟體直連分流指南（避免劫持打洞與繞道海外）", en: "Proxy / VPN Direct-Routing Guide (Bypass TUN & Overseas Detours)"),
         "diag.proxy_detected_badge": Entry(zhHans: "检测到本机代理/TUN：%@", zhHant: "偵測到本機代理/TUN：%@", en: "Active Local Proxy/TUN: %@"),
-        "diag.proxy_card_desc": Entry(zhHans: "开着 Clash / Surge / Sing-box / v2rayN 时（尤其是 TUN 虚拟网卡模式），UDP 打洞容易被拦截，且我们的寻址与中转域名会被分流到海外节点白白绕一大圈。请把以下进程和域名加入「直连（DIRECT）」：", zhHant: "開著 Clash / Surge / Sing-box / v2rayN 時（尤其是 TUN 虛擬網卡模式），UDP 打洞容易被攔截，且我們的尋址與中轉網域會被分流到海外節點白白繞一大圈。請把以下處理程序和網域加入「直連（DIRECT）」：", en: "When running Clash / Mihomo / Surge / Sing-box / v2rayN (especially TUN mode), UDP hole-punching can be hijacked and OpenUU relay domains may detour through overseas nodes. Route these processes & domains via DIRECT:"),
+        "diag.review_direct_interface": Entry(zhHans: "查看物理网卡直连设置", zhHant: "查看實體網卡直連設定", en: "Review direct P2P settings"),
+        "diag.proxy_card_desc": Entry(
+            zhHans: "如果仍需手动分流，可参考下方规则，让 OpenUU 的寻址、打洞和中继流量走直连。",
+            zhHant: "如果仍需手動分流，可參考下方規則，讓 OpenUU 的尋址、打洞和中繼流量走直連。",
+            en: "If you still need manual proxy rules, use the example below to route OpenUU signaling, hole punching and relay traffic directly."
+        ),
         "diag.btn_copy_proxy_rules": Entry(zhHans: "复制直连规则片段", zhHant: "複製直連規則片段", en: "Copy Direct Rules"),
         "diag.btn_copy_proxy_ai": Entry(zhHans: "复制代理分流 AI 提示词", zhHant: "複製代理分流 AI 提示詞", en: "Copy Proxy AI Agent Prompt"),
         "diag.proxy_ai_hint": Entry(zhHans: "复制后粘贴给 AI 智能体（如 WorkBuddy、Claude、ChatGPT、豆包等）：本地桌面 Agent 可自动帮你定位并修改代理配置文件，对话式 AI 也会给出傻瓜式步骤与现成规则", zhHant: "複製後貼給 AI 智能體（如 WorkBuddy、Claude、ChatGPT、豆包等）：本機桌面 Agent 可自動幫你定位並修改代理設定檔，對話式 AI 也會給出步驟與現成規則", en: "Paste into an AI Agent (WorkBuddy, Claude, ChatGPT, Doubao, etc.): a desktop agent can automatically locate and update your proxy config file, or guide you step by step."),
