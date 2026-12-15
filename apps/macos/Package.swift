@@ -1,5 +1,10 @@
 // swift-tools-version: 6.0
 import PackageDescription
+import Foundation
+
+// Keep experimental Rust archives separate from the universal release library.
+let coreDir = ProcessInfo.processInfo.environment["OPENUU_TSNET_TRIPLE"]
+    .map { "../../target/\($0)/release" } ?? "../../target/release"
 
 let package = Package(
     name: "OpenUUMacOS",
@@ -19,7 +24,7 @@ let package = Package(
             dependencies: ["COpenUUCore"],
             path: "Sources/OpenUUApp",
             linkerSettings: [
-                .unsafeFlags(["-L../../target/release", "-lopenuu_core"]),
+                .unsafeFlags(["-L\(coreDir)", "-lopenuu_core"]),
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("VideoToolbox"),
                 .linkedFramework("CoreMedia"),

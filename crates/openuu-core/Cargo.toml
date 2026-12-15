@@ -43,3 +43,14 @@ rustls-platform-verifier = "0.7"
 [build-dependencies]
 prost-build = "0.13"
 protoc-bin-vendored = "3"
+
+[features]
+embedded-tsnet = []
+
+[[example]]
+name = "nat-peer"
+path = "../../tools/nat-lab/peer.rs"
+required-features = ["embedded-tsnet"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1", features = ["net"] }

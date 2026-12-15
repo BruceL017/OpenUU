@@ -230,6 +230,8 @@ struct SharedIrohState {
     host_leases: AtomicUsize,
     client_leases: AtomicUsize,
     runtime_refs: AtomicUsize,
+    #[cfg(feature = "embedded-tsnet")]
+    tsnet_warm: Mutex<Option<tokio::task::JoinHandle<std::io::Result<quinn::Endpoint>>>>,
     network_change: watch::Sender<Option<Instant>>,
 }
 
@@ -241,6 +243,8 @@ impl SharedIrohState {
             host_leases: AtomicUsize::new(0),
             client_leases: AtomicUsize::new(0),
             runtime_refs: AtomicUsize::new(0),
+            #[cfg(feature = "embedded-tsnet")]
+            tsnet_warm: Mutex::new(None),
             network_change: watch::channel(None).0,
         }
     }
@@ -439,6 +443,22 @@ fn shared_identity_and_discovery(
             .clone()
     };
     iroh_arc.runtime_refs.fetch_add(1, Ordering::SeqCst);
+
+    // Client-only devices must be able to finish enrollment even if Iroh
+    // wins the very first dial. Keep one non-listening endpoint per identity.
+    #[cfg(feature = "embedded-tsnet")]
+    if crate::tsnet::managed_url().is_some() {
+        if let (Some(rt), Some(dir), Ok(mut warm)) =
+            (shared_tokio_runtime(), crate::tsnet::state_dir(), iroh_arc.tsnet_warm.lock())
+        {
+            if warm.is_none() {
+                let id = id_arc.lock().unwrap().clone();
+                *warm = Some(rt.spawn(async move {
+                    crate::tsnet::bind(Some(&id), &dir, 0, None).await
+                }));
+            }
+        }
+    }
 
     Some((id_arc, disc_arc, iroh_arc))
 }
@@ -811,6 +831,9 @@ fn format_nine_digit_code(norm: &str) -> String {
 
 #[derive(Serialize)]
 struct IdentitySnapshotJson {
+    active_peer_id: Option<String>,
+    #[cfg(target_os = "macos")]
+    active_tail_ip: Option<String>,
     device_id: String,
     device_name: String,
     device_code: String,
@@ -1010,6 +1033,7 @@ enum ControlEventJson {
     RelayBudget(crate::transport::RelayBudget),
     LinkQuality {
         link_mode: String,
+        link_transport: crate::wan::LinkTransport,
         rtt_ms: u32,
         remote_addr: String,
         peer_os: String,
@@ -1349,6 +1373,7 @@ fn attach_session_callbacks(
         ctx,
         &ControlEventJson::LinkQuality {
             link_mode: initial_link.mode.as_str().to_string(),
+            link_transport: initial_link.link_transport,
             rtt_ms: initial_link.rtt_ms,
             remote_addr: initial_link.remote_addr.clone(),
             peer_os: peer_os_str.clone(),
@@ -1449,6 +1474,7 @@ fn attach_session_callbacks(
     let active_for_link = Arc::clone(&active_session);
     tokio::spawn(async move {
         let mut last_mode = initial_link.mode;
+        let mut last_transport = initial_link.link_transport;
         let mut last_rtt = initial_link.rtt_ms;
         let mut last_physical_lan = initial_link.physical_lan;
         let mut last_full_check = Instant::now();
@@ -1503,8 +1529,11 @@ fn attach_session_callbacks(
             }
             let migrated = cur.mode != last_mode;
             let rtt_diff = cur.rtt_ms.abs_diff(last_rtt);
-            if cur.mode != last_mode || cur.physical_lan != last_physical_lan || rtt_diff >= 8 {
+            if migrated || cur.link_transport != last_transport
+                || cur.physical_lan != last_physical_lan || rtt_diff >= 8
+            {
                 last_mode = cur.mode;
+                last_transport = cur.link_transport;
                 last_rtt = cur.rtt_ms;
                 last_physical_lan = cur.physical_lan;
                 emit_control_json(
@@ -1512,6 +1541,7 @@ fn attach_session_callbacks(
                     ctx,
                     &ControlEventJson::LinkQuality {
                         link_mode: cur.mode.as_str().to_string(),
+                        link_transport: cur.link_transport,
                         rtt_ms: cur.rtt_ms,
                         remote_addr: cur.remote_addr,
                         peer_os: peer_os_str.clone(),
@@ -1717,6 +1747,12 @@ pub unsafe extern "C" fn openuu_runtime_destroy(rt: *mut OpenUURuntime) {
         boxed.stop_host_wan_signal_and_release_lease();
         let prev_refs = boxed.shared_iroh.runtime_refs.fetch_sub(1, Ordering::SeqCst);
         if prev_refs <= 1 {
+            #[cfg(feature = "embedded-tsnet")]
+            if let Ok(mut warm) = boxed.shared_iroh.tsnet_warm.lock() {
+                if boxed.shared_iroh.runtime_refs.load(Ordering::SeqCst) == 0 {
+                    if let Some(handle) = warm.take() { handle.abort(); }
+                }
+            }
             let shared = Arc::clone(&boxed.shared_iroh);
             boxed.tokio_rt.spawn(async move {
                 close_shared_iroh_if_idle(&shared).await;
@@ -1748,7 +1784,16 @@ pub unsafe extern "C" fn openuu_get_identity_json(rt: *mut OpenUURuntime) -> *mu
     let mut trusted: Vec<TrustedPeer> = id.trusted_peers.values().cloned().collect();
     trusted.sort_by(|a, b| b.last_connected_ms.cmp(&a.last_connected_ms));
 
+    // Trust history is shared between concurrent sessions. Match the active
+    // transport instead of guessing from the most recently updated record.
+    let active = rt.active_session.current.lock().ok().and_then(|g| g.clone());
     let snap = IdentitySnapshotJson {
+        active_peer_id: active.as_ref().map(|s| s.peer_device_id.clone()),
+        #[cfg(target_os = "macos")]
+        active_tail_ip: active.and_then(|s| {
+            let ip = s.link_telemetry().remote_addr.parse::<SocketAddr>().ok()?.ip();
+            crate::tailscale::path(ip).map(|_| ip.to_string())
+        }),
         device_id: id.device_id.clone(),
         device_name: id.device_name.clone(),
         device_code: id.device_code.clone(),
@@ -2101,8 +2146,37 @@ pub unsafe extern "C" fn openuu_start_host(
     let pin_lan = pin.clone();
     let host_diag_lan = Arc::clone(&rt.host_diag_state);
     let lan_handshake_sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_HOST_HANDSHAKES));
+    #[cfg(feature = "embedded-tsnet")]
+    let ts_identity = id_snap.clone();
+    #[cfg(target_os = "macos")]
+    let plugin_identity = id_snap.clone();
     rt.tokio_rt.spawn(async move {
-        while let Some(incoming) = endpoint.accept().await {
+        // Enrollment runs concurrently with normal LAN acceptance. Both paths
+        // share the same handshake permits, pairing limiter and stop signal.
+        #[cfg(feature = "embedded-tsnet")]
+        let mut ts_host = crate::tsnet::Host::new(ts_identity, local_port);
+        #[cfg(target_os = "macos")]
+        let mut plugin_host = crate::tailscale::Host::new(plugin_identity, local_port);
+        loop {
+            #[cfg(any(target_os = "macos", feature = "embedded-tsnet"))]
+            let incoming = tokio::select! {
+                incoming = endpoint.accept() => incoming,
+                incoming = async {
+                    #[cfg(feature = "embedded-tsnet")]
+                    return ts_host.accept(|msg| emit_status(on_status, ctx, msg)).await;
+                    #[cfg(not(feature = "embedded-tsnet"))]
+                    std::future::pending::<quinn::Incoming>().await
+                } => Some(incoming),
+                incoming = async {
+                    #[cfg(target_os = "macos")]
+                    return plugin_host.accept().await;
+                    #[cfg(not(target_os = "macos"))]
+                    std::future::pending::<quinn::Incoming>().await
+                } => Some(incoming),
+            };
+            #[cfg(not(any(target_os = "macos", feature = "embedded-tsnet")))]
+            let incoming = endpoint.accept().await;
+            let Some(incoming) = incoming else { break };
             if !host_running_lan.load(Ordering::SeqCst) {
                 incoming.refuse();
                 break;
@@ -2910,6 +2984,38 @@ unsafe fn openuu_connect_smart_inner(
         };
 
         let cur_id = identity_arc.lock().unwrap().clone();
+        // Strict mode may look up a numeric code, but only the local tailnet
+        // supplies a dial address. Never send private names to public DNS.
+        #[cfg(target_os = "macos")]
+        let (raw_target, tail_route, tail_pin, tail_code) = {
+            let net = crate::tailscale::current();
+            let (host, _) = split_host_and_port(&raw_target, fallback_port);
+            let code = normalize_device_code(&raw_target);
+            if net.only && code.len() == 9 {
+                emit_step("Matching Tailscale device code");
+                let target = match net.resolve_code(&cur_id, &code, &pin_owned, fallback_port).await {
+                    Ok(target) => target,
+                    Err(reason) => {
+                        emit_step(&format!("connect failed: {reason}"));
+                        return;
+                    }
+                };
+                if !is_current() { return; }
+                (target.addr.to_string(), Some(net), Some(target.fingerprint.clone()), Some(target))
+            } else if net.only || net.address(&host).is_some() {
+                let Some((addr, pin)) = net.private_target(&cur_id, &raw_target, fallback_port) else {
+                    emit_step("connect failed: Tailscale peer unavailable");
+                    return;
+                };
+                (addr.to_string(), Some(net), pin, None)
+            } else {
+                (raw_target, None, None, None)
+            }
+        };
+        #[cfg(target_os = "macos")]
+        let tail_only = tail_route.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let (tail_only, tail_pin) = (false, None);
         let norm_code = normalize_device_code(&raw_target);
 
         // ====================================================================
@@ -2957,7 +3063,7 @@ unsafe fn openuu_connect_smart_inner(
             }
             Some(matched)
         });
-        if let Some(peer) = lan_peer {
+        if let Some(peer) = lan_peer.filter(|_| !tail_only) {
             let expected_fp = predecoded_ticket
                 .as_ref()
                 .map(|t| t.cert_fingerprint.clone())
@@ -3044,7 +3150,7 @@ unsafe fn openuu_connect_smart_inner(
         // so cold-start STUN + socket binding overlaps with signaling (~0.5–1.5s faster).
         // ====================================================================
         let has_warm_ep = shared_iroh.has_live_endpoint();
-        if !has_warm_ep && shared_iroh.host_leases.load(Ordering::SeqCst) == 0 {
+        if !tail_only && !has_warm_ep && shared_iroh.host_leases.load(Ordering::SeqCst) == 0 {
             let id_prewarm = Arc::clone(&identity_arc);
             let shared_prewarm = Arc::clone(&shared_iroh);
             tokio::spawn(async move {
@@ -3285,26 +3391,53 @@ unsafe fn openuu_connect_smart_inner(
             match resolve_host_socket_addr(&host_part, port_part).await {
                 Ok(addr) => {
                     emit_step(&format!("正在向 {addr} 发起 QUIC 加密握手与身份验证..."));
-                    match connect_to_host_pinned(&cur_id, addr, &pin_owned, None).await {
+                    let connect = async {
+                        #[cfg(target_os = "macos")]
+                        if let Some(route) = tail_route {
+                            let endpoint = route.endpoint(addr.ip()).await?;
+                            return crate::transport::dial_quinn(addr, tail_pin, Some(&cur_id), Some(endpoint))
+                                .await?.handshake(&cur_id, &pin_owned).await;
+                        }
+                        connect_to_host_pinned(&cur_id, addr, &pin_owned, tail_pin).await
+                    };
+                    match connect.await {
                         Ok((session, channels, ack, cert_fp, verified_pk)) => {
                             if !is_current() {
                                 session.close();
                                 return;
                             }
+                            #[cfg(target_os = "macos")]
+                            if let Some(target) = &tail_code {
+                                if ack.device_id != target.device_id
+                                    || (!target.endpoint_id.is_empty()
+                                        && verified_pk.as_deref() != Some(&target.endpoint_id))
+                                {
+                                    session.close();
+                                    emit_step("connect failed: Tailscale device identity mismatch");
+                                    return;
+                                }
+                            }
                             if let Ok(mut guard) = identity_arc.lock() {
+                                let old = guard.trusted_peers.get(&ack.device_id).cloned();
+                                #[cfg(target_os = "macos")]
+                                let code_and_ticket = tail_code.map(|t| (t.code, t.ticket));
+                                #[cfg(not(target_os = "macos"))]
+                                let code_and_ticket: Option<(String, Option<String>)> = None;
+                                let (device_code, ticket) = code_and_ticket.unwrap_or_default();
                                 let _ = guard.trust_peer(TrustedPeer {
                                     device_id: ack.device_id.clone(),
                                     device_name: ack.device_name.clone(),
                                     cert_fingerprint: cert_fp.unwrap_or_default(),
                                     endpoint_id: verified_pk.unwrap_or_default(),
-                                    device_code: String::new(),
+                                    device_code,
                                     last_relay_url: String::new(),
-                                    last_ticket: format!("{host_part}:{port_part}"),
+                                    last_ticket: ticket.or_else(|| old.filter(|p| tail_only && p.last_ticket.starts_with(TICKET_PREFIX))
+                                        .map(|p| p.last_ticket)).unwrap_or_else(|| format!("{host_part}:{port_part}")),
                                     last_connected_ms: now_epoch_ms(),
                                     allow_inbound: false,
                                 });
                             }
-                            let conn_msg = format!("connected to host: {}", ack.device_name);
+                            let conn_msg = format!("connected to host: {}{}", ack.device_name, if tail_only { " (Tailscale)" } else { "" });
                             attach_session_callbacks(
                                 session,
                                 channels,
@@ -3484,6 +3617,61 @@ unsafe fn openuu_connect_smart_inner(
             });
         }
 
+        // System and plugin routes share the ticket's pinned QUIC handshake.
+        // A peer name is a routing hint only. No password goes to a losing path.
+        #[cfg(target_os = "macos")]
+        if let Some(t) = resolved_ticket.as_ref() {
+            let route = crate::tailscale::current();
+            if let Some(addr) = route.candidate(t) {
+                let fp = cur_id.trusted_peers.get(&t.device_id)
+                    .map(|p| p.cert_fingerprint.clone()).filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| t.cert_fingerprint.clone());
+                if fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    race_set.spawn(async move {
+                        let dial = async {
+                            let endpoint = route.endpoint(addr.ip()).await?;
+                            crate::transport::dial_quinn(addr, Some(fp), None, Some(endpoint)).await
+                        };
+                        match tokio::time::timeout(Duration::from_secs(8), dial).await {
+                            Ok(Ok(transport)) => DialRaceOutcome::DirectReady { is_lan: false, transport },
+                            Ok(Err(e)) => DialRaceOutcome::DirectFailed(e),
+                            Err(_) => DialRaceOutcome::DirectFailed(crate::error::OpenUUError::Wan(
+                                "Tailscale timeout".into(),
+                            )),
+                        }
+                    });
+                }
+            }
+        }
+
+        // Resolve only from the private tsnet peer map. Never put overlay IPs
+        // into public tickets. A losing dial never gets the pairing PIN.
+        #[cfg(feature = "embedded-tsnet")]
+        if let Some(ticket) = resolved_ticket.as_ref().filter(|t| {
+            crate::tsnet::managed_url().is_some() && t.lan_quic_port != 0
+                && !t.cert_fingerprint.is_empty()
+        }) {
+            let remote = ticket.endpoint_id.clone();
+            let port = ticket.lan_quic_port;
+            let fp = cur_id.trusted_peers.get(&ticket.device_id)
+                .map(|p| p.cert_fingerprint.clone()).filter(|s| !s.is_empty())
+                .unwrap_or_else(|| ticket.cert_fingerprint.clone());
+            let identity = cur_id.clone();
+            race_set.spawn(async move {
+                let dial = crate::transport::dial_tsnet_peer(&identity, &remote, port, fp);
+                // First enrollment and netmap propagation can take several seconds.
+                // A ready Iroh or LAN connection still wins immediately.
+                let budget = first_dial_timeout.min(Duration::from_secs(12));
+                match tokio::time::timeout(budget, dial).await {
+                    Ok(Ok(transport)) => DialRaceOutcome::DirectReady { is_lan: false, transport },
+                    Ok(Err(e)) => DialRaceOutcome::DirectFailed(e),
+                    Err(_) => DialRaceOutcome::DirectFailed(crate::error::OpenUUError::Wan(
+                        "Headscale timeout".into(),
+                    )),
+                }
+            });
+        }
+
         // Launch Iroh (concurrent P2P hole-punching + Relay) in the same JoinSet
         {
             let has_lan_headstart = same_subnet_lan_sa.is_some();
@@ -3624,7 +3812,16 @@ unsafe fn openuu_connect_smart_inner(
                                 });
                             }
                         }
-                        let conn_msg = if is_lan {
+                        #[cfg(feature = "embedded-tsnet")]
+                        let overlay = link.remote_addr.parse::<SocketAddr>().is_ok_and(|a| crate::tsnet::is_overlay(a.ip()));
+                        #[cfg(not(feature = "embedded-tsnet"))]
+                        let overlay = false;
+                        #[cfg(target_os = "macos")]
+                        let overlay = overlay || link.remote_addr.parse::<SocketAddr>()
+                            .is_ok_and(|a| crate::tailscale::path(a.ip()).is_some());
+                        let conn_msg = if overlay {
+                            format!("connected to host: {} (Tailscale {}ms)", ack.device_name, link.rtt_ms)
+                        } else if is_lan {
                             format!("connected to host: {} (局域网直连)", ack.device_name)
                         } else {
                             format!(
@@ -3892,7 +4089,7 @@ unsafe fn openuu_connect_smart_inner(
     0
 }
 
-fn split_host_and_port(raw: &str, default_port: u16) -> (String, u16) {
+pub(crate) fn split_host_and_port(raw: &str, default_port: u16) -> (String, u16) {
     let trimmed = raw.trim();
     // Bracketed IPv6: `[240e:...]:39481` or `[240e:...]`
     if let Some(rest) = trimmed.strip_prefix('[') {
@@ -6028,6 +6225,193 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base_tmp);
+    }
+
+    #[cfg(feature = "embedded-tsnet")]
+    #[test]
+    #[ignore = "requires scripts/test-tsnet.sh with local control and DERP"]
+    fn embedded_tsnet_quic_ffi() {
+        // Two processes exercise the exact start_host/connect_smart entry points
+        // used by Swift. An ephemeral listen port skips public WAN registration.
+        let root = crate::tsnet::state_dir().unwrap();
+        let dir = CString::new(root.join("identity").to_str().unwrap()).unwrap();
+        let (tx, rx) = TestCallback::channel::<String>();
+        let wait_for = |prefix: &str| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let msg = rx.recv_timeout(left).expect("missing OpenUU callback");
+                if msg.starts_with(prefix) {
+                    break msg;
+                }
+                assert!(!msg.contains("tsnet unavailable") && !msg.contains("connect failed"), "{msg}");
+            }
+        };
+        unsafe {
+            let rt = openuu_runtime_create_with_dir(c"tsnet-test".as_ptr(), dir.as_ptr());
+            assert!(!rt.is_null());
+            if let Ok(address) = std::env::var("OPENUU_TEST_ADDRESS") {
+                let address = CString::new(address).unwrap();
+                assert_eq!(openuu_connect_smart(
+                    rt, address.as_ptr(), 0, c"123456".as_ptr(), None, None,
+                    Some(test_status_cb), tx.as_ptr(),
+                ), 0);
+                wait_for("connected to host:");
+                assert_eq!(openuu_send_mouse_event(rt, 777, 123.5, 456.25, 1, 0, 1, 0), 0);
+                wait_for("disconnected from host");
+            } else {
+                let mut pin = [0 as c_char; 16];
+                pin[..6].copy_from_slice(&b"123456".map(|b| b as c_char));
+                let port = openuu_start_host(
+                    rt, 0, pin.as_mut_ptr(), pin.len(), Some(test_ctrl_cb),
+                    None, Some(test_status_cb), tx.as_ptr(),
+                );
+                assert_ne!(port, 0);
+                let ready = wait_for("OpenUU tsnet: ");
+                let addr: SocketAddr = ready.trim_start_matches("OpenUU tsnet: ").parse().unwrap();
+                assert!(crate::tsnet::tail_ip(addr.ip()));
+                assert_eq!(addr.port(), port);
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--ignored", "--nocapture", "embedded_tsnet_quic_ffi"])
+                    .env("OPENUU_TEST_ADDRESS", addr.to_string())
+                    .env("OPENUU_TSNET_DIR", root.with_file_name("ffi-peer"))
+                    .spawn().unwrap();
+                let msg = wait_for("{\"type\":\"mouse\"");
+                assert!(msg.contains("\"window_id\":777"));
+                openuu_stop_host(rt);
+                assert!(child.wait().unwrap().success());
+            }
+            openuu_runtime_destroy(rt);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires scripts/test-tailscale-plugin.sh"]
+    fn plugin_tsnet_quic_ffi() {
+        use crate::tailscale::openuu_set_tailscale_json;
+        let root = std::env::var("OU_TEST_ROOT").unwrap();
+        let client = std::env::var("OU_TEST_HOST").ok();
+        let role = if client.is_some() { "client" } else { "host" };
+        let dir = CString::new(format!("{root}/identity-{role}")).unwrap();
+        let (tx, rx) = TestCallback::channel::<String>();
+        let wait = |prefix: &str| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(18);
+            loop {
+                let msg = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).unwrap();
+                if msg.starts_with(prefix) { return msg; }
+                assert!(!msg.contains("connect failed"), "{msg}");
+            }
+        };
+        unsafe {
+            let rt = openuu_runtime_create_with_dir(c"Plugin".as_ptr(), dir.as_ptr());
+            assert!(!rt.is_null());
+            if let Some(addr) = client {
+                let addr: SocketAddr = addr.parse().unwrap();
+                // The coordinator supplies identity, never a usable public route.
+                // Only the plugin's actual peer table contains the host IP.
+                let code = std::env::var("OU_TEST_CODE").unwrap();
+                let node = std::env::var("OU_TEST_NODE").unwrap();
+                (*rt).identity.lock().unwrap().wan_config.coord_url = std::env::var("OU_TEST_COORD").unwrap();
+                let mut cfg = serde_json::json!({
+                    "only": true, "plugin":true, "socket":format!("{root}/client"),
+                    "peers":[{"name":node,"ip":addr.ip().to_string()}]
+                });
+                let publish = |cfg: &serde_json::Value| {
+                    let data = CString::new(cfg.to_string()).unwrap();
+                    assert_eq!(openuu_set_tailscale_json(data.as_ptr()), 0);
+                };
+                publish(&cfg);
+                let connect = |host: &CStr, pin: &CStr| {
+                    // The actual port must come from the signed-in host ticket.
+                    assert_eq!(openuu_connect_smart(rt, host.as_ptr(), 1, pin.as_ptr(),
+                        Some(test_ctrl_cb), None, Some(test_status_cb), tx.as_ptr()), 0);
+                };
+                connect(c"127.0.0.1", c"123456");
+                wait("connect failed: Tailscale peer unavailable");
+                let formatted = CString::new(format_nine_digit_code(&code)).unwrap();
+                connect(&formatted, c"wrong");
+                wait(&format!("connect failed: {UNIFIED_AUTH_OR_CODE_ERR}"));
+                connect(&formatted, c"123456");
+                assert!(wait("connected to host:").ends_with("(Tailscale)"));
+                // Drive provider snapshots on the same live QUIC session. Pending
+                // and relay share a quality tier but must trigger distinct UI events.
+                let expect_link = |transport: &str, mode: &str| {
+                    loop {
+                        let msg = wait(r#"{"type":"link_quality""#);
+                        let event: serde_json::Value = serde_json::from_str(&msg).unwrap();
+                        if event["link_transport"] == transport && event["link_mode"] == mode {
+                            break;
+                        }
+                    }
+                };
+                expect_link("tailscale_pending", "wan_relay");
+                cfg["peers"][0]["active"] = true.into();
+                publish(&cfg);
+                expect_link("tailscale", "wan_relay");
+                cfg["peers"][0]["direct"] = true.into();
+                publish(&cfg);
+                expect_link("tailscale", "wan_direct");
+                cfg["peers"][0]["direct"] = false.into();
+                publish(&cfg);
+                expect_link("tailscale", "wan_relay");
+                let snap = CString::from_raw(openuu_get_identity_json(rt));
+                let value: serde_json::Value = serde_json::from_slice(snap.as_bytes()).unwrap();
+                assert_eq!(value["trusted_peers"][0]["device_code"], code);
+                let mut id = (*rt).snapshot_identity();
+                let net = crate::tailscale::current();
+                // No coordinator, PIN or manual binding is needed to match a known peer.
+                id.wan_config.coord_url.clear();
+                let cached = (*rt).tokio_rt.block_on(net.resolve_code(&id, &code, "", 39481)).unwrap();
+                assert_eq!(cached.addr, addr);
+                assert!(cached.ticket.is_none());
+                assert_eq!(value["active_tail_ip"], addr.ip().to_string());
+                assert_eq!(value["active_peer_id"], value["trusted_peers"][0]["device_id"]);
+                assert_eq!(openuu_send_mouse_event(rt, 777, 3.0, 4.0, 1, 0, 1, 0), 0);
+                wait("disconnected from host");
+            } else {
+                (*rt).identity.lock().unwrap().wan_config.coord_url.clear();
+                let mut pin = [0 as c_char; 16];
+                pin[..6].copy_from_slice(&b"123456".map(|b| b as c_char));
+                let port = openuu_start_host(rt, 0, pin.as_mut_ptr(), pin.len(),
+                    Some(test_ctrl_cb), None, Some(test_status_cb), tx.as_ptr());
+                assert_ne!(port, 0);
+                let ip = (*rt).tokio_rt.block_on(async {
+                    crate::tailscale::bind(&format!("{root}/host"),0,None).await.unwrap().local_addr().unwrap().ip()
+                });
+                // Activate the plugin AFTER hosting has already started.
+                let cfg = serde_json::json!({"plugin":true,"socket":format!("{root}/host")});
+                let cfg = CString::new(cfg.to_string()).unwrap();
+                assert_eq!(openuu_set_tailscale_json(cfg.as_ptr()), 0);
+                let id = (*rt).snapshot_identity();
+                let ticket = OpenUUTicket {
+                    v: 1, endpoint_id: id.endpoint_id_str(), device_id: id.device_id.clone(),
+                    device_name: id.device_name.clone(), device_code: id.device_code.clone(),
+                    cert_fingerprint: id.cert_fingerprint.clone(),
+                    direct_addrs: vec!["192.0.2.1:1".parse().unwrap()],
+                    relay_urls: vec!["https://invalid.invalid".into()], lan_quic_port: port,
+                };
+                let coord = std::env::var("OU_TEST_COORD").unwrap();
+                assert!(coord.starts_with("http://127.0.0.1:"));
+                let registered = (*rt).tokio_rt.block_on(coord_register_heartbeat(
+                    &coord, false, &id, &ticket.encode().unwrap(), Some("123456"),
+                )).unwrap();
+                assert!(registered.ok);
+                assert_eq!(registered.assigned_code, id.device_code);
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--ignored", "--nocapture", "plugin_tsnet_quic_ffi"])
+                    .env("OU_TEST_CODE", &id.device_code)
+                    .env("OU_TEST_NODE", format!("ou-{}", &ticket.endpoint_id[..32]))
+                    .env("OU_TEST_HOST", format!("{ip}:{port}"))
+                    .spawn().unwrap();
+                let msg = wait("{\"type\":\"mouse\"");
+                assert!(msg.contains("\"window_id\":777"));
+                openuu_stop_host(rt);
+                assert!(child.wait().unwrap().success());
+            }
+            openuu_runtime_destroy(rt);
+            assert_eq!(openuu_set_tailscale_json(c"{}".as_ptr()),0);
+        }
     }
 
     #[test]

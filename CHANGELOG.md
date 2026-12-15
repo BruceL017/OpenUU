@@ -4,6 +4,152 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.0-exp.9] - 2026-12-15
+
+### English
+
+OpenUU v0.12.0-exp.9 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- **macOS now shows the path and latency for each session.** The device list, workspace and host status distinguish Tailscale Direct, Iroh Direct, Tailscale Relay and OpenUU Relay. Green means direct, orange means relayed. Link Check shows the path sampled during the test.
+- The labels follow path changes automatically. While waiting for Tailscale to report a path, the app shows “Tailscale · Checking”. LAN and ordinary QUIC connections keep their existing labels.
+- This release includes the exp.8 Original quality improvements for relayed desktops. Existing Tailscale plugins and 9-digit device codes still work. Update the Mac where you want to see the labels.
+- End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android keeps build 1200. iOS and HarmonyOS require signing. Verify downloads with SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.9 为自愿试用的 Beta 版，稳定通道仍为 v0.11.0。
+
+- **macOS 现在按会话显示连接路径和延迟。** 设备列表、并行操控工作台和被控端状态会区分「Tailscale 直连」「Iroh 直连」「Tailscale 中继」和「OpenUU 中继」。绿色表示直连，橙色表示中继。链路检测显示检测时采样的路径。
+- 路径变化时标签自动更新。等待 Tailscale 节点上报路径时显示「Tailscale 确认中」。局域网和普通 QUIC 连接沿用原来的标签。
+- 保留 exp.8 的中继桌面原画优化。已安装的 Tailscale 插件和 9 位设备码可以继续使用。在哪台 Mac 上查看新标签，就更新那台 Mac。
+- 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号仍为 1200。iOS 和鸿蒙需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
+## [v0.12.0-exp.8] - 2026-12-14
+
+### English
+
+OpenUU v0.12.0-exp.8 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- **Update the host and select Original on the controller.** The controller can stay on exp.7. For a single relayed desktop, macOS and Windows hosts again use the v0.10.3 resolution and bitrate ramp. A Retina desktop can reach 2560 × 1440 from the first frame. A native 1080p source stays at 1080p.
+- The bitrate ceiling starts at 1.2 Mbps, rises to 2.6 Mbps after 1.5 seconds and reaches 4.9 Mbps after 3.5 seconds. Actual bitrate depends on the source, device and viewer limits. A quiet desktop can progress through all three stages. On macOS a still picture can get an extra refinement frame at each increase.
+- High latency or a low bandwidth estimate alone no longer reduces Original resolution. Dropped frames, sender stalls or sustained forward queueing can temporarily reduce quality. The host resumes the ramp once delivery recovers. A larger first frame can take longer to arrive, and severe congestion can still cause stalls. Multiple active windows share bandwidth. Auto and Locked Original retain their own policies.
+- End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android keeps build 1200. iOS and HarmonyOS require signing. Verify downloads with SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.8 为自愿试用的 Beta 版，稳定通道仍为 v0.11.0。
+
+- **更新被控端，在控制端选择「原画」。** 控制端可以继续使用 exp.7。单路中继桌面恢复了 0.10.3 的原画分辨率和码率爬升策略，适用于 macOS 和 Windows 被控端。Retina 桌面从首帧起即可达到 2560 × 1440，原生 1080p 画面保持 1080p。
+- 码率上限从 1.2 Mbps 起步，1.5 秒后升至 2.6 Mbps，3.5 秒后升至 4.9 Mbps。实际码率取决于画面内容、设备和控制端设置。桌面变化很少时也会正常升档，macOS 每次升档后还可为静止画面补发一帧。
+- 高延迟或带宽估值偏低不会单独触发原画降分辨率。丢帧、发送阻塞或视频持续积压时会暂时退让，传输稳定后恢复爬升。首帧较大时等待时间可能变长，严重拥塞时仍可能卡顿。多窗口共享带宽，「自动」和「锁原画」沿用各自的策略。
+- 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号仍为 1200。iOS 和鸿蒙需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
+## [v0.12.0-exp.7] - 2026-12-14
+
+### English
+
+OpenUU v0.12.0-exp.7 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- **Update the host first** to improve blurry text on relayed sessions. The controller can stay on exp.6. Select **Original** on the controller for sharper text.
+- On a single relayed stream, Original starts with a long edge of up to 1920 pixels and Auto up to 1280. A long handshake alone no longer forces a low-resolution first frame. Actual dimensions depend on the source and device limits.
+- macOS and Windows hosts reduce frame rate to preserve desktop detail at limited bitrates. macOS can send a refinement frame after scrolling stops. Steady delivery helps a quiet desktop regain resolution after congestion.
+- A larger first frame can take longer to appear. Sustained congestion can still lower resolution or cause dropped frames. In a local 5 Mbps relay test with 269 ms of added round-trip delay, a low-motion 1080p desktop stayed at 1080p for 16 seconds. The first synthetic frame took about 1 second to arrive, up from 0.3 seconds in exp.6. Real networks may differ.
+- End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android keeps build 1200. iOS and HarmonyOS require signing. Verify downloads with SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.7 为自愿试用的 Beta 版，稳定通道仍为 v0.11.0。
+
+- 中继连接下文字模糊时，**请优先更新被控端**。控制端可以继续使用 exp.6，选择「原画」可优先保留文字细节。
+- 单路中继起步时，「原画」长边最高 1920 像素，「自动」最高 1280 像素。握手耗时较长不会单独触发首帧降分辨率。实际尺寸受源画面和设备限制。
+- 码率有限时，macOS 和 Windows 被控端会降低帧率，优先保留桌面细节。macOS 在滚动停止后可以补发一帧。网络拥塞缓解后，即使桌面变化很少，持续稳定的收帧回执也能帮助恢复分辨率。
+- 首帧数据量增大，等待时间可能变长。持续拥塞时仍可能降分辨率或丢帧。本地中继模拟测试设为 5 Mbps，额外增加 269 毫秒往返延迟，低变化的 1080p 桌面在 16 秒内一直保持 1080p。合成首帧送达时间从 exp.6 的约 0.3 秒增至约 1 秒。实际网络体验可能不同。
+- 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号仍为 1200。iOS 和鸿蒙需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
+## [v0.12.0-exp.6] - 2026-12-14
+
+### English
+
+OpenUU v0.12.0-exp.6 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- **macOS now matches a 9-digit OpenUU code to a Tailscale device automatically.** Sign both devices into the same tailnet, enable hosting on the remote Mac, and select **Use only Tailscale for new remote sessions** on the controller. Enter the usual code and access password. No manual peer selection is needed when there is a unique match.
+- OpenUU checks local trust first. When needed, it uses the configured coordination service to look up the host identity. The first lookup sends the code and a password proof. The app verifies the certificate fingerprint before sending the password. Control, video and audio stay on Tailscale, which may use its own relay. There is no LAN or Iroh fallback in this mode.
+- The app checks saved bindings, plugin node names and system hostnames. If the host is missing or ambiguous, check device visibility or use its Tailscale IP. This update keeps the exp.5 desktop P2P and relay recovery changes, installed plugins and node data.
+- End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android keeps build 1200. iOS and HarmonyOS require signing. Verify downloads with SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.6 为自愿试用的 Beta 版，稳定通道仍为 v0.11.0。
+
+- **macOS 支持用 9 位 OpenUU 设备码自动匹配 Tailscale 设备**。两端登录同一 Tailscale 网络，被控 Mac 开启被控服务。控制端勾选「新建远控连接仅用 Tailscale」，输入平时的设备码和访问密码。能唯一匹配时无需手动选设备。
+- 优先使用本地信任记录，必要时通过已配置的寻址服务查询设备身份。首次查号发送设备码和密码校验值，连接时先核对主机证书指纹再发送访问密码。远控和音视频只走 Tailscale，可能经过 Tailscale 自身的中继，不会回退到局域网或 Iroh。
+- 依次匹配已关联节点、插件节点名和系统主机名。找不到设备或存在多个匹配时，请检查设备可见性，或直接输入被控端的 Tailscale IP。保留 exp.5 的桌面端物理网卡直连和中继重连优化，沿用已安装的插件和节点数据。
+- 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号仍为 1200。iOS 和鸿蒙需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
+## [v0.12.0-exp.5] - 2026-12-14
+
+### English
+
+OpenUU v0.12.0-exp.5 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- **macOS and Windows** now offer **Network & Logs → Allow direct P2P over physical adapters**. The setting defaults to off. Save and restart OpenUU, including the Windows background service if enabled. If your VPN must carry all traffic, leave it off. STUN providers and remote peers may see your real public IP when it is on.
+- **Native IPv4 connections** can try up to three physical addresses. OpenUU checks the STUN reply, reuses the same local IP and UDP port for QUIC, and falls back to system routing if probing or binding fails. If Cloudflare’s STUN name resolves to a Fake-IP, the option can query that name over Cloudflare DNS over HTTPS. Proxy and router settings stay unchanged. A forced tunnel or upstream NAT can still prevent direct connections.
+- **Reconnecting after a relay-only session** prompts a fresh mapping check on the next idle controller dial. A listening host refreshes in place to keep existing sessions connected. If the selected adapter disappears, restart host mode when sessions have ended to select another one.
+- The macOS Tailscale plugin and login fix from exp.4 are included. Installed plugins and node data are preserved. If an older Beta cannot download its plugin, update OpenUU first.
+- End active sessions before updating. The macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android retains build 1200. iOS and HarmonyOS require signing. Check downloads against SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.5 为自愿试用的 Beta 版，稳定通道仍为 v0.11.0。
+
+- **macOS 和 Windows** 新增「网络与日志 → 允许 P2P 通过物理网卡直连」，默认关闭。保存后重启 OpenUU，Windows 如启用了后台服务也请一并重启。开启后，STUN 服务和对端可能看到真实公网 IP。需要所有流量经过 VPN 时请保持关闭。
+- **原生 IPv4 连接**最多尝试三个物理网卡地址。OpenUU 校验 STUN 回包后，用同一个本地 IP 和 UDP 端口建立 QUIC 连接。探测或绑定失败时自动回到系统路由。开启后，若 Cloudflare 的 STUN 域名返回 Fake-IP，可通过 Cloudflare 加密 DNS 查询该域名。OpenUU 不修改代理或路由器设置。强制隧道或上游 NAT 仍可能阻止直连。
+- **全程走中继的会话结束后**，空闲控制端下次连接会重新探测映射。正在监听的被控端会原地刷新网络信息，保留其他会话。若原网卡失效，请在会话结束后重启被控模式，重新选卡。
+- 保留 exp.4 的 macOS Tailscale 独立插件和登录修复，已装插件和节点数据继续保留。旧版 Beta 如无法下载插件，请先更新 OpenUU。
+- 更新前请结束活动会话。macOS 应用及插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号仍为 1200。iOS 和鸿蒙需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
+## [v0.12.0-exp.4] - 2026-12-14
+
+### English
+
+OpenUU v0.12.0-exp.4 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- **macOS Tailscale sign-in.** In Settings → Tailscale → Plugin, you can click **Sign in to Tailscale** while the plugin is still requesting its link. The browser opens once the app verifies the link. Leaving settings cancels a pending browser launch.
+- If no link arrives within 15 seconds, **Retry** restarts the plugin. Invalid links are blocked. The app also reports browser launch failures. Network access to the official Tailscale service is still required.
+- The plugin is identical to exp.3 on both Apple Silicon and Intel. Existing installations keep their plugin and node data. You do not need to update the system Tailscale client to use Plugin mode. Other platforms have no new Tailscale features in this build.
+- End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android keeps build 1200. iOS and HarmonyOS require signing. Verify downloads with SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.4 为自愿试用的 Beta 版，稳定通道仍为 v0.11.0。
+
+- **修复 macOS 独立插件等待登录时没有按钮的问题**。在「设置 → Tailscale → 独立插件」中，获取链接期间即可点「登录 Tailscale」。应用收到并验证链接后会打开浏览器，离开设置页会取消待执行的浏览器打开操作。
+- 15 秒内未收到链接时，可点「重试」重新启动插件。应用会拦截未通过验证的链接，浏览器打开失败时也会显示提示。登录仍需能够访问 Tailscale 官方服务。
+- Apple Silicon 和 Intel 插件均与 exp.3 完全一致。更新后保留已装插件和节点数据，无需升级系统 Tailscale 客户端即可使用独立插件。本次其他平台未新增 Tailscale 功能。
+- 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号仍为 1200。iOS 和鸿蒙需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
+## [v0.12.0-exp.3] - 2026-12-14
+
+### English
+
+OpenUU v0.12.0-exp.3 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- **Optional Tailscale for macOS.** LAN and Iroh remain the defaults. In Settings → Tailscale, select **System client** to reuse an existing login. Alternatively, choose **Download and install**, select **Plugin** and sign in on the official Tailscale site to add a separate node. No self-hosted server is required. For offline installation, select the matching `OpenUU-v0.12.0-exp.3-Tailscale-arm64` or `-x86_64` file in the app.
+- Select a peer on the home screen or enter its tailnet IPv4 address or MagicDNS name. Enable OpenUU hosting on the remote Mac, allow UDP 39481 by default and use the usual OpenUU password. **Tailscale only** restricts new outbound sessions. LAN and Iroh listeners remain available on the host.
+- The native core excludes shared addresses in 100.64.0.0/10 from public candidates. Other platforms, including mobile, do not include the Tailscale settings or plugin.
+- Local tests covered control and video with two plugin processes. We retrieved an official login URL. An authenticated cross-network session on the official service and any improvement in direct connection rates remain unverified.
+- End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android keeps build 1200. iOS and HarmonyOS require signing. Verify downloads with SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.3 为自愿试用的 Beta 版，稳定通道仍为 v0.11.0。
+
+- **macOS 可选接入 Tailscale**。默认仍使用局域网和 Iroh。在「设置 → Tailscale」中选择「系统客户端」可复用本机登录状态。也可以点「下载并安装」，选择「独立插件」，在 Tailscale 官网登录并授权独立节点，无需自建服务器。离线安装时，在应用内选择对应架构的 `OpenUU-v0.12.0-exp.3-Tailscale-arm64` 或 `-x86_64` 文件。
+- 在首页选择设备，或输入私网 IPv4 地址或 MagicDNS 名称。被控 Mac 需开启 OpenUU 被控服务，放行默认 UDP 端口 39481，连接时使用原有 OpenUU 访问密码。「仅用 Tailscale」只限制新建的出站远控连接，被控端仍保留局域网和 Iroh 监听。
+- 原生核心会从公网候选地址中排除 100.64.0.0/10 共享地址段。移动端等其他平台暂未提供 Tailscale 设置和插件。
+- 本地双插件进程已验证控制和视频传输，也已取得官方登录链接。尚未通过官方账号完成跨网实测，无法确认直连成功率是否提升。
+- 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号仍为 1200。iOS 和鸿蒙需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
 ## [v0.12.0-exp.2] - 2026-12-14
 
 ### English

@@ -1,0 +1,37 @@
+server_url: https://hs.openuu.test
+listen_addr: 0.0.0.0:443
+metrics_listen_addr: 127.0.0.1:9090
+grpc_listen_addr: 127.0.0.1:50443
+noise:
+  private_key_path: /state/noise.key
+prefixes:
+  v4: 100.64.0.0/10
+  v6: fd7a:115c:a1e0::/48
+  allocation: sequential
+derp:
+  server:
+    enabled: true
+    region_id: 999
+    region_code: lab
+    region_name: OpenUU Lab
+    verify_clients: true
+    stun_listen_addr: 0.0.0.0:3478
+    private_key_path: /state/derp.key
+    automatically_add_embedded_derp_region: true
+    ipv4: 192.0.0.10
+  urls: []
+  paths: []
+  auto_update_enabled: false
+disable_check_updates: true
+database:
+  type: sqlite
+  sqlite:
+    path: /state/headscale.db
+tls_cert_path: /state/hs.crt
+tls_key_path: /state/hs.key
+dns:
+  magic_dns: false
+  override_local_dns: false
+unix_socket: /state/hs.sock
+logtail:
+  enabled: false

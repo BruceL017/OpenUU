@@ -38,10 +38,9 @@ final class RemotePeerSession: ObservableObject, Identifiable {
     @Published var port: UInt16
     @Published var phase: RemoteSessionPhase = .idle
     @Published var connectingStartedAt: Date?
-    @Published var linkBadge: String = ""
+    @Published private(set) var link: SessionLink?
+    var linkBadge: String { link?.badge ?? (phase.isConnecting ? L10n.t("status.handshaking") : "") }
     @Published var statusMessage: String = L10n.t("status.disconnected")
-    private var lastLinkTier: StreamNetworkTier?
-    private var lastLinkRTT: UInt32 = 0
     @Published var remoteHostName: String = ""
     @Published var remotePeerOS: String = ""
     @Published var hostScreenPower = HostScreenPowerSnapshot()
@@ -178,6 +177,8 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         }
     }
 
+    private(set) var connectedTailIP: String?
+
     private func setupBridgeCallbacks() {
         bridge.onStatus = { [weak self] msg in
             Task { @MainActor [weak self] in
@@ -201,7 +202,9 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                         hevcUnsupported: false
                     )
                     self.bridge.requestAppList()
-                    let remoteDevID = self.bridge.getIdentitySnapshot()?.trusted_peers.first?.device_id ?? ""
+                    let snapshot = self.bridge.getIdentitySnapshot()
+                    self.connectedTailIP = snapshot?.active_tail_ip
+                    let remoteDevID = snapshot?.active_peer_id ?? ""
                     self.onConnected?(self, rawName, remoteDevID)
                     if self.autoOpenFullDesktopOnConnect {
                         self.autoOpenFullDesktopOnConnect = false
@@ -247,9 +250,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                         self.remotePeerOS = os
                         self.broadcastToSessionProxies(ParentToProxyControl(kind: .setRemoteHostOS, stringValue: os))
                     }
-                    self.lastLinkTier = tier
-                    self.lastLinkRTT = rtt
-                    self.linkBadge = rtt > 0 ? "\(tier.label) · \(rtt)ms" : tier.label
+                    self.link = SessionLink(tier: tier, transport: evt.link_transport, rtt: rtt)
                     self.onStateMutated?()
                 case "host_screen_power_state":
                     let snap = HostScreenPowerSnapshot(
@@ -687,10 +688,8 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         lastConnectUsedEmptyPassword = password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         connectingStartedAt = Date()
         phase = .connecting
-        lastLinkTier = nil
-        lastLinkRTT = 0
+        link = nil
         statusMessage = L10n.f("status.connecting_target", DeviceCodeFormatter.formatInput(target))
-        linkBadge = L10n.t("status.handshaking")
         onStateMutated?()
         _ = bridge.connectSmart(target: target, defaultPort: port, pin: password)
     }
@@ -700,18 +699,11 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         cleanupSessionWindows()
         connectingStartedAt = nil
         phase = .idle
-        lastLinkTier = nil
-        lastLinkRTT = 0
-        linkBadge = ""
         onStatusLog?(L10n.f("log.session_disconnected", alias))
     }
 
     func refreshLocalizedStrings() {
-        if let tier = lastLinkTier {
-            linkBadge = lastLinkRTT > 0 ? "\(tier.label) · \(lastLinkRTT)ms" : tier.label
-        } else if phase.isConnecting {
-            linkBadge = L10n.t("status.handshaking")
-        }
+        objectWillChange.send()
         if case .idle = phase {
             statusMessage = L10n.t("status.disconnected")
         }
@@ -812,7 +804,7 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         audioPlayer.stop()
         remoteApps = []
         latestVideoTelemetryByWindow.removeAll()
-        linkBadge = ""
+        link = nil
         isWanMode = false
         for task in earlyFallbackTasks.values {
             task.cancel()

@@ -437,6 +437,15 @@ enum L10n {
     /// Translates status & error messages emitted by Rust `openuu-core` / `openuu-coord` into the active UI language.
     /// Safe to call repeatedly on already-localized or raw strings.
     static func translateCoreMessage(_ raw: String) -> String {
+        switch raw {
+        case "Matching Tailscale device code": return t("ts.matching")
+        case "Tailscale has no visible peers": return t("ts.noPeers")
+        case "Tailscale peer unavailable", "Tailscale device not visible": return t("ts.notVisible")
+        case "Tailscale device match ambiguous": return t("ts.ambiguous")
+        case "Tailscale device identity mismatch": return t("ts.mismatch")
+        case "Tailscale device code lookup failed": return t("ts.lookupFailed")
+        default: break
+        }
         let lang = current
         if lang == .zhHans || raw.isEmpty { return raw }
 
@@ -1063,6 +1072,52 @@ enum L10n {
         "settings.silent_click": Entry(zhHans: "静默点击模式（后台注入不抢物理鼠标）", zhHant: "靜默點擊模式（背景注入不搶實體滑鼠）", en: "Silent click (non-intrusive)"),
         "settings.hover_cursor": Entry(zhHans: "同步远端光标形状", zhHant: "同步遠端游標形狀", en: "Sync remote cursor"),
         "settings.prevent_sleep": Entry(zhHans: "共享期间阻止被控端息屏", zhHant: "共享期間防止被控端休眠", en: "Prevent display sleep"),
+        "ts.liveOnly": Entry(zhHans: "仅用 Tailscale 时，请先连接目标设备再运行实时诊断。", zhHant: "僅用 Tailscale 時，請先連線到目標裝置再執行即時診斷。", en: "In Tailscale-only mode, connect to the device first to run live diagnostics."),
+        "ts.source": Entry(zhHans: "网络接入方式", zhHant: "網路接入方式", en: "Network provider"),
+        "ts.off": Entry(zhHans: "关闭", zhHant: "關閉", en: "Off"),
+        "ts.system": Entry(zhHans: "系统客户端", zhHant: "系統用戶端", en: "System client"),
+        "ts.plugin": Entry(zhHans: "独立插件", zhHant: "獨立外掛", en: "Plugin"),
+        "ts.intro": Entry(zhHans: "可复用已登录的 Tailscale 客户端。关闭时保留默认连接方式。", zhHant: "可使用已登入的 Tailscale 用戶端。關閉時保留預設連線方式。", en: "Use an existing Tailscale client. Leave off to keep the default connection paths."),
+        "ts.found": Entry(zhHans: "检测到系统 Tailscale。选择系统客户端即可读取本机可见设备。", zhHant: "偵測到系統 Tailscale。選擇系統用戶端即可讀取本機可見裝置。", en: "Tailscale detected. Select System client to list visible devices."),
+        "ts.only": Entry(zhHans: "新建远控连接仅用 Tailscale", zhHant: "新建遠端連線僅用 Tailscale", en: "Use only Tailscale for new remote sessions"),
+        "ts.strictHint": Entry(zhHans: "直接输入 9 位设备码，首次连接需输入 OpenUU 访问密码。必要时通过寻址服务查号，远控和音视频只走 Tailscale。", zhHant: "直接輸入 9 位裝置碼，首次連線需輸入 OpenUU 存取密碼。必要時透過尋址服務查號，遠端控制和影音只走 Tailscale。", en: "Enter the 9-digit code and, on first use, the OpenUU password. OpenUU may look up the code online. Control, video and audio use only Tailscale."),
+        "ts.matching": Entry(zhHans: "正在通过设备码匹配 Tailscale 节点…", zhHant: "正在透過裝置碼比對 Tailscale 節點…", en: "Matching the device code to a Tailscale node…"),
+        "ts.noPeers": Entry(zhHans: "看不到其他 Tailscale 设备。请确认两端已登录同一网络，且彼此可见。", zhHant: "看不到其他 Tailscale 裝置。請確認兩端已登入同一網路，且彼此可見。", en: "No visible Tailscale peers. Check that both devices are signed in and can see each other on the same tailnet."),
+        "ts.notVisible": Entry(zhHans: "没有匹配的 Tailscale 节点。请确认被控端已接入同一网络，或输入它的 Tailscale IP。", zhHant: "沒有相符的 Tailscale 節點。請確認被控端已連上同一網路，或輸入它的 Tailscale IP。", en: "No matching Tailscale node. Check the host’s tailnet or enter its Tailscale IP."),
+        "ts.ambiguous": Entry(zhHans: "有多个可能的 Tailscale 节点。请核对被控端的 Tailscale IP 后连接。", zhHant: "有多個可能的 Tailscale 節點。請核對被控端的 Tailscale IP 後連線。", en: "Multiple Tailscale matches. Check the host’s Tailscale IP and connect with that address."),
+        "ts.mismatch": Entry(zhHans: "设备身份不一致，已停止连接。请在被控端核对设备码和登录的 Tailscale 节点。", zhHant: "裝置身分不一致，已停止連線。請在被控端核對裝置碼和登入的 Tailscale 節點。", en: "Device identity mismatch. Connection stopped. Check the host’s code and Tailscale node."),
+        "ts.lookupFailed": Entry(zhHans: "暂时无法通过寻址服务查号。请检查网络或直接输入 Tailscale IP。", zhHant: "暫時無法透過尋址服務查號。請檢查網路或直接輸入 Tailscale IP。", en: "Device lookup failed. Check your connection or enter the Tailscale IP directly."),
+        "ts.autoHint": Entry(zhHans: "已关联设备会同时尝试 Tailscale 和常规路径。首次选择私网设备后仍需 OpenUU 访问密码。", zhHant: "已關聯裝置會同時嘗試 Tailscale 和一般路徑。首次選擇私網裝置後仍需 OpenUU 存取密碼。", en: "Linked devices can use Tailscale alongside normal routes. First connections still require the OpenUU password."),
+        "ts.ready": Entry(zhHans: "已连接", zhHant: "已連線", en: "Connected"),
+        "ts.starting": Entry(zhHans: "启动中", zhHant: "啟動中", en: "Starting"),
+        "ts.needsLogin": Entry(zhHans: "等待登录", zhHant: "等待登入", en: "Sign-in required"),
+        "ts.approval": Entry(zhHans: "等待管理员批准", zhHant: "等待管理員核准", en: "Awaiting approval"),
+        "ts.unavailable": Entry(zhHans: "当前不可用", zhHant: "目前無法使用", en: "Unavailable"),
+        "ts.refresh": Entry(zhHans: "刷新", zhHant: "重新整理", en: "Refresh"),
+        "ts.retry": Entry(zhHans: "重试", zhHant: "重試", en: "Retry"),
+        "ts.open": Entry(zhHans: "获取官方客户端", zhHant: "取得官方用戶端", en: "Get Tailscale"),
+        "ts.login": Entry(zhHans: "登录 Tailscale", zhHant: "登入 Tailscale", en: "Sign in to Tailscale"),
+        "ts.loginPreparing": Entry(zhHans: "正在获取授权链接。现在可以点登录，链接就绪后会打开浏览器。", zhHant: "正在取得授權連結。現在可以按登入，連結就緒後會開啟瀏覽器。", en: "Getting a sign-in link. You can sign in now and the browser will open when the link is ready."),
+        "ts.loginOpening": Entry(zhHans: "正在等待授权链接，收到后将打开浏览器。", zhHant: "正在等候授權連結，收到後將開啟瀏覽器。", en: "Waiting for the sign-in link to open in your browser."),
+        "ts.loginTimeout": Entry(zhHans: "尚未收到 Tailscale 授权链接。请检查网络，点「重试」重新启动插件。", zhHant: "尚未收到 Tailscale 授權連結。請檢查網路，按「重試」重新啟動外掛。", en: "No sign-in link received. Check your connection and retry to restart the plugin."),
+        "ts.loginRejected": Entry(zhHans: "无法验证 Tailscale 授权链接，已阻止打开。请重试。", zhHant: "無法驗證 Tailscale 授權連結，已阻止開啟。請重試。", en: "The sign-in link failed validation and was blocked. Please retry."),
+        "ts.browserFailed": Entry(zhHans: "未能打开登录页面，请检查默认浏览器后重试。", zhHant: "無法開啟登入頁面，請檢查預設瀏覽器後重試。", en: "Could not open the sign-in page. Check your default browser and try again."),
+        "ts.logout": Entry(zhHans: "退出插件账号", zhHant: "登出外掛帳號", en: "Sign out of plugin"),
+        "ts.devices": Entry(zhHans: "私网设备 · 目标需开启 OpenUU 被控服务", zhHant: "私網裝置 · 目標需開啟 OpenUU 被控服務", en: "Tailnet devices · Enable OpenUU hosting on the target"),
+        "ts.direct": Entry(zhHans: "直连", zhHant: "直連", en: "Direct"),
+        "ts.relay": Entry(zhHans: "中继或确认中", zhHant: "中繼或確認中", en: "Relay or pending"),
+        "ts.online": Entry(zhHans: "在线", zhHant: "線上", en: "Online"),
+        "ts.offline": Entry(zhHans: "离线", zhHant: "離線", en: "Offline"),
+        "ts.use": Entry(zhHans: "选择", zhHant: "選擇", en: "Select"),
+        "ts.installed": Entry(zhHans: "插件已安装，启用后作为独立设备加入官方网络。", zhHant: "外掛已安裝，啟用後作為獨立裝置加入官方網路。", en: "Plugin installed. Enabling it adds a separate device to your tailnet after sign-in."),
+        "ts.optional": Entry(zhHans: "可选插件 · 无需安装系统客户端", zhHant: "可選外掛 · 無需安裝系統用戶端", en: "Optional plugin · No system client required"),
+        "ts.download": Entry(zhHans: "下载并安装", zhHant: "下載並安裝", en: "Download and install"),
+        "ts.import": Entry(zhHans: "从文件安装", zhHant: "從檔案安裝", en: "Install from file"),
+        "ts.remove": Entry(zhHans: "卸载插件", zhHant: "移除外掛", en: "Uninstall plugin"),
+        "ts.removeHint": Entry(zhHans: "卸载将断开插件连接并保留本地登录状态。如需撤销授权，请先退出插件账号。", zhHant: "移除將中斷外掛連線並保留本機登入狀態。如需撤銷授權，請先登出外掛帳號。", en: "Uninstalling stops the plugin and keeps its local sign-in state. Sign out first to revoke access."),
+        "ts.verify": Entry(zhHans: "无法安装或启动插件，请选择与当前应用版本匹配的原始文件。", zhHant: "無法安裝或啟動外掛，請選擇與目前應用程式版本相符的原始檔案。", en: "Could not install or start the plugin. Choose the original file for this build."),
+        "ts.logoutFailed": Entry(zhHans: "退出未确认，请检查 Tailscale 管理页面。", zhHant: "登出未確認，請檢查 Tailscale 管理頁面。", en: "Sign-out unconfirmed. Check the Tailscale admin console."),
+        "ts.removeFailed": Entry(zhHans: "无法移除插件文件。", zhHant: "無法移除外掛檔案。", en: "Could not remove the plugin file."),
         "settings.startup_group": Entry(zhHans: "开机启动与自动被控", zhHant: "開機啟動與自動被控", en: "Startup & Auto-Host"),
         "settings.launch_at_login": Entry(zhHans: "开机自动启动 OpenUU（登录 macOS 后自动启动）", zhHant: "開機自動啟動 OpenUU（登入 macOS 後自動啟動）", en: "Launch OpenUU automatically at login"),
         "settings.launch_at_login_approval_hint": Entry(zhHans: "需要在「系统设置 → 通用 → 登录项」中允许 OpenUU 后开机自启才会生效", zhHant: "需要在「系統設定 → 一般 → 登入項目」中允許 OpenUU 後開機自啟才會生效", en: "Approval required in System Settings → General → Login Items for launch at login to take effect."),
@@ -1171,6 +1226,12 @@ enum L10n {
         "log.level.error": Entry(zhHans: "仅错误 (ERROR)", zhHant: "僅錯誤 (ERROR)", en: "Errors (ERROR)"),
         "tier.lan": Entry(zhHans: "局域网直连", zhHant: "區域網路直連", en: "LAN Direct"),
         "tier.wan_direct": Entry(zhHans: "P2P 直连", zhHant: "P2P 直連", en: "P2P Direct"),
+        "tier.direct_fmt": Entry(zhHans: "%@ 直连", zhHant: "%@ 直連", en: "%@ Direct"),
+        "tier.relay_fmt": Entry(zhHans: "%@ 中继", zhHant: "%@ 中繼", en: "%@ Relay"),
+        "tier.ts_pending": Entry(zhHans: "Tailscale 确认中", zhHant: "Tailscale 確認中", en: "Tailscale · Checking"),
+        "diag.ts_direct": Entry(zhHans: "两台设备通过 Tailscale 直接通信。", zhHant: "兩台裝置透過 Tailscale 直接通訊。", en: "The devices communicate directly over Tailscale."),
+        "diag.ts_relay": Entry(zhHans: "Tailscale 正在转发流量。建立直连后，设备列表会自动更新。", zhHant: "Tailscale 正在轉送流量。建立直連後，裝置列表會自動更新。", en: "Tailscale is relaying traffic. The device list updates automatically when a direct path becomes available."),
+        "diag.ts_pending": Entry(zhHans: "已通过 Tailscale 连接，正在等待节点报告路径。", zhHant: "已透過 Tailscale 連線，正在等候節點回報路徑。", en: "Connected via Tailscale. Waiting for the peer’s path status."),
         "tier.wan_relay": Entry(zhHans: "中继保底", zhHant: "中繼備援", en: "Relay"),
         "online.lan": Entry(zhHans: "局域网在线", zhHant: "區域網路線上", en: "LAN Online"),
         "online.wan": Entry(zhHans: "远程在线", zhHant: "遠端線上", en: "Remote Online"),

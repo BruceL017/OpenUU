@@ -3,10 +3,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::env::set_var("PROTOC", protoc);
 
     println!("cargo:rerun-if-changed=../../proto/openuu.proto");
-    prost_build::Config::new()
-        .compile_protos(&["../../proto/openuu.proto"], &["../../proto"])?;
+    prost_build::Config::new().compile_protos(&["../../proto/openuu.proto"], &["../../proto"])?;
 
     embed_windows_version_info();
+    build_tsnet()?;
     Ok(())
 }
 
@@ -76,4 +76,57 @@ END
     if ok && res_path.exists() {
         println!("cargo:rustc-link-arg-cdylib={}", res_path.display());
     }
+}
+
+fn build_tsnet() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{env, path::PathBuf, process::Command};
+    if env::var_os("CARGO_FEATURE_EMBEDDED_TSNET").is_none() {
+        return Ok(());
+    }
+    let mac = env::var("CARGO_CFG_TARGET_OS")? == "macos";
+    if env::var("TARGET")? != env::var("HOST")?
+        || !(mac || env::var("CARGO_CFG_TARGET_OS")? == "linux")
+    {
+        return Err("embedded-tsnet requires a native macOS or Linux build".into());
+    }
+    println!("cargo:rerun-if-changed=tsnet");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    // Include the deployment target in Go's cache key for cgo objects.
+    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+    println!("cargo:rerun-if-env-changed=CGO_CFLAGS");
+    let min_os = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| "14.0".into());
+    let flags = env::var("CGO_CFLAGS").unwrap_or_else(|_| "-O2 -g".into());
+    let mut command = Command::new("go");
+    if mac {
+        command.env(
+            "CGO_CFLAGS",
+            format!("{flags} -mmacosx-version-min={min_os}"),
+        );
+    }
+    let status = command
+        .current_dir("tsnet")
+        .env("CGO_ENABLED", "1")
+        .args([
+            "build",
+            "-mod=readonly",
+            "-tags=ts_omit_logtail",
+            "-buildmode=c-archive",
+            "-ldflags=-s -w",
+            "-o",
+        ])
+        .arg(out.join("libopenuu_tsnet.a"))
+        .arg(".")
+        .status()?;
+    if !status.success() {
+        return Err("building embedded tsnet failed".into());
+    }
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=openuu_tsnet");
+    if !mac {
+        return Ok(());
+    }
+    for framework in ["CoreFoundation", "Security", "SystemConfiguration", "IOKit"] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
+    Ok(())
 }

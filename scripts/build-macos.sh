@@ -19,7 +19,18 @@ MACOS_ARCH="${MACOS_ARCH:-all}"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 
 mkdir -p "$ROOT_DIR/target/release"
+unset OPENUU_TSNET_TRIPLE
+SWIFT_SCRATCH="$ROOT_DIR/apps/macos/.build"
 case "$MACOS_ARCH" in
+  tsnet)
+    # Local experiment only. Keep the standard dual-arch release path unchanged.
+    TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
+    cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release \
+      --features embedded-tsnet --target "$TRIPLE" --offline
+    export OPENUU_TSNET_TRIPLE="$TRIPLE"
+    SWIFT_SCRATCH="$ROOT_DIR/target/tsnet-swift"
+    BUILD_ARCHS=("$(uname -m)")
+    ;;
   all)
     cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target aarch64-apple-darwin --offline
     cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target x86_64-apple-darwin --offline
@@ -40,7 +51,7 @@ case "$MACOS_ARCH" in
     BUILD_ARCHS=("x86_64")
     ;;
   *)
-    echo "ERROR: Unsupported MACOS_ARCH='$MACOS_ARCH' (use all, arm64, or x86_64)" >&2
+    echo "ERROR: Unsupported MACOS_ARCH='$MACOS_ARCH' (use all, arm64, x86_64, or tsnet)" >&2
     exit 1
     ;;
 esac
@@ -50,15 +61,20 @@ package_macos_app() {
   local APP_DIR="$2"
 
   echo "==> 2/3 Building OpenUUApp (macOS Swift release, arch=${ARCH})..."
+  # SwiftPM does not track the contents of an external -l archive.
+  local BIN_PATH
+  BIN_PATH="$(swift build --disable-sandbox --cache-path /tmp/openuu-spm-cache --scratch-path "$SWIFT_SCRATCH" --package-path "$ROOT_DIR/apps/macos" -c release --arch "$ARCH" --show-bin-path)/OpenUUApp"
+  local archive="$ROOT_DIR/target/release/libopenuu_core.a"
+  if [ "$MACOS_ARCH" = tsnet ]; then archive="$ROOT_DIR/target/$TRIPLE/release/libopenuu_core.a"; fi
+  if [ -f "$BIN_PATH" ] && [ "$archive" -nt "$BIN_PATH" ]; then
+    rm "$BIN_PATH"
+  fi
   swift build \
     --disable-sandbox \
     --cache-path /tmp/openuu-spm-cache \
-    --package-path "$ROOT_DIR/apps/macos" \
+    --scratch-path "$SWIFT_SCRATCH" --package-path "$ROOT_DIR/apps/macos" \
     -c release \
     --arch "$ARCH"
-
-  local BIN_PATH
-  BIN_PATH="$(swift build --disable-sandbox --cache-path /tmp/openuu-spm-cache --package-path "$ROOT_DIR/apps/macos" -c release --arch "$ARCH" --show-bin-path)/OpenUUApp"
 
   echo "==> 3/3 Packaging standalone $APP_DIR (arch=${ARCH})..."
 rm -rf "$APP_DIR"
@@ -74,6 +90,10 @@ mkdir -p "$APP_DIR/Contents/MacOS" \
   "$APP_DIR/Contents/Resources/pt-BR.lproj" \
   "$APP_DIR/Contents/Resources/ru.lproj"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/OpenUU"
+if [ "$MACOS_ARCH" != tsnet ] && [ "${OPENUU_ENABLE_TS_PLUGIN:-0}" = 1 ]; then
+  cp "$ROOT_DIR/build/plugins/tailscale-$ARCH-notices.txt" "$APP_DIR/Contents/Resources/Tailscale-Notices.txt"
+  cp "$ROOT_DIR/build/plugins/tailscale-$ARCH.json" "$APP_DIR/Contents/Resources/tailscale.json"
+fi
 if [ -f "$ROOT_DIR/apps/macos/Resources/AppIcon.icns" ]; then
   cp "$ROOT_DIR/apps/macos/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 fi
@@ -247,7 +267,9 @@ fi
 }
 
 for ARCH in "${BUILD_ARCHS[@]}"; do
-  if [ "$ARCH" = "arm64" ]; then
+  if [ "$MACOS_ARCH" = "tsnet" ]; then
+    package_macos_app "$ARCH" "$ROOT_DIR/build/OpenUU-tsnet.app"
+  elif [ "$ARCH" = "arm64" ]; then
     package_macos_app "arm64" "$ROOT_DIR/build/OpenUU.app"
   else
     package_macos_app "x86_64" "$ROOT_DIR/build/OpenUU-x86_64.app"

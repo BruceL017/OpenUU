@@ -1,10 +1,14 @@
 //! Synthetic, single-window relay benchmark. Usage from the repository root
 //!
 //! cargo run --manifest-path tools/relay-bench/Cargo.toml -- 2000 16 72
+//! cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 16 269 5000 retina
 //!
 //! Arguments are upload kbit/s per peer, duration in seconds and added round-trip
 //! delay in ms. Optionally set the middle-third bandwidth (kbit/s), then
-//! "adaptive" (default) or "legacy" for the previous hint-only encoder.
+//! "adaptive" (Auto, default), "original" (Original), "desktop" (low-motion
+//! 1080p Original), "retina" (low-motion 1440p Original), or "legacy" for
+//! the previous hint-only encoder. The optional sixth argument is the size
+//! of a 1080p keyframe in KiB, scaled by the encoded pixel count.
 //! Localhost only. No codec, renderer, Internet lookup or direct IP path.
 //! Latency runs from submission through receipt on video_rx, including all queues.
 //! A three-second drain follows the requested duration. Missing frames include
@@ -13,7 +17,7 @@ use iroh::{endpoint::presets, Endpoint, RelayConfig, RelayMap, RelayMode, RelayU
 use iroh_relay::server::{ClientRateLimit, RelayConfig as ServerRelay, Server, ServerConfig};
 use openuu_core::{
     identity::DeviceIdentity,
-    protocol::{VideoCodec, VideoFrame, VIDEO_FLAG_KEYFRAME},
+    protocol::{pb, VideoCodec, VideoFrame, VIDEO_FLAG_KEYFRAME},
     transport::{accept_iroh_session, connect_via_iroh, init_crypto, RelayBudget, RELAY_POLL_MS},
     wan::{wan_quic_config, LinkMode, PinRateLimiter, ALPN_OPENUU},
 };
@@ -132,8 +136,18 @@ async fn run(rt: &Runtime) {
     let rtt = input(3, 72, 0..=1000);
     let middle = input(4, kbps, 100..=1_000_000);
     let mode = std::env::args().nth(5).unwrap_or_else(|| "adaptive".into());
-    assert!(matches!(mode.as_str(), "adaptive" | "legacy"));
-    let adaptive = mode == "adaptive";
+    let desktop = matches!(mode.as_str(), "desktop" | "retina");
+    let original = desktop || mode == "original";
+    assert!(original || matches!(mode.as_str(), "adaptive" | "legacy"));
+    let adaptive = mode != "legacy";
+    // A 1920x1080 pt desktop at 2x reaches Original's 2560-pixel limit.
+    // Let the host set the ramp even when deltas use very little bandwidth.
+    let (source_edge, source_bps) = if mode == "retina" {
+        (2560, 4_900_000)
+    } else {
+        (1920, 4_354_560)
+    };
+    let keyframe_kib = input(6, 72, 1..=1024);
     let limit = Arc::new(AtomicU64::new(kbps));
     // Match the tunnel deployment token bucket independently of the simulated access link.
     init_crypto();
@@ -165,10 +179,29 @@ async fn run(rt: &Runtime) {
     })
     .await
     .expect("handshake");
-    let (host, _hch, ..) = host.unwrap();
+    let (host, mut hch, ..) = host.unwrap();
     let (client, mut ch, ..) = client.unwrap();
     eprintln!("relay={} initial={:?}", url, host.link_telemetry());
     assert_eq!(host.link_telemetry().mode, LinkMode::WanRelay);
+    if original {
+        // The FFI emits an initial budget before receiving the viewer's preset.
+        host.relay_budget();
+        let quality = pb::ControlEnvelope {
+            seq: 1,
+            payload: Some(pb::control_envelope::Payload::StreamQuality(
+                pb::StreamQualityRequest {
+                    quality_mode: 1,
+                    prefer_hevc: true,
+                    ..Default::default()
+                },
+            )),
+        };
+        client.send_control(&quality).await.unwrap();
+        let received = tokio::time::timeout(Duration::from_secs(5), hch.control_rx.recv())
+            .await
+            .expect("quality handshake");
+        assert_eq!(received, Some(quality));
+    }
     let start = Instant::now();
     // Only the proxy gets the schedule. Neither endpoint knows the limit.
     tokio::spawn(async move {
@@ -187,9 +220,8 @@ async fn run(rt: &Runtime) {
         }
         records
     });
-    // The same 1080p30 source drives both modes. Legacy uses the original
-    // slow-start/backoff model. Adaptive polls the real host controller like
-    // the FFI, and charges a fresh IDR for every resolution change.
+    // Legacy uses the original slow-start/backoff model. Adaptive modes poll
+    // the real host controller and charge an IDR only for actual size changes.
     // The first hint requests an IDR immediately, later ones share a 3s cooldown.
     let mut seq = 0u32;
     let mut rejected = 0;
@@ -235,7 +267,7 @@ async fn run(rt: &Runtime) {
         if adaptive && now >= next_poll_ms {
             let new = host.relay_budget();
             assert!(new.max_fps > 0);
-            if new.max_long_edge != budget.max_long_edge {
+            if new.max_long_edge.min(source_edge) != budget.max_long_edge.min(source_edge) {
                 request = Some(now);
             }
             if new != budget || next_poll_ms % 1000 == 0 {
@@ -248,7 +280,9 @@ async fn run(rt: &Runtime) {
             budget = new;
             next_poll_ms += RELAY_POLL_MS;
         }
-        let fps = if adaptive {
+        let fps = if desktop {
+            u64::from(budget.max_fps).min(6)
+        } else if adaptive {
             u64::from(budget.max_fps).min(30)
         } else {
             [30, 22, 18, 18][level]
@@ -260,8 +294,8 @@ async fn run(rt: &Runtime) {
         });
         let (edge, bps) = if adaptive {
             (
-                u64::from(budget.max_long_edge).min(1920),
-                (u64::from(budget.max_bitrate_kbps) * 1000).min(4_354_560),
+                u64::from(budget.max_long_edge.min(source_edge)),
+                (u64::from(budget.max_bitrate_kbps) * 1000).min(source_bps),
             )
         } else {
             ([1920, 1600, 1280, 1280][level], bps)
@@ -272,10 +306,13 @@ async fn run(rt: &Runtime) {
             request = None;
             generated_idrs += 1;
             if adaptive {
-                72 * 1024 * edge * edge / (1920 * 1920)
+                keyframe_kib * 1024 * edge * edge / (1920 * 1920)
             } else {
-                72 * 1024 * [100, 72, 48, 48][level] / 100
+                keyframe_kib * 1024 * [100, 72, 48, 48][level] / 100
             }
+        } else if desktop {
+            // ~30 kbps at 6 fps, below the minimum packet train sample size.
+            625
         } else {
             bps / 8 / fps
         };

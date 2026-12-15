@@ -5,11 +5,7 @@ import Foundation
 @preconcurrency import ScreenCaptureKit
 import VideoToolbox
 
-enum StreamNetworkTier: String, Sendable {
-    case lan = "lan"
-    case wanDirect = "wan_direct"
-    case wanRelay = "wan_relay"
-
+extension StreamNetworkTier {
     var prefersHEVC: Bool {
         self != .lan
     }
@@ -22,14 +18,6 @@ enum StreamNetworkTier: String, Sendable {
             // Audio shares the constrained path even when video is stalled.
             if let videoBudget, videoBudget.maxBitrateKbps <= 300 { return 64_000 }
             return 96_000
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .lan: return L10n.t("tier.lan")
-        case .wanDirect: return L10n.t("tier.wan_direct")
-        case .wanRelay: return L10n.t("tier.wan_relay")
         }
     }
 }
@@ -84,6 +72,13 @@ struct RelayStreamBudget: Equatable, Sendable {
     let maxFPS: Int
     let maxBitrateKbps: Int
 
+    // Rust owns the 1.5 s / 3.5 s ramp. These are average bitrate ceilings
+    // for a full-size Original stream, separate from adaptive recovery tiers.
+    var isOriginalRamp: Bool {
+        maxLongEdge == 2560 && maxFPS == 30 &&
+            (maxBitrateKbps == 1200 || maxBitrateKbps == 2600 || maxBitrateKbps == 4900)
+    }
+
     init?(maxLongEdge: Int, maxFPS: Int, maxBitrateKbps: Int) {
         guard maxLongEdge >= 2, maxFPS > 0, maxBitrateKbps > 0 else { return nil }
         self.maxLongEdge = maxLongEdge
@@ -123,7 +118,9 @@ struct RelayResizePolicy {
     private(set) var pending: RelayStreamBudget?
 
     mutating func apply(_ budget: RelayStreamBudget?, previous: RelayStreamBudget?) -> RelayStreamBudget? {
-        guard let budget, let previous, budget.maxLongEdge > previous.maxLongEdge else {
+        // An Auto budget can arrive before the viewer selects Original.
+        // Do not spend the first two seconds of its ramp at the old size.
+        guard let budget, !budget.isOriginalRamp, let previous, budget.maxLongEdge > previous.maxLongEdge else {
             pending = nil
             return budget
         }
@@ -274,7 +271,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var streamPaused: Bool = false
     private var isNativeMenuPopover: Bool = false
     private var hasDetectedAlphaTrim: Bool = false
-    private var captureScaleFactor: CGFloat = 2.0
+    var captureScaleFactor: CGFloat = 2.0
     var dynamicResolutionEnabled: Bool = true
     var networkTier: StreamNetworkTier = .lan {
         didSet {
@@ -394,7 +391,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
 
             if clientQuality.maxLongEdge > 0 {
-                let minimum = clientQuality.mode == .locked ? 2 : (activeTransportBudget == nil ? 640 : 480)
+                let minimum = clientQuality.mode == .locked || usesOriginalRelayRamp ? 2 : (activeTransportBudget == nil ? 640 : 480)
                 targetMaxPx = min(targetMaxPx, CGFloat(max(minimum, clientQuality.maxLongEdge)))
             }
 
@@ -409,6 +406,16 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
         }
         return normalizedEncodeDimensions(width: rawW, height: rawH, isPopover: isFloatingPopover)
+    }
+
+    private var usesOriginalRelayRamp: Bool {
+        networkTier == .wanRelay && clientQuality.mode == .high && !isFloatingPopover &&
+            (activeTransportBudget?.isOriginalRamp ?? true)
+    }
+
+    // Preserve the 0.10.3 cadence. RTT only affects frame rate on this ramp.
+    private static func originalRelayFPS(_ rttMs: UInt32) -> Int {
+        rttMs >= 250 ? 18 : rttMs >= 160 ? 20 : 24
     }
 
     /// Original quality can spend the full transport allowance. During a probe
@@ -468,6 +475,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
             return max(1, tierCap)
         }
+        if usesOriginalRelayRamp {
+            let cap = congestionLevel >= 2 ? 18 : (congestionLevel == 1 ? 20 : 24)
+            if clientQuality.maxFPS > 0 { tierCap = min(tierCap, clientQuality.maxFPS) }
+            return min(tierCap, cap, Self.originalRelayFPS(linkRTTMs))
+        }
         if clientQuality.maxFPS > 0 {
             tierCap = min(tierCap, max(activeTransportBudget == nil ? 15 : 6, clientQuality.maxFPS))
         }
@@ -483,23 +495,29 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 }
             }
             if let bps = originalRelayBitrate, budget.maxLongEdge > 960, encodedPixels > 960 * 540 {
-                // The transport already paces 1080p24 at 3.5 Mbps and
-                // 1440p36/40 at 6.9/8 Mbps. Don't trim the frame rate twice.
-                // Check usable bitrate so a lower client limit still applies.
-                if bps >= 6_900_000 || (bps == 3_500_000 && budget.maxFPS == 24) {
+                // Keep the full cadence at 1440p and on smaller windows.
+                let largeDesktop = encodedPixels > 1600 * 900
+                if bps >= 6_900_000 || (!largeDesktop && bps == 3_500_000 && budget.maxFPS == 24) {
                     return min(tierCap, budget.maxFPS)
                 }
                 // Spend more bits per frame on text over moving video. Keep
                 // small windows and bitrate probes at the old size responsive.
                 if budget.maxLongEdge == 1280 && budget.maxBitrateKbps == 750 {
                     tierCap = min(tierCap, 10)
-                } else if budget.maxLongEdge >= 1280 && (1100...2700).contains(budget.maxBitrateKbps) {
+                } else if largeDesktop && (3_500_000...4_300_000).contains(bps) {
+                    // Keep the 18 fps desktop cadence across both tiers so
+                    // a bitrate increase goes toward sharper text.
+                    tierCap = min(tierCap, 18)
+                } else if budget.maxLongEdge >= 1280 && bps < 3_500_000 {
+                    // A 1080p desktop has 2.25x as many pixels as 720p.
+                    // Let the same budget fund fewer frames while the relay
+                    // measures capacity, including when the client caps bps.
                     let detailFPS = Int((Double(bps) / (Double(encodedPixels) * 0.105)).rounded())
-                    tierCap = min(tierCap, max(12, min(18, detailFPS)))
+                    let floorFPS = encodedPixels > 1280 * 720 ? 6 : 12
+                    tierCap = min(tierCap, max(floorFPS, min(18, detailFPS)))
                 } else {
                     let detailFPS = Int((Double(bps) / (Double(encodedPixels) * 0.09)).rounded())
-                    // Keep at least the adjacent 3.5 Mbps tier's cadence
-                    // when upgrading from 1080p24 to 4.3 Mbps.
+                    // Avoid slowing down small windows on a rate increase.
                     let floorFPS = bps >= 4_300_000 ? 24 : 15
                     tierCap = min(tierCap, max(floorFPS, budget.maxFPS * 3 / 4, detailFPS))
                 }
@@ -507,6 +525,18 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             return min(tierCap, budget.maxFPS)
         }
         return max(15, tierCap)
+    }
+
+    func idleRefinementDelay(frameInterval: TimeInterval) -> TimeInterval? {
+        guard !isFloatingPopover else { return nil }
+        if clientQuality.mode == .high, let bps = originalRelayBitrate, bps >= 1_100_000 {
+            // At 6 fps the next capture is already 167 ms away. Allow for
+            // scheduling jitter so a moving desktop does not get duplicate frames.
+            return max(0.180, frameInterval * 1.5)
+        }
+        guard (activeTransportBudget?.maxFPS ?? 60) > 10,
+              clientQuality.mode != .locked || frameInterval < 0.1 else { return nil }
+        return 0.180
     }
 
     func startCapture(
@@ -875,10 +905,14 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 if needsKeyframe { self.requestKeyframeOnQueue() }
                 return
             } else if tier == .wanRelay {
-                guard self.activeTransportBudget == nil else { return }
-                let profile = RelayRTTProfile.resolve(rttMs, previous: self.relayProfile)
-                guard profile != self.relayProfile else { return }
-                self.relayProfile = profile
+                if self.activeTransportBudget != nil {
+                    guard self.usesOriginalRelayRamp,
+                          Self.originalRelayFPS(previousRTT) != Self.originalRelayFPS(rttMs) else { return }
+                } else {
+                    let profile = RelayRTTProfile.resolve(rttMs, previous: self.relayProfile)
+                    guard profile != self.relayProfile else { return }
+                    self.relayProfile = profile
+                }
             } else if tier == .wanDirect {
                 let profile = DirectRTTProfile.resolve(rttMs, previous: previousProfile)
                 self.directRTT = profile
@@ -946,10 +980,16 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 self.captureQueue.asyncAfter(deadline: .now() + .milliseconds(recoverDetail ? 600 : 2000), execute: resize)
             }
             guard immediate != self.relayBudget else { return }
-            let switchingController = (self.relayBudget == nil) != (immediate == nil)
+            let previous = self.relayBudget
             self.relayBudget = immediate
-            if switchingController { self.resetRateControl() }
+            if (previous == nil) != (immediate == nil) { self.resetRateControl() }
             self.reconcileLiveStreamParameters()
+            // A motionless desktop emits no more capture events. Give the
+            // encoder a chance to refine the cached image at each higher rate.
+            if self.usesOriginalRelayRamp, let previous, let immediate,
+               immediate.maxBitrateKbps > previous.maxBitrateKbps, self.lastEncodedPixelBuffer != nil {
+                self.scheduleIdleRefinement()
+            }
         }
     }
 
@@ -1080,7 +1120,13 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         } else {
             1.6
         }
-        let peakCap = originalRelayBitrate.map { $0 / 8 } ?? activeTransportBudget.map { $0.maxBitrateKbps * 125 }
+        // Restore the small keyframe allowance on the Original ramp. Keep
+        // explicit viewer limits and every congestion budget as hard peaks.
+        let peakCap: Int? = if usesOriginalRelayRamp {
+            clientQuality.maxBitrateKbps > 0 ? clientQuality.maxBitrateKbps * 125 : nil
+        } else {
+            originalRelayBitrate.map { $0 / 8 } ?? activeTransportBudget.map { $0.maxBitrateKbps * 125 }
+        }
         let peakBytesPerSec = min(
             max(activeTransportBudget == nil ? 50_000 : 12_500, Int(Double(targetBitrate) / 8.0 * burstMultiplier)),
             peakCap ?? Int.max
@@ -1100,7 +1146,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     private func targetBitrate(pixels: Int, fps: Int) -> Int {
-        if let bps = originalRelayBitrate { return bps }
+        if !usesOriginalRelayRamp, let bps = originalRelayBitrate { return bps }
         // A lower cadence is intended to spend more bits on each frame.
         // Derive the normal target first, then apply both negotiated limits.
         let bitrateFPS = directDetail && (activeTransportBudget != nil || clientQuality.mode == .locked)
@@ -1115,8 +1161,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             let base45 = min(6_500_000, max(2_400_000, Int(Double(pixels) * 2.1)))
             bps = max(1_800_000, Int(Double(base45) * fpsFactor))
         case .wanRelay:
-            let perPixel = activeTransportBudget == nil ? 2.1 : 2.25
-            bps = min(9_500_000, max(1_500_000, Int(Double(pixels) * perPixel)))
+            if usesOriginalRelayRamp {
+                bps = min(4_900_000, max(1_200_000, Int(Double(pixels) * 2.1)))
+            } else {
+                let perPixel = activeTransportBudget == nil ? 2.1 : 2.25
+                bps = min(9_500_000, max(1_500_000, Int(Double(pixels) * perPixel)))
+            }
         }
 
         switch clientQuality.mode {
@@ -1132,7 +1182,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             let hiCap = switch networkTier {
             case .lan: 16_000_000
             case .wanDirect: 10_000_000
-            case .wanRelay: 9_500_000
+            case .wanRelay: usesOriginalRelayRamp ? 4_900_000 : 9_500_000
             }
             bps = min(hiCap, max(bps, hiTarget))
         case .balanced:
@@ -1155,11 +1205,15 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
 
         if let ramp = rateControl.ramp, networkTier == .wanRelay {
-            bps = min(bps, ramp.rawValue)
+            // Fallback for peers without a transport budget.
+            let cap = usesOriginalRelayRamp ? (ramp == .initial ? 1_200_000 : 2_600_000) : ramp.rawValue
+            bps = min(bps, cap)
         }
 
         if clientQuality.maxBitrateKbps > 0 {
-            bps = min(bps, max(activeTransportBudget == nil ? 350_000 : 100_000, clientQuality.maxBitrateKbps * 1_000))
+            let clientCap = clientQuality.maxBitrateKbps * 1_000
+            if usesOriginalRelayRamp { return min(bps, clientCap, originalRelayBitrate ?? Int.max) }
+            bps = min(bps, max(activeTransportBudget == nil ? 350_000 : 100_000, clientCap))
         }
         if let budget = activeTransportBudget { return min(bps, budget.maxBitrateKbps * 1_000) }
         return max(networkTier == .wanRelay ? 280_000 : 350_000, bps)
@@ -1506,13 +1560,17 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
         }
 
-        // Schedule a single post-motion low-QP refinement P-frame 180ms after screen motion stops so text
-        // snaps back to full Retina sharpness once fast scrolling/animation settles.
-        if !isFloatingPopover && (activeTransportBudget?.maxFPS ?? 60) > 10 &&
-            (clientQuality.mode != .locked || (currentConfig?.minimumFrameInterval.seconds ?? 0) < 0.1) {
-            idleRefineWorkItem?.cancel()
+        // Give text one refinement frame after scrolling stops.
+        scheduleIdleRefinement()
+    }
+
+    private func scheduleIdleRefinement() {
+        idleRefineWorkItem?.cancel()
+        if let delay = idleRefinementDelay(frameInterval: currentConfig?.minimumFrameInterval.seconds ?? 0) {
+            let generation = encoderGeneration
             let item = DispatchWorkItem { [weak self] in
-                guard let self,
+                guard let self, !self.streamPaused, self.encoderGeneration == generation,
+                      self.idleRefinementDelay(frameInterval: self.currentConfig?.minimumFrameInterval.seconds ?? 0) != nil,
                       let session = self.compressionSession,
                       let buf = self.lastEncodedPixelBuffer else { return }
                 let baseSec = (self.lastEncodedPTS.isValid && self.lastEncodedPTS.timescale > 0)
@@ -1528,7 +1586,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 )
             }
             idleRefineWorkItem = item
-            captureQueue.asyncAfter(deadline: .now() + .milliseconds(180), execute: item)
+            captureQueue.asyncAfter(deadline: .now() + delay, execute: item)
         }
     }
 

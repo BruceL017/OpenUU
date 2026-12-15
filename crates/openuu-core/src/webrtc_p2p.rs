@@ -216,6 +216,7 @@ impl WebRtcBridgeHandle {
             None => (LinkMode::WanDirect, "webrtc://p2p".to_string(), false),
         };
         Some(LinkTelemetry {
+            link_transport: crate::wan::LinkTransport::Webrtc,
             mode,
             rtt_ms: self.rtt_ms.load(Ordering::Relaxed),
             remote_addr,

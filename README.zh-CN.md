@@ -131,7 +131,7 @@ OpenUU 最多尝试三个物理网卡 IPv4 地址，校验 STUN 回包后，用�
 
 **锁原画。** 在原生客户端的画质菜单选择「锁原画」，可让被控端在网络变差或中继切换到直连时保持原画档的分辨率。长边最高 2560 像素，受源画面、设备和编码器限制。窗口大小或屏幕方向变化时会重新计算尺寸。带宽不足时降低帧率并调整码率，极弱网络下可能只有每秒 1 帧，图像仍可能有压缩失真。需要两端均支持此模式。选择「原画」或「自动」可恢复自适应分辨率。
 
-**中继画质自适应。** 接收端根据视频帧实际到达的速度估算可用带宽，被控端结合往返延迟和发送队列调整分辨率、帧率与码率。多窗口共享带宽，每路受编码器最低码率限制。用户设置仍是上限，恢复直连后会解除中继限制。旧版接收端没有视频速率反馈时，被控端会根据发送需求、排队和延迟逐档调整。
+**中继画质自适应。** 单路中继下，「原画」按源画面比例编码，长边最高 2560 像素。码率上限从 1.2 Mbps 起步，1.5 秒后升至 2.6 Mbps，3.5 秒后升至 4.9 Mbps。高延迟或桌面变化少不会单独触发降分辨率。发送阻塞、丢帧或视频持续积压时，画质可暂时降低。首帧可能需要更长时间才能显示，实际尺寸和码率受源画面、设备和用户设置限制。「自动」起步长边最高 1280 像素。多窗口共享带宽，切换到直连后解除中继限制。
 
 如果连接卡顿或一直走中继，可以在桌面端打开 **「链路检测」** 查看原因。
 
@@ -305,6 +305,23 @@ OpenUU 默认使用公共节点，开箱即可跨公网连接，不需要先准�
 open ./build/OpenUU.app
 ```
 
+**macOS 可选 Tailscale 网络扩展**
+
+打开 **设置 → Tailscale**。默认关闭，保留现有局域网和 Iroh 路径。已有 Tailscale 的用户选择 **系统客户端** 即可使用本机登录状态。macOS Beta 可直接 **下载并安装** 独立组件，也可选择 **从文件安装** 对应版本和架构的插件，选择 **独立插件** 后通过 Tailscale 官网登录。插件作为独立节点入网，每次只启用一种接入方式。
+
+在首页输入 9 位 OpenUU 设备码。勾选「新建远控连接仅用 Tailscale」后，优先使用本地信任记录，必要时通过已配置的寻址服务查询设备身份。远控和音视频只走 Tailscale。无法唯一匹配时，可选择设备或输入私网 IPv4、MagicDNS 名称。被控端须开启 OpenUU 被控服务，网络策略需允许其 UDP 端口（默认 39481）。使用原有 OpenUU 访问密码。**新建远控连接仅用 Tailscale** 只允许连接本机可见的私网设备，不改变被控端其他监听方式。详见[接入方式、路由和验证](docs/tailscale.md)。
+
+Mac 的设备列表和并行操控工作台会按会话显示路径与延迟。Tailscale 连接显示「Tailscale 直连」或「Tailscale 中继」，Iroh 跨网连接显示「Iroh 直连」或「OpenUU 中继」。节点尚未报告路径时显示「Tailscale 确认中」。
+
+可选插件需 Go 1.27.4 或更新版本及 Python 3。Apple Silicon 本地测试构建命令如下。
+
+```bash
+./scripts/build-tailscale-plugin.sh
+MACOS_ARCH=arm64 OPENUU_ENABLE_TS_PLUGIN=1 ./scripts/build-macos.sh
+./scripts/test-tailscale-provider.sh
+./scripts/test-tailscale-plugin.sh
+```
+
 **Windows 控制端 & 被控端**
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
@@ -352,9 +369,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 16 72
 cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 24 72 2000 adaptive
 cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 24 72 2000 legacy
+cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 20 239 5000 original
+cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 16 269 5000 desktop 214
+cargo run --release --manifest-path tools/relay-bench/Cargo.toml -- 5000 16 269 5000 retina
 ```
 
-测试在本机启动 Iroh 中继并禁用直连。前三个参数依次为每端上行带宽（kbit/s）、时长（秒）和附加往返延迟（毫秒）。第四个参数只改变中间三分之一时段的带宽，后两条命令模拟 5 → 2 → 5 Mbps。仅限速代理知道带宽设置。默认的 `adaptive` 使用被控端的自适应策略，`legacy` 在相同传输层上模拟此前按拥塞通知退让的编码策略。
+测试在本机启动 Iroh 中继并禁用直连。前三个参数依次为每端上行带宽（kbit/s）、时长（秒）和附加往返延迟（毫秒）。第四个参数只改变中间三分之一时段的带宽。仅限速代理知道带宽设置。默认的 `adaptive` 使用「自动」档，`legacy` 模拟此前按拥塞通知退让的编码策略。`original` 和 `desktop` 都向被控端请求「原画」，前者按可用码率持续发送，后者以最高每秒 6 帧发送小增量帧。可选的第六个参数设置 1080p 关键帧的大小，单位为 KiB，默认为 72。`retina` 使用同样的小增量帧，模拟 1920 × 1080 逻辑桌面在 2 倍缩放下最高编码为 2560 × 1440 的场景。关键帧大小按像素数等比调整。
 
 请同时比较已收帧延迟、收帧率、最长间隔、缺帧、参考帧断链和最终画质。测试使用合成视频负载，分辨率变化时会发送对应大小的关键帧。计时从视频帧提交到接收，不含采集、编解码和显示耗时。
 
