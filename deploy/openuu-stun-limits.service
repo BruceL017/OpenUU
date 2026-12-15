@@ -1,0 +1,14 @@
+[Unit]
+Description=Rate limits for OpenUU public STUN on UDP 3478
+After=nftables.service
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/sbin/nft -c -f /opt/openuu-stun/stun-limits.nft
+ExecStart=/usr/sbin/nft -f /opt/openuu-stun/stun-limits.nft
+ExecStop=/usr/sbin/nft delete table ip openuu_stun
+
+[Install]
+WantedBy=multi-user.target

@@ -91,8 +91,8 @@ Based on the user's answer, ask only for the missing facts needed for that categ
    - **Reproduction**: Exact steps taken right before the issue occurred, and whether it happens 100% of the time or intermittently.
 
 4. **Zero-Install Built-In Diagnostics (Request When Relevant)**:
-   - **For lag, blurry video, disconnects, or relay fallback (Categories 1 & 3)**:
-     Ask the user to open **Link Check (链路检测)** in the desktop sidebar, run a check against the target device, and paste the summary (path: LAN / P2P / Relay, NAT type on both ends, IPv6 status, RTT/jitter/loss).
+   - **For failed P2P hole punching, persistent relay use, lag, blurry video, or disconnects (Categories 1, 3 & 7)**:
+     Ask the user to run **Link Check (链路检测)** on the desktop for the target device and share the redacted summary (LAN / P2P / Relay, NAT type on both ends, IPv6 status, RTT/jitter/loss). A session can start on Relay and switch to P2P automatically. If hole punching fails or the session stays on Relay, offer the manual test in Step 3.
    - **For black screens, errors, crashes, or input bugs (Categories 1–6)**:
      Ask the user to reproduce the issue once and use OpenUU's built-in one-click log copy:
      - **macOS & Windows Desktop**: Sidebar **Network & Logs (网络与日志) → Copy Logs (复制诊断日志)**.
@@ -120,7 +120,13 @@ Before drafting a new report, search existing OpenUU Issues (**both OPEN and CLO
   - **Windows 10 Controller stuck on *"Syncing remote app video..."* / black screen over WAN (`#2`)**: Upgrade both ends to the latest release (older builds required the Windows HEVC extension over non-LAN links; newer builds auto-negotiate H.264 fallback).
   - **macOS Host fails to stream desktop when MacBook lid is closed or display enters sleep (`#47`)**: macOS suspends display capture streams when the physical display sleeps. Test keeping the display awake (`caffeinate -d` or power settings) and check `#47` for updates.
   - **Linux Wayland Host errors or missing single-window capture (`#1`, `#54`)**: X11 (e.g., Linux Mint 22.3+) works out of the box. On **GNOME Wayland** (Ubuntu 24.04 / 26.04+), full-screen uses `xdg-desktop-portal` + PipeWire, while Single-App Window mode uses the bundled GNOME Shell extension (log out and back in once if GNOME hasn't loaded it yet). KDE Plasma Wayland portal limitations are tracked in `#54`.
-  - **Blurry image or stuck on Relay (`#6`, `#30`)**: Run **Link Check**. Symmetric NAT (`NAT4`) or proxy tools (Clash / Surge TUN or Fake-IP intercepting UDP) often force traffic onto bandwidth-capped public relays. Use Link Check's built-in AI prompt button to configure `DIRECT` bypass rules for proxy tools, and check Quality / Dynamic Resolution settings.
+  - **P2P hole punching fails or the connection stays on Relay (`#6`, `#30`)**
+    1. On **macOS or Windows** (v0.12.0 or later), offer this manual test before suggesting proxy or router changes. Start with the controller or host running a local TUN proxy such as Clash or Surge. The option is off by default. Never enable it automatically. If already enabled, skip to item 5 below.
+    2. Explain that STUN servers and the peer may see the user's public IP outside the VPN. Skip this test if all traffic must go through the VPN. Before restarting a remote host, make sure the user can regain access.
+    3. Ask the user to open **Network & Logs (网络与日志)**, check **Allow direct P2P over physical adapters (允许 P2P 通过物理网卡直连)**, click **Save Network Config (保存网络配置)** and restart OpenUU. On Windows, also restart the OpenUU background service if enabled.
+    4. Ask the user to reconnect to the same device on the same networks and repeat **Link Check**. Did the path change from **Relay** to **P2P**? If the test didn't help, they can clear the checkbox, save and restart as above.
+    5. If the session still uses Relay, check both ends for UDP restrictions, symmetric NAT (`NAT4`) or a proxy running on the router. Record the paths before and after the test in any follow-up report.
+  - **Blurry video**: Check Quality and Dynamic Resolution settings. If a local proxy still slows the relay and the user permits direct traffic, offer Link Check's proxy AI prompt for `DIRECT` rules.
   - **Self-hosted server ports `80` / `443` already occupied (`#62`)**: Check `deploy/docker-compose.yml` and `deploy/Caddyfile` (or Cloudflare Worker/Tunnel setup) for reverse-proxy port mapping.
 
 - **Route Based on Search Outcome**:

@@ -1,0 +1,33 @@
+# Optional companion for a public relay host with a free UDP 3478.
+# Run separately from the relay so existing installations can keep their ports.
+name: openuu-stun
+services:
+  stun:
+    image: coturn/coturn:4.19.2-r0@sha256:ccdbc51e6f072130b0fc9eebda21f8d026d0a25581746c52557e887818011a3f
+    restart: unless-stopped
+    entrypoint: ["turnserver"]
+    command:
+      - -n
+      - --stun-only
+      - --no-tcp
+      - --no-tls
+      - --listening-port=3478
+      - --relay-threads=1
+      - --log-file=stdout
+      - --pidfile=/tmp/turnserver.pid
+      - --userdb=/tmp/turndb
+    ports:
+      - "0.0.0.0:3478:3478/udp"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    logging:
+      driver: local
+      options:
+        max-size: "5m"
+        max-file: "2"

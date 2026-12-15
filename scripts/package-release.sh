@@ -130,6 +130,9 @@ if [ -f "$ROOT_DIR/deploy/cloudflare-worker/public/web/pkg/openuu_web_bg.wasm" ]
   ditto "$ROOT_DIR/deploy/cloudflare-worker/public/web" "$WEB_STAGE/web"
   ditto "$ROOT_DIR/deploy/cloudflare-worker/public/assets" "$WEB_STAGE/assets"
   cp "$ROOT_DIR/deploy/cloudflare-worker/public/favicon.png" "$WEB_STAGE/favicon.png"
+  if [ -f "$ROOT_DIR/deploy/cloudflare-worker/public/favicon.ico" ]; then
+    cp "$ROOT_DIR/deploy/cloudflare-worker/public/favicon.ico" "$WEB_STAGE/favicon.ico"
+  fi
   cat > "$WEB_STAGE/README.txt" << WEBEOF
 OpenUU Web Client (Static Bundle — v${RELEASE_VERSION})
 =============================================

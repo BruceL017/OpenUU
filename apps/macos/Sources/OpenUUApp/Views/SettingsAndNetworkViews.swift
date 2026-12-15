@@ -165,6 +165,31 @@ struct GeneralSettingsView: View {
 
                         Toggle(L10n.t("settings.auto_start_host"), isOn: $state.autoStartHostOnLaunch)
                             .toggleStyle(.checkbox)
+
+                        Divider()
+                            .padding(.vertical, 2)
+
+                        Toggle(
+                            L10n.t("settings.show_menubar_icon"),
+                            isOn: Binding(
+                                get: { state.showMenuBarIcon },
+                                set: { state.setShowMenuBarIcon($0) }
+                            )
+                        )
+                        .toggleStyle(.checkbox)
+
+                        Toggle(
+                            L10n.t("settings.hide_dock_in_bg"),
+                            isOn: Binding(
+                                get: { state.hideDockInBackground },
+                                set: { state.setHideDockInBackground($0) }
+                            )
+                        )
+                        .toggleStyle(.checkbox)
+
+                        Text(L10n.t("settings.menubar_dock_hint"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)

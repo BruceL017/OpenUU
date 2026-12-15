@@ -1,0 +1,13 @@
+# Linux IPv4 only. Match the local STUN port before Docker's destination NAT.
+# Do not flush other tables or change how the host accepts unrelated traffic.
+table ip openuu_stun {
+    chain incoming {
+        type filter hook prerouting priority -310; policy accept;
+        iifname != "lo" udp dport 3478 fib daddr type local jump binding
+    }
+    chain binding {
+        limit rate over 2000/second burst 4000 packets counter drop
+        meter sources size 65536 { ip saddr timeout 30s limit rate over 50/second burst 100 packets } counter drop
+        counter
+    }
+}

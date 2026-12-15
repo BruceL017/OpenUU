@@ -4,6 +4,24 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.1-exp.1] - 2026-12-15
+
+### English
+
+OpenUU v0.12.1-exp.1 is an opt-in Beta. The stable channel remains on v0.12.0.
+
+- **macOS menu bar item and background Dock hiding ([#52](https://github.com/onekb/OpenUU/issues/52)).** OpenUU adds a top menu bar icon that reflects Host status (off, waiting for connection, or connected) and offers quick actions to copy the 9-digit device code, open the main panel, start or stop Host service, open Settings, or quit. Under **Settings → Startup & Auto-Host**, you can enable **Hide Dock icon when running in the background**: closing all OpenUU windows collapses the app into the menu bar, and opening any window restores the Dock icon. The menu bar and Dock icons are mutually protected so both cannot be hidden at the same time. When paired with **Launch at Login**, macOS login launches OpenUU silently in the menu bar without opening the main window or showing a Dock icon.
+- **macOS 14.0 and 14.1 launch crash fix ([#45](https://github.com/onekb/OpenUU/issues/45)).** Fixed an immediate `dyld` missing-symbol crash on macOS 14.0 and 14.1 caused by `CATapDescription` Swift overlay symbols in `libswiftCoreAudio.dylib` (which Apple shipped starting in macOS 14.2 despite `@available(macOS 14.0, *)` SDK annotations). CoreAudio Process Tap lookup now resolves dynamically at runtime on macOS 14.2+ and falls back cleanly to `ScreenCaptureKit` audio on earlier versions.
+- End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android uses build 1201. iOS and HarmonyOS packages require signing. Verify downloads with `SHA256SUMS.txt`.
+
+### 简体中文
+
+OpenUU v0.12.1-exp.1 为自愿试用的 Beta 版，稳定通道仍为 v0.12.0。
+
+- **macOS 顶部菜单栏图标与后台隐藏 Dock 模式（[#52](https://github.com/onekb/OpenUU/issues/52)）。** 新增右上角菜单栏状态图标，实时显示被控状态（未开启、待机等待连接、远控连接中），点击可一键复制本机 9 位设备码、打开主面板、开启或停止被控服务、打开设置或退出。在「设置 → 开机启动与自动被控」中可开启「后台运行时隐藏程序坞（Dock）图标」：关闭所有窗口后自动收起至菜单栏，打开主面板或远控窗口时临时恢复 Dock 图标；菜单栏图标与 Dock 图标做了互斥保底，不会同时隐藏。配合「开机自动启动」时，登录 macOS 后直接静默驻留菜单栏运行，不弹出主窗口、不出现 Dock 图标。
+- **修复 macOS 14.0 / 14.1 启动崩溃（[#45](https://github.com/onekb/OpenUU/issues/45)）。** 修复了 macOS 14.0 与 14.1 打开应用时因系统 `libswiftCoreAudio.dylib` 缺少 `CATapDescription` 符号（Apple SDK 误标为 14.0 可用、实际 14.2 才提供）而在 `dyld` 阶段直接闪退的问题；现改为在 macOS 14.2+ 运行时动态加载，低版本自动回退至 `ScreenCaptureKit` 音频采集。
+- 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号为 1201。iOS 和鸿蒙包需自行签名。请用 `SHA256SUMS.txt` 校验下载文件。
+
 ## [v0.12.0] - 2026-12-15
 
 ### English

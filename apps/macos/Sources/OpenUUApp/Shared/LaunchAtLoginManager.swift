@@ -107,9 +107,9 @@ enum LaunchAtLoginManager {
 
         let programArgs: [String]
         if Bundle.main.bundleURL.pathExtension == "app" {
-            programArgs = ["/usr/bin/open", "-a", Bundle.main.bundleURL.path]
+            programArgs = ["/usr/bin/open", "-a", Bundle.main.bundleURL.path, "--args", LaunchOriginDetector.launchedAtLoginFlag]
         } else if let execPath = Bundle.main.executablePath {
-            programArgs = [execPath]
+            programArgs = [execPath, LaunchOriginDetector.launchedAtLoginFlag]
         } else {
             throw NSError(
                 domain: "OpenUU.LaunchAtLogin",
