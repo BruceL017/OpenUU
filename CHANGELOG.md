@@ -4,6 +4,26 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.0-exp.9] - 2026-12-15
+
+### English
+
+OpenUU v0.12.0-exp.9 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- **macOS now shows the path and latency for each session.** The device list, workspace and host status distinguish Tailscale Direct, Iroh Direct, Tailscale Relay and OpenUU Relay. Green means direct, orange means relayed. Link Check shows the path sampled during the test.
+- The labels follow path changes automatically. While waiting for Tailscale to report a path, the app shows “Tailscale · Checking”. LAN and ordinary QUIC connections keep their existing labels.
+- This release includes the exp.8 Original quality improvements for relayed desktops. Existing Tailscale plugins and 9-digit device codes still work. Update the Mac where you want to see the labels.
+- End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android keeps build 1200. iOS and HarmonyOS require signing. Verify downloads with SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.9 为自愿试用的 Beta 版，稳定通道仍为 v0.11.0。
+
+- **macOS 现在按会话显示连接路径和延迟。** 设备列表、并行操控工作台和被控端状态会区分「Tailscale 直连」「Iroh 直连」「Tailscale 中继」和「OpenUU 中继」。绿色表示直连，橙色表示中继。链路检测显示检测时采样的路径。
+- 路径变化时标签自动更新。等待 Tailscale 节点上报路径时显示「Tailscale 确认中」。局域网和普通 QUIC 连接沿用原来的标签。
+- 保留 exp.8 的中继桌面原画优化。已安装的 Tailscale 插件和 9 位设备码可以继续使用。在哪台 Mac 上查看新标签，就更新那台 Mac。
+- 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号仍为 1200。iOS 和鸿蒙需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
 ## [v0.12.0-exp.8] - 2026-12-14
 
 ### English

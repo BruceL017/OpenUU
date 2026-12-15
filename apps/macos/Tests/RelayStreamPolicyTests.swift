@@ -1,6 +1,6 @@
 // Run from apps/macos on a Mac. No screen permission or Rust library is needed.
 // swiftc -swift-version 6 Sources/OpenUUApp/Host/ScreenCaptureEngine.swift \
-//   Sources/OpenUUApp/Shared/{OpenUULogger,Localization}.swift Sources/OpenUUApp/Shared/L10n/*.swift \
+//   Sources/OpenUUApp/Shared/{OpenUULogger,Localization,SessionLink}.swift Sources/OpenUUApp/Shared/L10n/*.swift \
 //   Tests/RelayStreamPolicyTests.swift -o /tmp/openuu-relay-tests && /tmp/openuu-relay-tests
 // Optional local VT property roundtrip: /tmp/openuu-relay-tests --video-toolbox
 
