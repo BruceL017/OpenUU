@@ -4,6 +4,28 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.0-exp.5] - 2026-12-14
+
+### English
+
+OpenUU v0.12.0-exp.5 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- **macOS and Windows** now offer **Network & Logs → Allow direct P2P over physical adapters**. The setting defaults to off. Save and restart OpenUU, including the Windows background service if enabled. If your VPN must carry all traffic, leave it off. STUN providers and remote peers may see your real public IP when it is on.
+- **Native IPv4 connections** can try up to three physical addresses. OpenUU checks the STUN reply, reuses the same local IP and UDP port for QUIC, and falls back to system routing if probing or binding fails. If Cloudflare’s STUN name resolves to a Fake-IP, the option can query that name over Cloudflare DNS over HTTPS. Proxy and router settings stay unchanged. A forced tunnel or upstream NAT can still prevent direct connections.
+- **Reconnecting after a relay-only session** prompts a fresh mapping check on the next idle controller dial. A listening host refreshes in place to keep existing sessions connected. If the selected adapter disappears, restart host mode when sessions have ended to select another one.
+- The macOS Tailscale plugin and login fix from exp.4 are included. Installed plugins and node data are preserved. If an older Beta cannot download its plugin, update OpenUU first.
+- End active sessions before updating. The macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android retains build 1200. iOS and HarmonyOS require signing. Check downloads against SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.5 为自愿试用的 Beta 版，稳定通道仍为 v0.11.0。
+
+- **macOS 和 Windows** 新增「网络与日志 → 允许 P2P 通过物理网卡直连」，默认关闭。保存后重启 OpenUU，Windows 如启用了后台服务也请一并重启。开启后，STUN 服务和对端可能看到真实公网 IP。需要所有流量经过 VPN 时请保持关闭。
+- **原生 IPv4 连接**最多尝试三个物理网卡地址。OpenUU 校验 STUN 回包后，用同一个本地 IP 和 UDP 端口建立 QUIC 连接。探测或绑定失败时自动回到系统路由。开启后，若 Cloudflare 的 STUN 域名返回 Fake-IP，可通过 Cloudflare 加密 DNS 查询该域名。OpenUU 不修改代理或路由器设置。强制隧道或上游 NAT 仍可能阻止直连。
+- **全程走中继的会话结束后**，空闲控制端下次连接会重新探测映射。正在监听的被控端会原地刷新网络信息，保留其他会话。若原网卡失效，请在会话结束后重启被控模式，重新选卡。
+- 保留 exp.4 的 macOS Tailscale 独立插件和登录修复，已装插件和节点数据继续保留。旧版 Beta 如无法下载插件，请先更新 OpenUU。
+- 更新前请结束活动会话。macOS 应用及插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号仍为 1200。iOS 和鸿蒙需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
 ## [v0.12.0-exp.4] - 2026-12-14
 
 ### English
