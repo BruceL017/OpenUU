@@ -182,13 +182,28 @@ async fn relay_only_address_upgrades_without_reconnecting() {
     tokio::join!(a.close(), b.close());
 }
 
-// The host and client bind different loopback families so they can only
-// reach each other via the relay or this pair of simulated NAT mappings.
-// Drop the initial probes. Opening the gate changes no advertised address,
-// so iroh cannot rediscover the path from an address-change notification.
-async fn udp_gate(v4: UdpSocket, v6: UdpSocket, mut open: oneshot::Receiver<()>) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UdpBlock {
+    BothWays,
+    HostToClient,
+}
+
+// The host (v4) and client (v6) bind different loopback families so they can
+// only reach each other via the relay or this pair of simulated NAT mappings.
+// Opening the gate changes no advertised address, so iroh cannot rediscover
+// the path from an address-change notification.
+async fn udp_gate(
+    v4: UdpSocket,
+    v6: UdpSocket,
+    block: UdpBlock,
+    observed: oneshot::Sender<()>,
+    mut open: oneshot::Receiver<()>,
+) {
     let (mut a, mut b) = (vec![0; 65535], vec![0; 65535]);
     let mut passing = false;
+    let mut dropped_from_host = false;
+    let mut forwarded_to_host = false;
+    let mut observed = Some(observed);
     loop {
         tokio::select! {
             result = &mut open, if !passing => {
@@ -197,11 +212,23 @@ async fn udp_gate(v4: UdpSocket, v6: UdpSocket, mut open: oneshot::Receiver<()>)
             }
             n = v4.recv(&mut a) => {
                 let n = n.unwrap();
-                if passing { v6.send(&a[..n]).await.unwrap(); }
+                if passing {
+                    v6.send(&a[..n]).await.unwrap();
+                } else {
+                    dropped_from_host = true;
+                }
             }
             n = v6.recv(&mut b) => {
                 let n = n.unwrap();
-                if passing { v4.send(&b[..n]).await.unwrap(); }
+                if passing || block == UdpBlock::HostToClient {
+                    v4.send(&b[..n]).await.unwrap();
+                    forwarded_to_host = true;
+                }
+            }
+        }
+        if !passing && dropped_from_host && forwarded_to_host {
+            if let Some(tx) = observed.take() {
+                tx.send(()).unwrap();
             }
         }
     }
@@ -209,6 +236,15 @@ async fn udp_gate(v4: UdpSocket, v6: UdpSocket, mut open: oneshot::Receiver<()>)
 
 #[tokio::test]
 async fn blocked_udp_retries_without_hello_then_upgrades_the_original_session() {
+    exercise_udp_recovery(UdpBlock::BothWays).await;
+}
+
+#[tokio::test]
+async fn one_way_udp_relay_handshake_streams_then_upgrades_the_original_session() {
+    exercise_udp_recovery(UdpBlock::HostToClient).await;
+}
+
+async fn exercise_udp_recovery(block: UdpBlock) {
     init_crypto();
     let mut config = ServerConfig::default();
     config.relay = Some(ServerRelay::new((Ipv4Addr::LOCALHOST, 0)));
@@ -237,8 +273,11 @@ async fn blocked_udp_retries_without_hello_then_upgrades_the_original_session() 
     v4.connect(a.bound_sockets()[0]).await.unwrap();
     v6.connect(b.bound_sockets()[0]).await.unwrap();
     let (open, gate) = oneshot::channel();
-    let worker = tokio::spawn(udp_gate(v4, v6, gate));
+    let (observed, mut one_way) = oneshot::channel();
+    let worker = tokio::spawn(udp_gate(v4, v6, block, observed, gate));
     let limiter = PinRateLimiter::default();
+    // Start with just the relay. The peers still exchange their UDP candidates
+    // on this connection, even when the direct route only works upstream.
     let target = EndpointAddr::new(a.id()).with_relay_url(url);
     let (host, client) = timeout(Duration::from_secs(10), async {
         tokio::join!(a.online(), b.online());
@@ -267,6 +306,17 @@ async fn blocked_udp_retries_without_hello_then_upgrades_the_original_session() 
         )
         .await
         .expect("original relay must still carry control and video");
+
+        if round == 0 && block == UdpBlock::HostToClient {
+            // Verify real upstream traffic and dropped downstream traffic.
+            // Exchange a dependent frame with the gate still asymmetric, then
+            // open it for the first automatic retry instead of the second.
+            timeout(Duration::from_secs(3), &mut one_way)
+                .await
+                .expect("expected probes in both directions")
+                .expect("UDP gate stopped early");
+            continue;
+        }
 
         // No explicit probe here. Only the paired client's production retry
         // task can create these extra connections, well before the 60s check.
@@ -302,9 +352,11 @@ async fn blocked_udp_retries_without_hello_then_upgrades_the_original_session() 
         .expect("session closed during path upgrade");
     }
     assert_eq!(host.relay_budget(), RelayBudget::default());
-    // Leave the relay available beyond the next (12 s) retry interval.
-    // A direct path must not keep creating auxiliary connections.
-    assert!(timeout(Duration::from_secs(14), a.accept()).await.is_err());
+    if block == UdpBlock::BothWays {
+        // Leave the relay available beyond the next (12 s) retry interval.
+        // A direct path must not keep creating auxiliary connections.
+        assert!(timeout(Duration::from_secs(14), a.accept()).await.is_err());
+    }
     timeout(Duration::from_secs(5), server.shutdown())
         .await
         .expect("local relay shutdown")

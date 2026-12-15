@@ -1609,6 +1609,15 @@ struct LinkDiagnosticsView: View {
                 envTagBadge(L10n.f("diag.proxy_detected_badge", evaluated.activeProxyBadge), highlight: true)
             }
 
+            if report.local_tun_detected && (!report.ok || report.link_mode == "wan_relay") && !state.wanAllowDirectInterface {
+                Button {
+                    state.selectedTab = .networkLogs
+                } label: {
+                    Label(L10n.t("diag.review_direct_interface"), systemImage: "gearshape")
+                }
+                .controlSize(.small)
+            }
+
             Text(L10n.t("diag.proxy_card_desc"))
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)

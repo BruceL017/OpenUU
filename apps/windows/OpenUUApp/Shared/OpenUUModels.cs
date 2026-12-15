@@ -148,7 +148,10 @@ public sealed class WanConfigModel : IEquatable<WanConfigModel>
     [JsonPropertyName("allow_insecure_tls")]
     public bool AllowInsecureTls { get; set; } = false;
 
-    public bool Equals(WanConfigModel? other)
+    [JsonPropertyName("allow_direct_interface")]
+    public bool AllowDirectInterface { get; set; }
+
+    internal bool HasSameServerSettings(WanConfigModel? other)
     {
         if (other is null) return false;
         return CoordUrl == other.CoordUrl &&
@@ -158,8 +161,12 @@ public sealed class WanConfigModel : IEquatable<WanConfigModel>
                AllowInsecureTls == other.AllowInsecureTls;
     }
 
+    public bool Equals(WanConfigModel? other) =>
+        other != null && HasSameServerSettings(other) && AllowDirectInterface == other.AllowDirectInterface;
+
     public override bool Equals(object? obj) => Equals(obj as WanConfigModel);
-    public override int GetHashCode() => HashCode.Combine(CoordUrl, RelayUrl, RelayAuthToken, EnablePublicFallback, AllowInsecureTls);
+    public override int GetHashCode() =>
+        HashCode.Combine(CoordUrl, RelayUrl, RelayAuthToken ?? "", EnablePublicFallback, AllowInsecureTls, AllowDirectInterface);
 }
 
 public sealed class TrustedPeerModel
