@@ -437,6 +437,15 @@ enum L10n {
     /// Translates status & error messages emitted by Rust `openuu-core` / `openuu-coord` into the active UI language.
     /// Safe to call repeatedly on already-localized or raw strings.
     static func translateCoreMessage(_ raw: String) -> String {
+        switch raw {
+        case "Matching Tailscale device code": return t("ts.matching")
+        case "Tailscale has no visible peers": return t("ts.noPeers")
+        case "Tailscale peer unavailable", "Tailscale device not visible": return t("ts.notVisible")
+        case "Tailscale device match ambiguous": return t("ts.ambiguous")
+        case "Tailscale device identity mismatch": return t("ts.mismatch")
+        case "Tailscale device code lookup failed": return t("ts.lookupFailed")
+        default: break
+        }
         let lang = current
         if lang == .zhHans || raw.isEmpty { return raw }
 
@@ -1071,7 +1080,13 @@ enum L10n {
         "ts.intro": Entry(zhHans: "可复用已登录的 Tailscale 客户端。关闭时保留默认连接方式。", zhHant: "可使用已登入的 Tailscale 用戶端。關閉時保留預設連線方式。", en: "Use an existing Tailscale client. Leave off to keep the default connection paths."),
         "ts.found": Entry(zhHans: "检测到系统 Tailscale。选择系统客户端即可读取本机可见设备。", zhHant: "偵測到系統 Tailscale。選擇系統用戶端即可讀取本機可見裝置。", en: "Tailscale detected. Select System client to list visible devices."),
         "ts.only": Entry(zhHans: "新建远控连接仅用 Tailscale", zhHant: "新建遠端連線僅用 Tailscale", en: "Use only Tailscale for new remote sessions"),
-        "ts.strictHint": Entry(zhHans: "仅连接可见的私网设备，支持私网 IP、设备名、匹配的票据或已关联的设备码。不会回退到公网。", zhHant: "僅連線到可見的私網裝置，支援私網 IP、裝置名、相符的票據或已關聯的裝置碼。不會回退到公網。", en: "Use a tailnet IP, name, matching ticket or linked device code. No public fallback for these connections."),
+        "ts.strictHint": Entry(zhHans: "直接输入 9 位设备码，首次连接需输入 OpenUU 访问密码。必要时通过寻址服务查号，远控和音视频只走 Tailscale。", zhHant: "直接輸入 9 位裝置碼，首次連線需輸入 OpenUU 存取密碼。必要時透過尋址服務查號，遠端控制和影音只走 Tailscale。", en: "Enter the 9-digit code and, on first use, the OpenUU password. OpenUU may look up the code online. Control, video and audio use only Tailscale."),
+        "ts.matching": Entry(zhHans: "正在通过设备码匹配 Tailscale 节点…", zhHant: "正在透過裝置碼比對 Tailscale 節點…", en: "Matching the device code to a Tailscale node…"),
+        "ts.noPeers": Entry(zhHans: "看不到其他 Tailscale 设备。请确认两端已登录同一网络，且彼此可见。", zhHant: "看不到其他 Tailscale 裝置。請確認兩端已登入同一網路，且彼此可見。", en: "No visible Tailscale peers. Check that both devices are signed in and can see each other on the same tailnet."),
+        "ts.notVisible": Entry(zhHans: "没有匹配的 Tailscale 节点。请确认被控端已接入同一网络，或输入它的 Tailscale IP。", zhHant: "沒有相符的 Tailscale 節點。請確認被控端已連上同一網路，或輸入它的 Tailscale IP。", en: "No matching Tailscale node. Check the host’s tailnet or enter its Tailscale IP."),
+        "ts.ambiguous": Entry(zhHans: "有多个可能的 Tailscale 节点。请核对被控端的 Tailscale IP 后连接。", zhHant: "有多個可能的 Tailscale 節點。請核對被控端的 Tailscale IP 後連線。", en: "Multiple Tailscale matches. Check the host’s Tailscale IP and connect with that address."),
+        "ts.mismatch": Entry(zhHans: "设备身份不一致，已停止连接。请在被控端核对设备码和登录的 Tailscale 节点。", zhHant: "裝置身分不一致，已停止連線。請在被控端核對裝置碼和登入的 Tailscale 節點。", en: "Device identity mismatch. Connection stopped. Check the host’s code and Tailscale node."),
+        "ts.lookupFailed": Entry(zhHans: "暂时无法通过寻址服务查号。请检查网络或直接输入 Tailscale IP。", zhHant: "暫時無法透過尋址服務查號。請檢查網路或直接輸入 Tailscale IP。", en: "Device lookup failed. Check your connection or enter the Tailscale IP directly."),
         "ts.autoHint": Entry(zhHans: "已关联设备会同时尝试 Tailscale 和常规路径。首次选择私网设备后仍需 OpenUU 访问密码。", zhHant: "已關聯裝置會同時嘗試 Tailscale 和一般路徑。首次選擇私網裝置後仍需 OpenUU 存取密碼。", en: "Linked devices can use Tailscale alongside normal routes. First connections still require the OpenUU password."),
         "ts.ready": Entry(zhHans: "已连接", zhHant: "已連線", en: "Connected"),
         "ts.starting": Entry(zhHans: "启动中", zhHant: "啟動中", en: "Starting"),

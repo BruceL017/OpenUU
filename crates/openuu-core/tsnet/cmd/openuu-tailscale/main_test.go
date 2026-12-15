@@ -3,7 +3,8 @@ package main
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -29,6 +30,37 @@ func TestHelperProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func localCoordinator(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	listener.Close()
+	cmd := exec.Command(os.Getenv("OPENUU_TEST_COORD_BIN"))
+	cmd.Env = append(os.Environ(), "OPENUU_COORD_BIND="+addr, "OPENUU_COORD_DATA="+filepath.Join(t.TempDir(), "devices.json"))
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	url := "http://" + addr
+	client := &http.Client{Timeout: time.Second}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		if res, err := client.Get(url + "/health"); err == nil {
+			res.Body.Close()
+			if res.StatusCode == http.StatusOK {
+				return url
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("OpenUU coordinator did not start")
+	return ""
+}
+
 func TestPlugin(t *testing.T) {
 	binary := os.Getenv("OPENUU_TEST_BINARY")
 	if binary == "" {
@@ -81,7 +113,7 @@ func TestPlugin(t *testing.T) {
 		}
 	}
 	cmd := exec.Command(binary, "--ignored", "--nocapture", "--test-threads=1", "plugin_tsnet_quic")
-	cmd.Env = append(os.Environ(), fmt.Sprintf("OU_TEST_ROOT=%s", root))
+	cmd.Env = append(os.Environ(), "OU_TEST_ROOT="+root, "OU_TEST_COORD="+localCoordinator(t))
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)

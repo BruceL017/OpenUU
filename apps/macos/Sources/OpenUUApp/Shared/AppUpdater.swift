@@ -917,10 +917,11 @@ struct BetaVersionTag: View {
     var compact: Bool = false
 
     var body: some View {
-        Text("BETA")
+        let badge: Text = Text("BETA")
             .font(.system(size: compact ? 8.5 : 9.5, weight: .heavy, design: .monospaced))
             .tracking(0.5)
             .foregroundStyle(.orange)
+        badge
             .padding(.horizontal, compact ? 5 : 6)
             .padding(.vertical, compact ? 1.5 : 2)
             .background(Color.orange.opacity(0.16), in: Capsule())
