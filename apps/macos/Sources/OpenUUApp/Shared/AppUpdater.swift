@@ -7,7 +7,7 @@ enum AppVersion {
     static let fallback = "0.12.0"
     /// Non-empty prerelease identifier (e.g. `"exp.1"`, `"beta.1"`) marks a Beta build and shows the BETA tag.
     /// Leave empty (`""`) on stable releases.
-    static let prereleaseTag = "exp.7"
+    static let prereleaseTag = "exp.8"
 
     static var current: String {
         if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,

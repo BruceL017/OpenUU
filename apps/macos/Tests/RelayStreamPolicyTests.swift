@@ -117,6 +117,51 @@ enum RelayStreamPolicyTests {
         precondition(settings() == (3200, 1800, 60, 16_000_000))
     }
 
+    static func checkOriginalRamp() {
+        let engine = ScreenCaptureEngine()
+        engine.networkTier = .wanRelay
+        engine.clientQuality = ClientStreamQualityConfig(mode: .high)
+        let desktop = CGSize(width: 1920, height: 1080)
+        var resize = RelayResizePolicy()
+        engine.relayBudget = RelayStreamBudget(maxLongEdge: 1280, maxFPS: 20, maxBitrateKbps: 1100)
+        for kbps in [1200, 2600, 4900] {
+            let ramp = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 30, maxBitrateKbps: kbps)!
+            engine.relayBudget = resize.apply(ramp, previous: engine.relayBudget)
+            precondition(engine.relayBudget == ramp && resize.pending == nil)
+            for (ms, fps): (UInt32, Int) in [(55, 24), (159, 24), (160, 20), (239, 20), (249, 20), (250, 18), (269, 18), (620, 18)] {
+                engine.linkRTTMs = ms
+                for scale: CGFloat in [1, 2] {
+                    engine.captureScaleFactor = scale
+                    let (w, h) = engine.effectiveEncodeDimensions(for: desktop)
+                    precondition((w, h) == (scale == 1 ? (1920, 1080) : (2560, 1440)))
+                    precondition(engine.effectiveEncodeDimensions(for: CGSize(width: 2560, height: 1440)) == (2560, 1440))
+                    precondition(engine.effectiveTargetFPS(baseFPS: 45, encodedPixels: w * h) == fps)
+                    let bps = engine.computeTargetBitrate(width: Int32(w), height: Int32(h), fps: fps)
+                    precondition(bps == min(kbps * 1000, scale == 1 ? 4_354_560 : 4_900_000))
+                    precondition(engine.idleRefinementDelay(frameInterval: 1 / Double(fps)) == 0.180)
+                }
+            }
+        }
+        engine.clientQuality = ClientStreamQualityConfig(mode: .high, maxLongEdge: 1280, maxFPS: 8, maxBitrateKbps: 850)
+        precondition(engine.effectiveEncodeDimensions(for: desktop) == (1280, 720))
+        precondition(engine.effectiveTargetFPS(baseFPS: 45, encodedPixels: 1280 * 720) == 8)
+        precondition(engine.computeTargetBitrate(width: 1280, height: 720, fps: 8) == 850_000)
+        engine.clientQuality = ClientStreamQualityConfig(mode: .high, maxLongEdge: 320, maxFPS: 4, maxBitrateKbps: 95)
+        precondition(engine.effectiveEncodeDimensions(for: desktop) == (320, 180))
+        precondition(engine.effectiveTargetFPS(baseFPS: 45, encodedPixels: 320 * 180) == 4)
+        precondition(engine.computeTargetBitrate(width: 320, height: 180, fps: 4) == 95_000)
+        engine.clientQuality = ClientStreamQualityConfig(mode: .locked)
+        precondition(engine.effectiveTargetFPS(baseFPS: 45, encodedPixels: 2560 * 1440) == 16)
+        engine.clientQuality = .default
+        precondition(engine.effectiveTargetFPS(baseFPS: 45, encodedPixels: 2560 * 1440) == 30)
+        // An actual congestion cut must still limit Original immediately.
+        engine.clientQuality = ClientStreamQualityConfig(mode: .high)
+        let weak = RelayStreamBudget(maxLongEdge: 960, maxFPS: 15, maxBitrateKbps: 500)
+        engine.relayBudget = resize.apply(weak, previous: engine.relayBudget)
+        precondition(engine.effectiveEncodeDimensions(for: desktop) == (960, 540))
+        precondition(engine.computeTargetBitrate(width: 960, height: 540, fps: 15) == 500_000)
+    }
+
     static func checkRelayDesktop() {
         let engine = ScreenCaptureEngine()
         engine.networkTier = .wanRelay
@@ -380,7 +425,22 @@ enum RelayStreamPolicyTests {
                     precondition(get(kVTCompressionPropertyKey_AverageBitRate, from: hd) as? Int == kbps * 1000)
                     precondition(get(kVTCompressionPropertyKey_DataRateLimits, from: hd) as? [Int] == [kbps * 125, 1])
                 }
+                engine.linkRTTMs = 269
+                for kbps in [1200, 2600, 4900] {
+                    engine.relayBudget = RelayStreamBudget(maxLongEdge: 2560, maxFPS: 30, maxBitrateKbps: kbps)
+                    let fps = engine.effectiveTargetFPS(baseFPS: 45, encodedPixels: width * height)
+                    let bps = min(kbps * 1000, width == 1920 ? 4_354_560 : 4_900_000)
+                    engine.applyDynamicBitrateProperties(session: hd, width: Int32(width), height: Int32(height), fps: fps)
+                    precondition(get(kVTCompressionPropertyKey_ExpectedFrameRate, from: hd) as? Int == 18)
+                    precondition(get(kVTCompressionPropertyKey_AverageBitRate, from: hd) as? Int == bps)
+                    let peak = Int(Double(bps) / 8 * 1.15)
+                    precondition(get(kVTCompressionPropertyKey_DataRateLimits, from: hd) as? [Int] == [peak, 1])
+                }
                 if width == 2560 {
+                    engine.clientQuality = ClientStreamQualityConfig(mode: .high, maxBitrateKbps: 2500)
+                    engine.applyDynamicBitrateProperties(session: hd, width: 2560, height: 1440, fps: 18)
+                    precondition(get(kVTCompressionPropertyKey_AverageBitRate, from: hd) as? Int == 2_500_000)
+                    precondition(get(kVTCompressionPropertyKey_DataRateLimits, from: hd) as? [Int] == [312_500, 1])
                     engine.clientQuality = ClientStreamQualityConfig(mode: .locked)
                     engine.relayBudget = weak
                     let fps = engine.effectiveTargetFPS(baseFPS: 45, encodedPixels: width * height)
@@ -412,6 +472,7 @@ enum RelayStreamPolicyTests {
     static func main() {
         if CommandLine.arguments.contains("--video-toolbox") { checkVideoToolbox() }
         checkBudget()
+        checkOriginalRamp()
         checkRelayDesktop()
         checkLockedOriginal()
         checkDirectPath()

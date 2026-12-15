@@ -394,7 +394,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         return cap;
     }
 
-    private static int ComputeBitrate(int width, int height, int fps, StreamNetworkTier tier, uint rttMs, int congLevel, ClientStreamQualityConfig q)
+    private static int ComputeBitrate(int width, int height, int fps, StreamNetworkTier tier, uint rttMs, int congLevel, ClientStreamQualityConfig q, bool originalRamp)
     {
         long pixels = (long)width * height;
         double fpsFactor = 0.25 + 0.75 * (Math.Clamp(fps, 20, 60) / 60.0);
@@ -402,6 +402,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         {
             StreamNetworkTier.Lan => Math.Max(4_000_000, (int)(Math.Min(16_000_000L, Math.Max(6_000_000L, (long)(pixels * 4.2))) * fpsFactor)),
             StreamNetworkTier.WanDirect => Math.Max(1_800_000, (int)(Math.Min(6_500_000L, Math.Max(2_400_000L, (long)(pixels * 2.1))) * fpsFactor)),
+            StreamNetworkTier.WanRelay when originalRamp => (int)Math.Clamp((long)(pixels * 2.1), 1_200_000L, 4_900_000L),
             StreamNetworkTier.WanRelay => (int)Math.Clamp((long)(pixels * 2.1), 1_500_000L, 9_500_000L),
             _ => 6_000_000
         };
@@ -542,12 +543,17 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 var tier = _networkTier;
                 bool relay = tier == StreamNetworkTier.WanRelay;
                 var budget = ActiveBudget;
-                // With a live budget the core has already reacted to queue delay and RTT.
-                // Keep legacy adaptation available for sessions without budget feedback.
-                uint rtt = budget == null ? _linkRttMs : 0;
+                var q = _clientQuality;
+                bool originalRelay = relay && q.Mode == 1 && budget != null && !_isFloatingPopover;
+                bool originalRamp = originalRelay && budget is
+                    { MaxLongEdge: 2560, MaxFps: 30, MaxBitrateKbps: 1200 or 2600 or 4900 };
+                // During Original's timed ramp RTT only sets cadence. All other
+                // live budgets already account for link conditions in the core.
+                bool useRtt = budget == null || originalRamp;
+                uint rtt = useRtt ? _linkRttMs : 0;
                 // React immediately to a worsening link. Require 15 ms of headroom before
                 // crossing each quality threshold back up, including the FPS and size thresholds.
-                if (relay && budget == null && rtt < relayRttMs)
+                if (relay && useRtt && rtt < relayRttMs)
                     rtt += Math.Min(15u, relayRttMs - rtt);
                 relayRttMs = relay ? rtt : 0;
 
@@ -560,16 +566,21 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 if (coolingDown)
                     cong = Math.Min(cong, appliedCongestion);
                 appliedCongestion = cong;
-                var q = _clientQuality;
                 int effFps = EffectiveFps(_baseFps, tier, rtt, cong, q);
+                // Keep the 0.10.3 cadence across all three stages so a rate
+                // increase alone does not rebuild the MFT and force a new IDR.
+                if (originalRamp)
+                {
+                    effFps = Math.Min(effFps, rtt >= 250 ? 18 : rtt >= 160 ? 20 : 24);
+                    if (q.MaxFps > 0) effFps = Math.Min(effFps, q.MaxFps);
+                }
                 if (budget != null) effFps = Math.Min(effFps, budget.MaxFps);
                 var dims = ComputeDimensions(snapLogW, snapLogH, snapPhysW, snapPhysH, tier, _dynamicResolutionEnabled, rtt, cong, q, budget);
                 reportedW = dims.ReportedW;
                 reportedH = dims.ReportedH;
-                int bitrate = ComputeBitrate(dims.EncW, dims.EncH, effFps, tier, rtt, cong, q);
+                int bitrate = ComputeBitrate(dims.EncW, dims.EncH, effFps, tier, rtt, cong, q, originalRamp);
                 if (budget != null) bitrate = Math.Min(bitrate, budget.MaxBitrateKbps * 1000);
                 bool locked = q.Mode == StreamQualityModes.Locked;
-                bool originalRelay = relay && q.Mode == 1 && budget != null && !_isFloatingPopover;
                 long pixels = (long)dims.EncW * dims.EncH;
                 if (locked && tier != StreamNetworkTier.Lan)
                 {
@@ -577,7 +588,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     int detailFps = (int)(bitrate * 100L / (pixels * 8L));
                     effFps = Math.Min(effFps, Math.Max(1, detailFps));
                 }
-                else if (originalRelay && pixels > 1280 * 720 && bitrate <= 2_700_000)
+                else if (originalRelay && !originalRamp && pixels > 1280 * 720 && bitrate <= 2_700_000)
                 {
                     // Match macOS Original while probing a relay. Keep the full bitrate
                     // for fewer frames so the first 1080p desktop stays legible.

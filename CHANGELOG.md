@@ -4,6 +4,26 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.0-exp.8] - 2026-12-14
+
+### English
+
+OpenUU v0.12.0-exp.8 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- **Update the host and select Original on the controller.** The controller can stay on exp.7. For a single relayed desktop, macOS and Windows hosts again use the v0.10.3 resolution and bitrate ramp. A Retina desktop can reach 2560 × 1440 from the first frame. A native 1080p source stays at 1080p.
+- The bitrate ceiling starts at 1.2 Mbps, rises to 2.6 Mbps after 1.5 seconds and reaches 4.9 Mbps after 3.5 seconds. Actual bitrate depends on the source, device and viewer limits. A quiet desktop can progress through all three stages. On macOS a still picture can get an extra refinement frame at each increase.
+- High latency or a low bandwidth estimate alone no longer reduces Original resolution. Dropped frames, sender stalls or sustained forward queueing can temporarily reduce quality. The host resumes the ramp once delivery recovers. A larger first frame can take longer to arrive, and severe congestion can still cause stalls. Multiple active windows share bandwidth. Auto and Locked Original retain their own policies.
+- End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android keeps build 1200. iOS and HarmonyOS require signing. Verify downloads with SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.8 为自愿试用的 Beta 版，稳定通道仍为 v0.11.0。
+
+- **更新被控端，在控制端选择「原画」。** 控制端可以继续使用 exp.7。单路中继桌面恢复了 0.10.3 的原画分辨率和码率爬升策略，适用于 macOS 和 Windows 被控端。Retina 桌面从首帧起即可达到 2560 × 1440，原生 1080p 画面保持 1080p。
+- 码率上限从 1.2 Mbps 起步，1.5 秒后升至 2.6 Mbps，3.5 秒后升至 4.9 Mbps。实际码率取决于画面内容、设备和控制端设置。桌面变化很少时也会正常升档，macOS 每次升档后还可为静止画面补发一帧。
+- 高延迟或带宽估值偏低不会单独触发原画降分辨率。丢帧、发送阻塞或视频持续积压时会暂时退让，传输稳定后恢复爬升。首帧较大时等待时间可能变长，严重拥塞时仍可能卡顿。多窗口共享带宽，「自动」和「锁原画」沿用各自的策略。
+- 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号仍为 1200。iOS 和鸿蒙需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
 ## [v0.12.0-exp.7] - 2026-12-14
 
 ### English
