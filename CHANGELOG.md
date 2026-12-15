@@ -4,6 +4,26 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.0-exp.6] - 2026-12-14
+
+### English
+
+OpenUU v0.12.0-exp.6 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- **macOS now matches a 9-digit OpenUU code to a Tailscale device automatically.** Sign both devices into the same tailnet, enable hosting on the remote Mac, and select **Use only Tailscale for new remote sessions** on the controller. Enter the usual code and access password. No manual peer selection is needed when there is a unique match.
+- OpenUU checks local trust first. When needed, it uses the configured coordination service to look up the host identity. The first lookup sends the code and a password proof. The app verifies the certificate fingerprint before sending the password. Control, video and audio stay on Tailscale, which may use its own relay. There is no LAN or Iroh fallback in this mode.
+- The app checks saved bindings, plugin node names and system hostnames. If the host is missing or ambiguous, check device visibility or use its Tailscale IP. This update keeps the exp.5 desktop P2P and relay recovery changes, installed plugins and node data.
+- End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android keeps build 1200. iOS and HarmonyOS require signing. Verify downloads with SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.6 为自愿试用的 Beta 版，稳定通道仍为 v0.11.0。
+
+- **macOS 支持用 9 位 OpenUU 设备码自动匹配 Tailscale 设备**。两端登录同一 Tailscale 网络，被控 Mac 开启被控服务。控制端勾选「新建远控连接仅用 Tailscale」，输入平时的设备码和访问密码。能唯一匹配时无需手动选设备。
+- 优先使用本地信任记录，必要时通过已配置的寻址服务查询设备身份。首次查号发送设备码和密码校验值，连接时先核对主机证书指纹再发送访问密码。远控和音视频只走 Tailscale，可能经过 Tailscale 自身的中继，不会回退到局域网或 Iroh。
+- 依次匹配已关联节点、插件节点名和系统主机名。找不到设备或存在多个匹配时，请检查设备可见性，或直接输入被控端的 Tailscale IP。保留 exp.5 的桌面端物理网卡直连和中继重连优化，沿用已安装的插件和节点数据。
+- 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号仍为 1200。iOS 和鸿蒙需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
 ## [v0.12.0-exp.5] - 2026-12-14
 
 ### English
