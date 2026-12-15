@@ -128,7 +128,7 @@ fn lan_transport_config() -> Arc<TransportConfig> {
 }
 
 /// WAN / Public IPv6 / DDNS QUIC profile: avoids 2 MiB initial burst that causes ISP router Bufferbloat.
-fn wan_transport_config() -> Arc<TransportConfig> {
+pub(crate) fn wan_transport_config() -> Arc<TransportConfig> {
     let mut cfg = TransportConfig::default();
     cfg.keep_alive_interval(Some(Duration::from_secs(3)));
     cfg.max_idle_timeout(Some(Duration::from_secs(12).try_into().unwrap()));
@@ -264,6 +264,16 @@ impl SessionBackend {
                 } else {
                     LinkMode::WanDirect
                 };
+                #[cfg(feature = "embedded-tsnet")]
+                let mode = if crate::tsnet::is_overlay(addr.ip()) && !crate::tsnet::is_direct(addr.ip()) {
+                    LinkMode::WanRelay
+                } else { mode };
+                #[cfg(target_os = "macos")]
+                let mode = match crate::tailscale::path(addr.ip()) {
+                    Some(true) => LinkMode::WanDirect,
+                    Some(false) => LinkMode::WanRelay,
+                    None => mode,
+                };
                 let physical_lan = mode == LinkMode::Lan && is_verified_physical_lan_peer(addr.ip());
                 let rtt_ms = c.rtt().as_millis().min(9999) as u32;
                 LinkTelemetry {
@@ -284,6 +294,12 @@ impl SessionBackend {
                 let addr = c.remote_address();
                 let is_v6 = addr.is_ipv6();
                 let proto = match (tel.mode, is_v6) {
+                    #[cfg(target_os = "macos")]
+                    _ if crate::tailscale::path(addr.ip()).is_some() => "QUIC (Tailscale)",
+                    #[cfg(feature = "embedded-tsnet")]
+                    _ if crate::tsnet::is_overlay(addr.ip()) => {
+                        "QUIC (embedded tsnet)"
+                    }
                     (LinkMode::Lan, true) => "QUIC LAN (IPv6 UDP)",
                     (LinkMode::Lan, false) => "QUIC LAN (IPv4 UDP)",
                     (_, true) => "QUIC Direct (IPv6 UDP)",
@@ -638,6 +654,7 @@ pub struct PeerSession {
     next_diag_probe_id: std::sync::atomic::AtomicU64,
     peer_os: String,
     peer_name: String,
+    pub(crate) peer_device_id: String,
 }
 
 impl PeerSession {
@@ -1156,10 +1173,7 @@ pub struct IncomingChannels {
     pub audio_rx: mpsc::Receiver<AudioFrame>,
 }
 
-/// Bind a QUIC Host server on `bind_addr`. When `0.0.0.0:port` is passed, automatically upgrades to a
-/// dual-stack `[::]:port` UDP socket (`IPV6_V6ONLY = false`) when supported by the OS so Mainland China
-/// native public IPv6 and LAN IPv4 both work simultaneously!
-pub fn bind_host_endpoint(identity: &DeviceIdentity, bind_addr: SocketAddr) -> Result<Endpoint> {
+pub(crate) fn quinn_server_config(identity: &DeviceIdentity) -> Result<quinn::ServerConfig> {
     init_crypto();
     let (certs, key) = identity.rustls_cert_and_key();
     let mut server_crypto = rustls::ServerConfig::builder()
@@ -1170,7 +1184,25 @@ pub fn bind_host_endpoint(identity: &DeviceIdentity, bind_addr: SocketAddr) -> R
 
     let quic_server_cfg = QuicServerConfig::try_from(server_crypto)
         .map_err(|e| OpenUUError::Crypto(format!("quic server config failed: {e}")))?;
-    let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_server_cfg));
+    Ok(quinn::ServerConfig::with_crypto(Arc::new(quic_server_cfg)))
+}
+
+#[cfg(feature = "embedded-tsnet")]
+pub async fn bind_tsnet_host(
+    identity: &DeviceIdentity,
+    dir: &std::path::Path,
+    port: u16,
+) -> Result<Endpoint> {
+    let mut config = quinn_server_config(identity)?;
+    config.transport_config(wan_transport_config());
+    Ok(crate::tsnet::bind(Some(identity), dir, port, Some(config)).await?)
+}
+
+/// Bind a QUIC Host server on `bind_addr`. When `0.0.0.0:port` is passed, automatically upgrades to a
+/// dual-stack `[::]:port` UDP socket (`IPV6_V6ONLY = false`) when supported by the OS so Mainland China
+/// native public IPv6 and LAN IPv4 both work simultaneously!
+pub fn bind_host_endpoint(identity: &DeviceIdentity, bind_addr: SocketAddr) -> Result<Endpoint> {
+    let mut server_config = quinn_server_config(identity)?;
     server_config.transport_config(lan_transport_config());
 
     // Upgrade unspecified IPv4 `0.0.0.0:port` to dual-stack `[::]:port` if available.
@@ -1516,6 +1548,7 @@ async fn complete_host_handshake(
         is_web_peer,
         hello.os.clone(),
         hello.device_name.clone(),
+        hello.device_id.clone(),
     );
     session.set_host_diag_snapshot(HostDiagSnapshot {
         host_name: host_identity.device_name.clone(),
@@ -1666,6 +1699,37 @@ pub async fn dial_host_pinned(
     host_addr: SocketAddr,
     expected_cert_fingerprint: Option<String>,
 ) -> Result<PendingClientTransport> {
+    dial_quinn(host_addr, expected_cert_fingerprint, None, None).await
+}
+
+#[cfg(feature = "embedded-tsnet")]
+pub async fn dial_tsnet_peer(
+    identity: &DeviceIdentity, remote: &str, port: u16, fingerprint: String,
+) -> Result<PendingClientTransport> {
+    if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(OpenUUError::Wan("missing Headscale peer certificate pin".into()));
+    }
+    let root = crate::tsnet::state_dir().ok_or_else(|| OpenUUError::Wan("tsnet disabled".into()))?;
+    let endpoint = crate::tsnet::bind(Some(identity), &root, 0, None).await?;
+    // A newly enrolled peer can appear after tsnet first reports online.
+    let mut peer = crate::tsnet::lookup(identity, remote).await;
+    for delay_ms in [150, 300, 600] {
+        if peer.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        peer = crate::tsnet::lookup(identity, remote).await;
+    }
+    let (ip, _) = peer?;
+    dial_quinn(SocketAddr::new(ip.into(), port), Some(fingerprint), Some(identity), Some(endpoint)).await
+}
+
+pub(crate) async fn dial_quinn(
+    host_addr: SocketAddr,
+    expected_cert_fingerprint: Option<String>,
+    _identity: Option<&DeviceIdentity>,
+    prepared: Option<Endpoint>,
+) -> Result<PendingClientTransport> {
     init_crypto();
     let verifier = PinnedOrTofuVerifier {
         expected_fingerprint: expected_cert_fingerprint,
@@ -1691,7 +1755,20 @@ pub async fn dial_host_pinned(
     } else {
         "[::]:0".parse().unwrap()
     };
-    let mut endpoint = Endpoint::client(bind_addr)?;
+    #[cfg(target_os = "macos")]
+    let prepared = match prepared {
+        Some(ep) => Some(ep),
+        None => crate::tailscale::client(host_addr.ip()).await?,
+    };
+    let mut endpoint = match prepared {
+        Some(endpoint) => endpoint,
+        #[cfg(feature = "embedded-tsnet")]
+        None if crate::tsnet::is_overlay(host_addr.ip()) => {
+            let dir = crate::tsnet::state_dir().ok_or_else(|| OpenUUError::Wan("tsnet disabled".into()))?;
+            crate::tsnet::bind(_identity, &dir, 0, None).await?
+        }
+        None => Endpoint::client(bind_addr)?,
+    };
     endpoint.set_default_client_config(client_config);
 
     let conn = endpoint.connect(host_addr, "openuu.local")?.await?;
@@ -1751,7 +1828,7 @@ pub async fn connect_to_host_pinned_with_options(
     Option<String>,
     Option<String>,
 )> {
-    let pending = dial_host_pinned(host_addr, expected_cert_fingerprint).await?;
+    let pending = dial_quinn(host_addr, expected_cert_fingerprint, Some(client_identity), None).await?;
     pending
         .handshake_with_options(client_identity, pairing_pin, diagnostic_only)
         .await
@@ -1937,6 +2014,7 @@ async fn complete_client_handshake(
         false,
         ack.os.clone(),
         ack.device_name.clone(),
+        ack.device_id.clone(),
     );
     Ok((session, channels, ack, verified_host_pk))
 }
@@ -1948,6 +2026,7 @@ fn spawn_session_loops(
     is_web_host_peer: bool,
     peer_os: String,
     peer_name: String,
+    peer_device_id: String,
 ) -> (Arc<PeerSession>, IncomingChannels) {
     let (ctrl_out_tx, ctrl_out_rx) = mpsc::channel::<pb::ControlEnvelope>(256);
     let (vid_out_tx, vid_out_rx) = mpsc::channel::<VideoFrame>(48);
@@ -2435,6 +2514,7 @@ fn spawn_session_loops(
         next_diag_probe_id: std::sync::atomic::AtomicU64::new(1),
         peer_os,
         peer_name,
+        peer_device_id,
     });
 
     (
@@ -2843,10 +2923,67 @@ mod tests {
     #[tokio::test]
     async fn loopback_quic_handshake_control_and_video() {
         let host_id = DeviceIdentity::ephemeral("Host-Mac").unwrap();
+        let endpoint = bind_host_endpoint(&host_id, "127.0.0.1:0".parse().unwrap()).unwrap();
+        exercise_quic(host_id, endpoint).await;
+    }
+
+    #[cfg(feature = "embedded-tsnet")]
+    #[tokio::test]
+    #[ignore = "requires scripts/test-tsnet.sh with local control and DERP"]
+    async fn embedded_tsnet_quic() {
+        let dir = crate::tsnet::state_dir().unwrap();
+        let host_id = DeviceIdentity::ephemeral("Host-Mac").unwrap();
+        let endpoint = bind_tsnet_host(&host_id, &dir.with_file_name("host"), 39481)
+            .await
+            .unwrap();
+        let addr = endpoint.local_addr().unwrap();
+        assert!(crate::tsnet::tail_ip(addr.ip()));
+        eprintln!("embedded host {addr}");
+        tokio::time::timeout(Duration::from_secs(45), async {
+            let client = DeviceIdentity::ephemeral("Unpaired").unwrap();
+            let (host, remote) = tokio::join!(
+                accept_client_session(&endpoint, &host_id, Some("123456")),
+                connect_to_host(&client, addr, "000000")
+            );
+            assert!(matches!(host, Err(OpenUUError::PairingRejected(_))));
+            assert!(matches!(remote, Err(OpenUUError::PairingRejected(_))));
+            exercise_quic(host_id, endpoint).await;
+        })
+        .await
+        .expect("tsnet QUIC timed out");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires two helper processes from scripts/test-tailscale-plugin.sh"]
+    async fn plugin_tsnet_quic() {
+        let root = std::env::var("OU_TEST_ROOT").unwrap();
+        let host_id = DeviceIdentity::ephemeral("Host-Mac").unwrap();
+        let mut cfg = quinn_server_config(&host_id).unwrap();
+        cfg.transport_config(wan_transport_config());
+        let endpoint = crate::tailscale::bind(&format!("{root}/host"), 39481, Some(cfg)).await.unwrap();
+        let addr = endpoint.local_addr().unwrap();
+        let json = serde_json::json!({
+            "plugin": true, "only": true, "socket": format!("{root}/client"),
+            "peers": [{"name":"host","ip":addr.ip().to_string()}]
+        });
+        let config = std::ffi::CString::new(json.to_string()).unwrap();
+        assert_eq!(unsafe {crate::tailscale::openuu_set_tailscale_json(config.as_ptr())},0);
+        let client = DeviceIdentity::ephemeral("Client").unwrap();
+        let (host,remote) = tokio::join!(
+            accept_client_session(&endpoint, &host_id, Some("123456")),
+            connect_to_host(&client, addr, "000000")
+        );
+        assert!(matches!(host,Err(OpenUUError::PairingRejected(_))));
+        assert!(matches!(remote,Err(OpenUUError::PairingRejected(_))));
+        exercise_quic(host_id,endpoint).await;
+        assert_eq!(unsafe {crate::tailscale::openuu_set_tailscale_json(c"{}".as_ptr())},0);
+        assert!(crate::tailscale::client(addr.ip()).await.unwrap().is_none());
+    }
+
+    async fn exercise_quic(host_id: DeviceIdentity, endpoint: Endpoint) {
         let client_id = DeviceIdentity::ephemeral("Client-Mac").unwrap();
         let pin = "123456";
-
-        let endpoint = bind_host_endpoint(&host_id, "127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = endpoint.local_addr().unwrap();
 
         let host_task = tokio::spawn(async move {
@@ -2888,6 +3025,17 @@ mod tests {
         host_session.send_video_frame(&sample_frame).await.unwrap();
         let received_frame = client_ch.video_rx.recv().await.unwrap();
         assert_eq!(received_frame, sample_frame);
+
+        // Exercise fragmentation and backpressure across many datagrams.
+        let large = VideoFrame {
+            timestamp_us: 1_016_667,
+            payload: Bytes::from(vec![0x5a; 256 * 1024]),
+            ..sample_frame
+        };
+        host_session.send_video_frame(&large).await.unwrap();
+        let received = client_ch.video_rx.recv().await.unwrap();
+        assert_eq!(received.payload.len(), large.payload.len());
+        assert!(received == large);
 
         let sample_audio = AudioFrame {
             codec: AudioCodec::AacLc,

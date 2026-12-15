@@ -625,6 +625,7 @@ struct RemoteControlHomeView: View {
                 Label(L10n.t("client.card_title"), systemImage: "paperplane.fill")
                     .font(.system(size: 14.5, weight: .semibold))
                 Spacer()
+                TailPeerMenu(provider: state.tailscale, choose: state.chooseTailscalePeer)
                 if !deviceBook.devices.isEmpty {
                     Menu {
                         ForEach(deviceBook.devices) { dev in

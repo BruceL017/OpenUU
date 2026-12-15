@@ -301,6 +301,21 @@ The transport and protocol core is shared Rust (`openuu-core`); each platform ha
 open ./build/OpenUU.app
 ```
 
+**Optional Tailscale networking on macOS**
+
+Open **Settings → Tailscale**. Leave it off for the existing LAN and Iroh paths. Choose **System client** to use a signed-in local Tailscale installation. In the macOS Beta, choose **Download and install** for the standalone helper or **Install from file** for a matching release asset. Select **Plugin**, then sign in through the official Tailscale website. The helper is a separate node. Only one provider is active at a time.
+
+Select a device from the home screen or enter its tailnet IPv4 or MagicDNS name. The host must run OpenUU and allow its UDP port (default 39481). Use the usual OpenUU password. **Tailscale only** restricts new outbound remote sessions to locally known peers. It does not change the host’s other listeners. See [setup, routing and verification](docs/tailscale.md).
+
+Build the optional helper separately with Go 1.27.4 or newer and Python 3. For a local Apple Silicon test build:
+
+```bash
+./scripts/build-tailscale-plugin.sh
+MACOS_ARCH=arm64 OPENUU_ENABLE_TS_PLUGIN=1 ./scripts/build-macos.sh
+./scripts/test-tailscale-provider.sh
+./scripts/test-tailscale-plugin.sh
+```
+
 **Windows Client & Host**
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1

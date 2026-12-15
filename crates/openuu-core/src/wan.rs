@@ -221,6 +221,9 @@ pub fn is_unusable_direct_ip(ip: IpAddr) -> bool {
                 || v4.is_broadcast()
                 || v4.is_multicast()
                 || o[0] == 0
+                // Shared/overlay addresses are meaningful only within a specific
+                // private network. Never publish them as global ticket routes.
+                || (o[0] == 100 && (64..=127).contains(&o[1]))
                 || o[0] >= 240
                 || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // RFC 2544 / TUN Fake-IP (198.18.0.0/15)
                 || (o[0] == 192 && o[1] == 0 && o[2] == 2) // TEST-NET-1
@@ -247,7 +250,7 @@ pub fn is_unusable_direct_ip(ip: IpAddr) -> bool {
 /// 0 = Genuine Global Unicast IPv6 (2000::/3, fastest direct path across CGNAT ISPs in Mainland China)
 /// 1 = Public Unicast IPv4
 /// 2 = Private RFC1918 LAN IPv4 (192.168/16, 10/8, 172.16/12)
-/// 3 = CGNAT / Overlay 100.64.0.0/10 / Deprecated 6to4 / Teredo
+/// 3 = Deprecated 6to4 / Teredo
 /// 4 = Loopback / Unusable
 fn addr_priority(ip: IpAddr) -> u8 {
     if is_unusable_direct_ip(ip) {
@@ -271,9 +274,6 @@ fn addr_priority(ip: IpAddr) -> u8 {
         IpAddr::V4(v4) => {
             if v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() {
                 4
-            } else if v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64 {
-                // CGNAT / Tailscale / Surge 100.64.0.0/10
-                3
             } else if v4.is_private() {
                 // RFC1918 physical LAN
                 2
@@ -1855,6 +1855,16 @@ mod tests {
         assert_eq!(outcome.nat_type_code(), "cone");
         outcome.symmetric_nat = true;
         assert_eq!(outcome.nat_type_code(), "symmetric");
+    }
+
+    #[test]
+    fn overlay_addresses_stay_out_of_public_tickets() {
+        for ip in ["100.64.0.1", "100.127.255.254", "::ffff:100.65.0.1"] {
+            assert!(is_unusable_direct_ip(ip.parse().unwrap()));
+        }
+        for ip in ["100.63.255.254", "100.128.0.1"] {
+            assert!(!is_unusable_direct_ip(ip.parse().unwrap()));
+        }
     }
 
     #[test]

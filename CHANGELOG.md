@@ -4,6 +4,28 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.0-exp.3] - 2026-12-14
+
+### English
+
+OpenUU v0.12.0-exp.3 is an opt-in Beta. The stable channel remains on v0.11.0.
+
+- **Optional Tailscale for macOS.** LAN and Iroh remain the defaults. In Settings → Tailscale, select **System client** to reuse an existing login. Alternatively, choose **Download and install**, select **Plugin** and sign in on the official Tailscale site to add a separate node. No self-hosted server is required. For offline installation, select the matching `OpenUU-v0.12.0-exp.3-Tailscale-arm64` or `-x86_64` file in the app.
+- Select a peer on the home screen or enter its tailnet IPv4 address or MagicDNS name. Enable OpenUU hosting on the remote Mac, allow UDP 39481 by default and use the usual OpenUU password. **Tailscale only** restricts new outbound sessions. LAN and Iroh listeners remain available on the host.
+- The native core excludes shared addresses in 100.64.0.0/10 from public candidates. Other platforms, including mobile, do not include the Tailscale settings or plugin.
+- Local tests covered control and video with two plugin processes. We retrieved an official login URL. An authenticated cross-network session on the official service and any improvement in direct connection rates remain unverified.
+- End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages are unsigned. Android keeps build 1200. iOS and HarmonyOS require signing. Verify downloads with SHA256SUMS.txt.
+
+### 简体中文
+
+OpenUU v0.12.0-exp.3 为自愿试用的 Beta 版，稳定通道仍为 v0.11.0。
+
+- **macOS 可选接入 Tailscale**。默认仍使用局域网和 Iroh。在「设置 → Tailscale」中选择「系统客户端」可复用本机登录状态。也可以点「下载并安装」，选择「独立插件」，在 Tailscale 官网登录并授权独立节点，无需自建服务器。离线安装时，在应用内选择对应架构的 `OpenUU-v0.12.0-exp.3-Tailscale-arm64` 或 `-x86_64` 文件。
+- 在首页选择设备，或输入私网 IPv4 地址或 MagicDNS 名称。被控 Mac 需开启 OpenUU 被控服务，放行默认 UDP 端口 39481，连接时使用原有 OpenUU 访问密码。「仅用 Tailscale」只限制新建的出站远控连接，被控端仍保留局域网和 Iroh 监听。
+- 原生核心会从公网候选地址中排除 100.64.0.0/10 共享地址段。移动端等其他平台暂未提供 Tailscale 设置和插件。
+- 本地双插件进程已验证控制和视频传输，也已取得官方登录链接。尚未通过官方账号完成跨网实测，无法确认直连成功率是否提升。
+- 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 包未签名。Android 构建号仍为 1200。iOS 和鸿蒙需自行签名。请用 SHA256SUMS.txt 校验下载文件。
+
 ## [v0.12.0-exp.2] - 2026-12-14
 
 ### English

@@ -178,6 +178,8 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         }
     }
 
+    private(set) var connectedTailIP: String?
+
     private func setupBridgeCallbacks() {
         bridge.onStatus = { [weak self] msg in
             Task { @MainActor [weak self] in
@@ -201,7 +203,9 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                         hevcUnsupported: false
                     )
                     self.bridge.requestAppList()
-                    let remoteDevID = self.bridge.getIdentitySnapshot()?.trusted_peers.first?.device_id ?? ""
+                    let snapshot = self.bridge.getIdentitySnapshot()
+                    self.connectedTailIP = snapshot?.active_tail_ip
+                    let remoteDevID = snapshot?.active_peer_id ?? ""
                     self.onConnected?(self, rawName, remoteDevID)
                     if self.autoOpenFullDesktopOnConnect {
                         self.autoOpenFullDesktopOnConnect = false

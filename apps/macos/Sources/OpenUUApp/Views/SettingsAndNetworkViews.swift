@@ -134,6 +134,8 @@ struct GeneralSettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
+                TailscaleSettings(state: state, provider: state.tailscale)
+
                 // 2. Startup & Auto-Host
                 GroupBox(L10n.t("settings.startup_group")) {
                     VStack(alignment: .leading, spacing: 10) {

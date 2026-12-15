@@ -45,6 +45,30 @@ hdiutil create \
   -format UDZO \
   "$REL_DIR/OpenUU-v${RELEASE_VERSION}-macOS-x86_64.dmg"
 
+# Ship each helper separately, only when its digest is pinned by the matching app.
+for arch in arm64 x86_64; do
+  app="$ROOT_DIR/build/OpenUU.app"
+  if [ "$arch" = x86_64 ]; then app="$ROOT_DIR/build/OpenUU-x86_64.app"; fi
+  manifest="$app/Contents/Resources/tailscale.json"
+  if [ -f "$manifest" ]; then
+    helper="$ROOT_DIR/build/plugins/OpenUU-Tailscale-$arch"
+    asset="OpenUU-v${RELEASE_VERSION}-Tailscale-$arch"
+    codesign --verify --strict "$helper"
+    lipo -verify_arch "$arch" "$helper"
+    python3 - "$manifest" "$helper" "$asset" <<'PYHELPER'
+import hashlib, json, pathlib, sys
+manifest, binary, name = sys.argv[1:]
+meta = json.loads(pathlib.Path(manifest).read_text())
+if hashlib.sha256(pathlib.Path(binary).read_bytes()).hexdigest() != meta["sha256"]:
+    sys.exit("Plugin digest mismatch")
+if meta["url"] and not meta["url"].endswith("/" + name):
+    sys.exit("Plugin download name mismatch")
+PYHELPER
+    cp "$helper" "$REL_DIR/$asset"
+    cp "$app/Contents/Resources/Tailscale-Notices.txt" "$REL_DIR/$asset-notices.txt"
+  fi
+done
+
 echo "==> 3/5 Copying OpenUU-v${RELEASE_VERSION}-Android-arm64.apk ..."
 cp "$ROOT_DIR/build/OpenUU-Android.apk" "$REL_DIR/OpenUU-v${RELEASE_VERSION}-Android-arm64.apk"
 

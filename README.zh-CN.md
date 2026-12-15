@@ -301,6 +301,21 @@ OpenUU 默认使用公共节点，开箱即可跨公网连接，不需要先准�
 open ./build/OpenUU.app
 ```
 
+**macOS 可选 Tailscale 网络扩展**
+
+打开 **设置 → Tailscale**。默认关闭，保留现有局域网和 Iroh 路径。已有 Tailscale 的用户选择 **系统客户端** 即可使用本机登录状态。macOS Beta 可直接 **下载并安装** 独立组件，也可选择 **从文件安装** 对应版本和架构的插件，选择 **独立插件** 后通过 Tailscale 官网登录。插件作为独立节点入网，每次只启用一种接入方式。
+
+在首页选择设备，或输入私网 IPv4、MagicDNS 名称。被控端须开启 OpenUU 被控服务，网络策略需允许其 UDP 端口（默认 39481）。使用原有 OpenUU 访问密码。**新建远控连接仅用 Tailscale** 只允许连接本机可见的私网设备，不改变被控端其他监听方式。详见[接入方式、路由和验证](docs/tailscale.md)。
+
+可选插件需 Go 1.27.4 或更新版本及 Python 3。Apple Silicon 本地测试构建命令如下。
+
+```bash
+./scripts/build-tailscale-plugin.sh
+MACOS_ARCH=arm64 OPENUU_ENABLE_TS_PLUGIN=1 ./scripts/build-macos.sh
+./scripts/test-tailscale-provider.sh
+./scripts/test-tailscale-plugin.sh
+```
+
 **Windows 控制端 & 被控端**
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1

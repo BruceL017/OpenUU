@@ -58,6 +58,7 @@ final class AppState: ObservableObject {
 
     // Multi-Host Device Book & Concurrent Sessions
     let deviceBook = DeviceBookStore()
+    let tailscale = TailscaleProvider()
     @Published var sessions: [String: RemotePeerSession] = [:]
     @Published var activeSessionOrder: [String] = []
     @Published var selectedSessionID: String?
@@ -443,6 +444,7 @@ final class AppState: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                self.tailscale.shutdown()
                 self.sleepPreventer.releaseAll()
                 self.hostBridge.stopHost()
                 self.captureManager.audioStreamer.stopSynchronously()
@@ -502,6 +504,9 @@ final class AppState: ObservableObject {
             }
         }
 
+        tailscale.start(endpoint: hostBridge.getIdentitySnapshot()?.endpoint_id ?? "") { json in
+            OpenUUBridge.setTailscaleRoutes(json)
+        }
         setupHostCallbacks()
         setupSharedManagers()
     }
@@ -1040,6 +1045,13 @@ final class AppState: ObservableObject {
         sess.connect(password: password, autoOpenDesktop: autoOpenDesktop)
     }
 
+    func chooseTailscalePeer(_ peer: TailPeer) {
+        quickConnectTarget = peer.ip
+        // Never carry a password from a different target into a tailnet session.
+        quickConnectPassword = ""
+        selectedTab = .remoteHome
+    }
+
     /// Quick-connect from the Home screen (`远程控制` tab). Automatically enrolls into Device Book on success!
     func connectFromQuickInput(autoOpenDesktop: Bool = false) {
         let rawTarget = DeviceCodeFormatter.sanitizeForUse(quickConnectTarget)
@@ -1182,6 +1194,9 @@ final class AppState: ObservableObject {
                 port: connectedSess.port,
                 passwordUsed: self.quickConnectPassword
             )
+            if let ip = connectedSess.connectedTailIP {
+                self.tailscale.remember(ip: ip, device: remoteDevID)
+            }
             connectedSess.alias = saved.alias
             self.selectedSessionID = connectedSess.id
             self.refreshIdentitySnapshot()
@@ -1323,6 +1338,7 @@ final class AppState: ObservableObject {
     }
 
     func probeAllSavedDevicesNow() {
+        if tailscale.mode != .off && tailscale.only { return }
         let queries = deviceBook.devices.map { d in
             let matchedTrusted = trustedPeers.first { tp in
                 (!d.remoteDeviceID.isEmpty && tp.device_id == d.remoteDeviceID)
@@ -1896,6 +1912,13 @@ final class AppState: ObservableObject {
             return
         }
 
+        if tailscale.mode != .off && tailscale.only {
+            var report = LinkDiagReportModel()
+            report.error = L10n.t("ts.liveOnly")
+            storeDiagResult(report, telemetry: nil, for: device.id)
+            return
+        }
+
         // Case 2: Standalone probe against a saved device -> requires saved password, explicit password, or TrustedPeer
         let typed = (explicitPassword ?? diagPasswordInput).trimmingCharacters(in: .whitespacesAndNewlines)
         let saved = device.savedPassword.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2017,6 +2040,7 @@ final class AppState: ObservableObject {
     }
 
     func revokeTrustedPeer(_ peer: TrustedPeerModel) {
+        tailscale.forget(device: peer.device_id)
         hostBridge.removeTrustedPeer(deviceID: peer.device_id)
         probeBridge.removeTrustedPeer(deviceID: peer.device_id)
         for s in sessions.values {

@@ -95,6 +95,9 @@ int32_t openuu_connect_client(
 /// Smart 5-layer cascading connect: accepts a 9-digit device code ("839 201 475"), a `openuu://` ticket,
 /// a TrustedPeer `device_id`/`endpoint_id`, or `host[:port]` (IPv4 / IPv6 / DDNS domain).
 /// Automatically cascades: LAN mDNS -> Global IPv6 / STUN P2P -> Self-hosted HK Relay -> Public n0 Fallback.
+#ifdef __APPLE__
+int32_t openuu_set_tailscale_json(const char *json);
+#endif
 int32_t openuu_connect_smart(
     OpenUURuntime *rt,
     const char *target,

@@ -135,6 +135,8 @@ struct LinkDiagReportModel: Codable, Equatable, Sendable {
 }
 
 struct IdentitySnapshotModel: Codable, Sendable {
+    let active_peer_id: String?
+    let active_tail_ip: String?
     let device_id: String
     let device_name: String
     let device_code: String
@@ -879,5 +881,11 @@ private func openuuDiagResultTrampoline(ctx: UnsafeMutableRawPointer?, jsonPtr: 
     if let data = str.data(using: .utf8),
        let report = try? JSONDecoder().decode(LinkDiagReportModel.self, from: data) {
         bridge.onDiagResult?(report)
+    }
+}
+
+extension OpenUUBridge {
+    static func setTailscaleRoutes(_ json: String) {
+        _ = json.withCString { openuu_set_tailscale_json($0) }
     }
 }
