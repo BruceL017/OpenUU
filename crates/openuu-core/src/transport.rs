@@ -109,7 +109,8 @@ impl ServerCertVerifier for PinnedOrTofuVerifier {
     }
 }
 
-/// Low-latency LAN QUIC profile (safe 1200-byte initial MTU for WireGuard/Tailscale/IPv6 compatibility).
+/// Low-latency LAN / Tailscale QUIC profile (safe 1200-byte initial MTU for WireGuard/Tailscale/IPv6 compatibility).
+/// Uses BBR so sporadic Wi-Fi / AWDL packet loss does not multiplicatively halve the congestion window like Cubic.
 fn lan_transport_config() -> Arc<TransportConfig> {
     let mut cfg = TransportConfig::default();
     cfg.keep_alive_interval(Some(Duration::from_secs(2)));
@@ -121,13 +122,14 @@ fn lan_transport_config() -> Arc<TransportConfig> {
     cfg.initial_mtu(1200);
     cfg.min_mtu(1200);
     cfg.mtu_discovery_config(None);
-    let mut cubic = quinn::congestion::CubicConfig::default();
-    cubic.initial_window(2 * 1024 * 1024);
-    cfg.congestion_controller_factory(Arc::new(cubic));
+    let mut bbr = quinn::congestion::BbrConfig::default();
+    bbr.initial_window(512 * 1024);
+    cfg.congestion_controller_factory(Arc::new(bbr));
     Arc::new(cfg)
 }
 
-/// WAN / Public IPv6 / DDNS QUIC profile: avoids 2 MiB initial burst that causes ISP router Bufferbloat.
+/// WAN / Public IPv6 / DDNS QUIC profile: uses BBR without an oversized initial burst so cross-ISP links
+/// sustain throughput under random loss without triggering home-router bufferbloat.
 pub(crate) fn wan_transport_config() -> Arc<TransportConfig> {
     let mut cfg = TransportConfig::default();
     cfg.keep_alive_interval(Some(Duration::from_secs(3)));
@@ -139,6 +141,7 @@ pub(crate) fn wan_transport_config() -> Arc<TransportConfig> {
     cfg.initial_mtu(1200);
     cfg.min_mtu(1200);
     cfg.mtu_discovery_config(None);
+    cfg.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
     Arc::new(cfg)
 }
 
@@ -259,7 +262,9 @@ impl SessionBackend {
         match self {
             Self::Quinn(c) => {
                 let addr = c.remote_address();
-                let mode = if is_lan_or_private_ip(addr.ip()) {
+                let physical_lan =
+                    is_lan_or_private_ip(addr.ip()) && is_verified_physical_lan_peer(addr.ip());
+                let mode = if physical_lan {
                     LinkMode::Lan
                 } else {
                     LinkMode::WanDirect
@@ -272,7 +277,7 @@ impl SessionBackend {
                 #[cfg(any(target_os = "macos", windows))]
                 let (mode, link_transport) =
                     crate::tailscale::path(addr.ip()).unwrap_or((mode, link_transport));
-                let physical_lan = mode == LinkMode::Lan && is_verified_physical_lan_peer(addr.ip());
+                let physical_lan = mode == LinkMode::Lan && physical_lan;
                 let rtt_ms = c.rtt().as_millis().min(9999) as u32;
                 LinkTelemetry {
                     link_transport,
@@ -1756,7 +1761,9 @@ pub(crate) async fn dial_quinn(
     let quic_client_cfg = QuicClientConfig::try_from(client_crypto)
         .map_err(|e| OpenUUError::Crypto(format!("quic client config failed: {e}")))?;
     let mut client_config = quinn::ClientConfig::new(Arc::new(quic_client_cfg));
-    let transport_cfg = if is_lan_or_private_ip(host_addr.ip()) {
+    let transport_cfg = if is_lan_or_private_ip(host_addr.ip())
+        && is_verified_physical_lan_peer(host_addr.ip())
+    {
         lan_transport_config()
     } else {
         wan_transport_config()

@@ -1,6 +1,8 @@
 //! Standard Wayland `xdg-desktop-portal` (`RemoteDesktop` + `ScreenCast`) backend.
 //! Provides:
-//! - One-time user authorization persisted via `RestoreToken` (`PersistMode::ExplicitlyRevoked`)
+//! - One-time user authorization persisted via `RemoteDesktop` v2+ `RestoreToken`
+//!   (`PersistMode::ExplicitlyRevoked` on `RemoteDesktop.SelectDevices`, while `ScreenCast.SelectSources`
+//!   omits persist options as required by `xdg-desktop-portal` for combined `RemoteDesktop` sessions)
 //! - PipeWire monitor/window stream (`OwnedFd` + `pipe_wire_node_id` + logical dimensions)
 //! - Compositor-native input injection (`NotifyPointerMotionAbsolute`, `NotifyPointerButton`,
 //!   `NotifyPointerAxis`, `NotifyKeyboardKeycode`, and Unicode `NotifyKeyboardKeysym` for IME!)
@@ -128,6 +130,54 @@ fn save_restore_token(token: &str) {
     }
 }
 
+fn clear_restore_token() {
+    let _ = std::fs::remove_file(token_file_path());
+}
+
+/// Returns `(restore_token, persist_mode)` for `RemoteDesktop.SelectDevices`.
+/// `org.freedesktop.portal.RemoteDesktop` added `restore_token` / `persist_mode` in version 2
+/// (`xdg-desktop-portal` >= 1.18).
+fn remote_desktop_persist_options(
+    rd_version: u32,
+    saved_token: Option<&str>,
+) -> (Option<&str>, PersistMode) {
+    if rd_version >= 2 {
+        (saved_token, PersistMode::ExplicitlyRevoked)
+    } else {
+        (None, PersistMode::DoNot)
+    }
+}
+
+/// Returns `(restore_token, persist_mode)` for `ScreenCast.SelectSources` when attached to a
+/// session created by `RemoteDesktop.CreateSession`.
+///
+/// Per `xdg-desktop-portal` (`src/screen-cast.c`), `ScreenCast.SelectSources` rejects any
+/// `persist_mode != NONE` or `restore_token` on a `RemoteDesktop` session with
+/// `org.freedesktop.portal.Error.InvalidArgument: Remote desktop sessions cannot persist`;
+/// persistence for combined sessions is owned solely by `RemoteDesktop.SelectDevices`.
+const fn screencast_persist_options_for_remote_desktop_session(
+) -> (Option<&'static str>, PersistMode) {
+    (None, PersistMode::DoNot)
+}
+
+async fn select_remote_desktop_devices<'a>(
+    rd: &RemoteDesktop<'a>,
+    session: &ashpd::desktop::Session<'a, RemoteDesktop<'a>>,
+    restore_token: Option<&str>,
+    persist_mode: PersistMode,
+) -> Result<(), String> {
+    rd.select_devices(
+        session,
+        DeviceType::Keyboard | DeviceType::Pointer,
+        restore_token,
+        persist_mode,
+    )
+    .await
+    .map_err(|e| format!("Portal select_devices failed: {e}"))?
+    .response()
+    .map_err(|e| format!("Portal select_devices response error: {e}"))
+}
+
 async fn portal_session_task(
     grant_tx: Sender<Result<(PortalStreamGrant, OwnedFd), String>>,
     cmd_rx: Receiver<PortalInputCmd>,
@@ -139,31 +189,45 @@ async fn portal_session_task(
         let sc = Screencast::new()
             .await
             .map_err(|e| format!("ScreenCast portal unavailable: {e}"))?;
-        let session = rd
+        let mut session = rd
             .create_session()
             .await
             .map_err(|e| format!("Portal create_session failed: {e}"))?;
 
         let saved_token = load_restore_token();
+        let rd_version = rd.get_property::<u32>("version").await.unwrap_or(1);
+        let (rd_token, rd_persist) =
+            remote_desktop_persist_options(rd_version, saved_token.as_deref());
 
-        rd.select_devices(
-            &session,
-            DeviceType::Keyboard | DeviceType::Pointer,
-            saved_token.as_deref(),
-            PersistMode::ExplicitlyRevoked,
-        )
-        .await
-        .map_err(|e| format!("Portal select_devices failed: {e}"))?
-        .response()
-        .map_err(|e| format!("Portal select_devices response error: {e}"))?;
+        if let Err(err) =
+            select_remote_desktop_devices(&rd, &session, rd_token, rd_persist).await
+        {
+            if rd_token.is_some() || !matches!(rd_persist, PersistMode::DoNot) {
+                tracing::warn!(
+                    "Portal select_devices with persist options failed ({err}); retrying without persistence"
+                );
+                if saved_token.is_some() {
+                    clear_restore_token();
+                }
+                let _ = session.close().await;
+                session = rd
+                    .create_session()
+                    .await
+                    .map_err(|e| format!("Portal create_session retry failed: {e}"))?;
+                select_remote_desktop_devices(&rd, &session, None, PersistMode::DoNot).await?;
+            } else {
+                return Err(err);
+            }
+        }
 
+        let (sc_token, sc_persist) = screencast_persist_options_for_remote_desktop_session();
         sc.select_sources(
             &session,
             CursorMode::Embedded,
             SourceType::Monitor | SourceType::Virtual,
             false,
-            saved_token.as_deref(),
-            PersistMode::ExplicitlyRevoked,
+            sc_token,
+            sc_persist,
         )
         .await
         .map_err(|e| format!("Portal select_sources failed: {e}"))?
@@ -379,5 +443,32 @@ pub fn unicode_to_xkb_keysym(ch: char) -> i32 {
         cp as i32
     } else {
         (0x0100_0000 | cp) as i32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screencast_on_remote_desktop_session_never_sends_persist_options() {
+        let (tok, mode) = screencast_persist_options_for_remote_desktop_session();
+        assert!(tok.is_none());
+        assert!(matches!(mode, PersistMode::DoNot));
+    }
+
+    #[test]
+    fn remote_desktop_persist_options_gates_on_portal_v2() {
+        let (tok_v1, mode_v1) = remote_desktop_persist_options(1, Some("tok-123"));
+        assert!(tok_v1.is_none());
+        assert!(matches!(mode_v1, PersistMode::DoNot));
+
+        let (tok_v2_first, mode_v2_first) = remote_desktop_persist_options(2, None);
+        assert!(tok_v2_first.is_none());
+        assert!(matches!(mode_v2_first, PersistMode::ExplicitlyRevoked));
+
+        let (tok_v2_saved, mode_v2_saved) = remote_desktop_persist_options(2, Some("tok-123"));
+        assert_eq!(tok_v2_saved, Some("tok-123"));
+        assert!(matches!(mode_v2_saved, PersistMode::ExplicitlyRevoked));
     }
 }

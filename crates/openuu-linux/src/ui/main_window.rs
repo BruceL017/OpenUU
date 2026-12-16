@@ -768,6 +768,12 @@ impl MainWindow {
         ));
         fallback_chk.set_active(wan_snap.enable_public_fallback);
 
+        let cross_subnet_chk = gtk4::CheckButton::with_label(tr(
+            "允许跨子网私网直连探测（多 VLAN / Site-to-Site 组网）",
+            "Allow cross-subnet private IP direct probing (multi-VLAN / Site-to-Site VPN)",
+        ));
+        cross_subnet_chk.set_active(wan_snap.allow_cross_subnet_lan);
+
         let save_wan_btn = gtk4::Button::with_label(tr("保存网络配置", "Save WAN Config"));
         let wan_status = gtk4::Label::new(None);
         wan_status.set_xalign(0.0);
@@ -778,15 +784,20 @@ impl MainWindow {
             let ce = coord_entry.clone();
             let re = relay_entry.clone();
             let fc = fallback_chk.clone();
+            let csc = cross_subnet_chk.clone();
             let ws = wan_status.clone();
             let tok = wan_snap.relay_auth_token.clone();
+            let allow_insecure = wan_snap.allow_insecure_tls;
+            let allow_direct_iface = wan_snap.allow_direct_interface;
             save_wan_btn.connect_clicked(move |_| {
                 let model = WanConfigModel {
                     coord_url: ce.text().trim().to_string(),
                     relay_url: re.text().trim().to_string(),
                     relay_auth_token: tok.clone(),
                     enable_public_fallback: fc.is_active(),
-                    allow_insecure_tls: false,
+                    allow_insecure_tls: allow_insecure,
+                    allow_direct_interface: allow_direct_iface,
+                    allow_cross_subnet_lan: csc.is_active(),
                 };
                 match core.set_wan_config(&model) {
                     Ok(()) => ws.set_text(tr("网络配置已保存并生效。", "WAN config saved.")),
@@ -798,6 +809,7 @@ impl MainWindow {
         wan_box.append(&coord_entry);
         wan_box.append(&relay_entry);
         wan_box.append(&fallback_chk);
+        wan_box.append(&cross_subnet_chk);
         wan_box.append(&save_wan_btn);
         wan_box.append(&wan_status);
         wan_frame.set_child(Some(&wan_box));

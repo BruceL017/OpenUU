@@ -3555,7 +3555,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "openuu-core"
-version = "0.12.1"
+version = "0.12.3"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3573,12 +3573,13 @@ dependencies = [
  "rand 0.8.8",
  "rcgen 0.13.2",
  "reqwest 0.12.28",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
- "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "simple-dns",
  "socket2 0.5.10",
  "str0m",
  "thiserror 2.0.21",
@@ -3590,7 +3591,7 @@ dependencies = [
 
 [[package]]
 name = "openuu-linux"
-version = "0.12.1"
+version = "0.12.3"
 dependencies = [
  "ashpd",
  "async-channel",

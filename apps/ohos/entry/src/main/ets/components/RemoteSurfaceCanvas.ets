@@ -53,6 +53,8 @@ export struct RemoteSurfaceCanvas {
 
   @State private containerW: number = 800;
   @State private containerH: number = 500;
+  private containerWinX: number = 0;
+  private containerWinY: number = 0;
   @State private zoomScale: number = 1.0;
   @State private panX: number = 0;
   @State private panY: number = 0;
@@ -93,8 +95,11 @@ export struct RemoteSurfaceCanvas {
   private watchdogTimerIds: Array<number> = [];
   private momentumActive: boolean = false;
   private pinchBaseScale: number = 1.0;
-  private pinchStartPanX: number = 0;
-  private pinchStartPanY: number = 0;
+  private pinchActive: boolean = false;
+  private twoFingerLastX: number = 0;
+  private twoFingerLastY: number = 0;
+  private twoFingerMoved: boolean = false;
+  private directPanningViewport: boolean = false;
 
   aboutToDisappear(): void {
     this.clearTimers();
@@ -180,14 +185,77 @@ export struct RemoteSurfaceCanvas {
     return cw / aspect;
   }
 
-  private localVpToRemote(localX: number, localY: number): RemotePoint {
+  private clampPan(): void {
+    if (this.zoomScale <= 1.02) {
+      this.panX = 0;
+      this.panY = 0;
+      return;
+    }
+    const dw = Math.max(1, this.fittedDisplayWidth());
+    const dh = Math.max(1, this.fittedDisplayHeight());
+    const cw = Math.max(1, this.containerW);
+    const ch = Math.max(1, this.containerH);
+    const maxX = Math.max(0, (dw * this.zoomScale - cw) * 0.5 + 24);
+    const maxY = Math.max(0, (dh * this.zoomScale - ch) * 0.5 + 24);
+    this.panX = Math.max(-maxX, Math.min(maxX, this.panX));
+    this.panY = Math.max(-maxY, Math.min(maxY, this.panY));
+  }
+
+  private outerVpToRemote(outerX: number, outerY: number): RemotePoint {
     const dw = Math.max(1, this.fittedDisplayWidth());
     const dh = Math.max(1, this.fittedDisplayHeight());
     const rw = Math.max(1, this.remoteLogicalW);
     const rh = Math.max(1, this.remoteLogicalH);
-    const rx = Math.max(0, Math.min(rw, (localX / dw) * rw));
-    const ry = Math.max(0, Math.min(rh, (localY / dh) * rh));
+    const scale = Math.max(1.0, this.zoomScale);
+    const cx = this.containerW * 0.5;
+    const cy = this.containerH * 0.5;
+    const lx = (outerX - cx - this.panX) / scale + dw * 0.5;
+    const ly = (outerY - cy - this.panY) / scale + dh * 0.5;
+    const rx = Math.max(0, Math.min(rw, (lx / dw) * rw));
+    const ry = Math.max(0, Math.min(rh, (ly / dh) * rh));
     return new RemotePoint(rx, ry);
+  }
+
+  private cursorOuterX(): number {
+    const dw = Math.max(1, this.fittedDisplayWidth());
+    const rw = Math.max(1, this.remoteLogicalW);
+    const lx = (Math.max(0, Math.min(rw, this.cursorX)) / rw) * dw;
+    return this.containerW * 0.5 + (lx - dw * 0.5) * this.zoomScale + this.panX;
+  }
+
+  private cursorOuterY(): number {
+    const dh = Math.max(1, this.fittedDisplayHeight());
+    const rh = Math.max(1, this.remoteLogicalH);
+    const ly = (Math.max(0, Math.min(rh, this.cursorY)) / rh) * dh;
+    return this.containerH * 0.5 + (ly - dh * 0.5) * this.zoomScale + this.panY;
+  }
+
+  private autoPanForCursor(): void {
+    if (this.zoomScale <= 1.02) {
+      return;
+    }
+    const cw = Math.max(1, this.containerW);
+    const ch = Math.max(1, this.containerH);
+    const margin = Math.min(48, Math.min(cw, ch) * 0.14);
+    const sx = this.cursorOuterX();
+    const sy = this.cursorOuterY();
+    let dx = 0;
+    let dy = 0;
+    if (sx < margin) {
+      dx = (margin - sx) * 0.75;
+    } else if (sx > cw - margin) {
+      dx = -((sx - (cw - margin)) * 0.75);
+    }
+    if (sy < margin) {
+      dy = (margin - sy) * 0.75;
+    } else if (sy > ch - margin) {
+      dy = -((sy - (ch - margin)) * 0.75);
+    }
+    if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2) {
+      this.panX += dx;
+      this.panY += dy;
+      this.clampPan();
+    }
   }
 
   private currentStickyModifiers(): number {
@@ -336,7 +404,7 @@ export struct RemoteSurfaceCanvas {
     if (this.touchWorkbenchMode) {
       return;
     }
-    const pt = this.localVpToRemote(event.x, event.y);
+    const pt = this.outerVpToRemote(event.x, event.y);
     let wireBtn = 0;
     if (event.button === MouseButton.Right) {
       wireBtn = 1;
@@ -375,7 +443,7 @@ export struct RemoteSurfaceCanvas {
   }
 
   private handleDesktopAxis(event: AxisEvent): void {
-    const pt = this.localVpToRemote(event.x, event.y);
+    const pt = this.outerVpToRemote(event.x, event.y);
     const dx = -event.getHorizontalAxisValue();
     const dy = -event.getVerticalAxisValue();
     if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
@@ -444,7 +512,7 @@ export struct RemoteSurfaceCanvas {
       return;
     }
     const t0 = event.touches[0];
-    const pt = this.localVpToRemote(t0.x, t0.y);
+    const pt = this.outerVpToRemote(t0.x, t0.y);
     const mods = this.currentStickyModifiers();
     const now = Date.now();
 
@@ -511,23 +579,44 @@ export struct RemoteSurfaceCanvas {
       this.touchMultiMaxCount = event.touches.length;
     }
 
-    // Two-finger gesture cancellation of single-finger drag/long-press
+    // Two-finger gesture: pan zoomed viewport when zoomScale > 1.02, or two-finger tap right-click
     if (event.touches.length >= 2) {
       if (this.longPressTimerId !== -1) {
         clearTimeout(this.longPressTimerId);
         this.longPressTimerId = -1;
       }
-      if (event.type === TouchType.Up && this.touchMultiMaxCount === 2 && !this.touchMoved) {
+      const t1 = event.touches[1];
+      const midX = (t0.x + t1.x) * 0.5;
+      const midY = (t0.y + t1.y) * 0.5;
+      if (event.type === TouchType.Down) {
+        this.twoFingerLastX = midX;
+        this.twoFingerLastY = midY;
+        this.twoFingerMoved = false;
+      } else if (event.type === TouchType.Move) {
+        const dx = midX - this.twoFingerLastX;
+        const dy = midY - this.twoFingerLastY;
+        this.twoFingerLastX = midX;
+        this.twoFingerLastY = midY;
+        if (Math.hypot(dx, dy) > 2.5) {
+          this.twoFingerMoved = true;
+          this.touchMoved = true;
+          if (!this.pinchActive && this.zoomScale > 1.02) {
+            this.panX += dx;
+            this.panY += dy;
+            this.clampPan();
+          }
+        }
+      } else if (event.type === TouchType.Up && this.touchMultiMaxCount === 2 && !this.twoFingerMoved && !this.touchMoved) {
         const pt = this.touchGestureMode === 'trackpad'
           ? new RemotePoint(this.cursorX, this.cursorY)
-          : this.localVpToRemote(t0.x, t0.y);
+          : this.outerVpToRemote(t0.x, t0.y);
         this.sendSyntheticClick(pt.x, pt.y, 1, 1);
       }
       return;
     }
 
     const now = Date.now();
-    const pt = this.localVpToRemote(t0.x, t0.y);
+    const pt = this.outerVpToRemote(t0.x, t0.y);
 
     if (event.type === TouchType.Down) {
       this.requestCanvasFocus();
@@ -539,6 +628,7 @@ export struct RemoteSurfaceCanvas {
         this.suppressTapAfterStop = false;
       }
       this.touchMultiMaxCount = 1;
+      this.twoFingerMoved = false;
       this.touchDownTimeMs = now;
       this.touchStartX = t0.x;
       this.touchStartY = t0.y;
@@ -549,9 +639,12 @@ export struct RemoteSurfaceCanvas {
       this.touchVelY = 0;
       this.touchMoved = false;
       this.dragHoldActive = false;
+      this.directPanningViewport = false;
 
       if (this.touchGestureMode === 'direct') {
-        OpenUUNative.sendMouseEvent(this.windowId, pt.x, pt.y, 1, 0, 1, this.currentStickyModifiers());
+        if (this.zoomScale <= 1.02) {
+          OpenUUNative.sendMouseEvent(this.windowId, pt.x, pt.y, 1, 0, 1, this.currentStickyModifiers());
+        }
         return;
       }
 
@@ -564,7 +657,7 @@ export struct RemoteSurfaceCanvas {
           this.dragHoldActive = true;
           const anchor = this.touchGestureMode === 'trackpad'
             ? new RemotePoint(this.cursorX, this.cursorY)
-            : this.localVpToRemote(this.touchLastX, this.touchLastY);
+            : this.outerVpToRemote(this.touchLastX, this.touchLastY);
           OpenUUNative.sendMouseEvent(this.windowId, anchor.x, anchor.y, 1, 0, 1, this.currentStickyModifiers());
         }
       }, 380);
@@ -572,6 +665,9 @@ export struct RemoteSurfaceCanvas {
     }
 
     if (event.type === TouchType.Move) {
+      if (this.touchMultiMaxCount >= 2) {
+        return;
+      }
       const dxVp = t0.x - this.touchLastX;
       const dyVp = t0.y - this.touchLastY;
       const totalDist = Math.hypot(t0.x - this.touchStartX, t0.y - this.touchStartY);
@@ -584,6 +680,8 @@ export struct RemoteSurfaceCanvas {
         }
         if (this.touchGestureMode === 'scroll' && !this.dragHoldActive) {
           OpenUUNative.sendScrollEventPhased(this.windowId, pt.x, pt.y, 0, 0, true, 0, 1, 0);
+        } else if (this.touchGestureMode === 'direct' && this.zoomScale > 1.02) {
+          this.directPanningViewport = true;
         }
       }
 
@@ -593,14 +691,26 @@ export struct RemoteSurfaceCanvas {
       this.touchLastMoveMs = now;
 
       if (this.touchGestureMode === 'direct') {
-        OpenUUNative.sendMouseEvent(this.windowId, pt.x, pt.y, 3, 0, 0, this.currentStickyModifiers());
+        if (this.zoomScale > 1.02) {
+          if (this.directPanningViewport) {
+            this.panX += dxVp;
+            this.panY += dyVp;
+            this.clampPan();
+          }
+        } else {
+          OpenUUNative.sendMouseEvent(this.windowId, pt.x, pt.y, 3, 0, 0, this.currentStickyModifiers());
+        }
         return;
       }
 
       if (this.touchGestureMode === 'trackpad') {
-        const gain = 1.65;
-        this.cursorX = Math.max(0, Math.min(this.remoteLogicalW, this.cursorX + dxVp * gain));
-        this.cursorY = Math.max(0, Math.min(this.remoteLogicalH, this.cursorY + dyVp * gain));
+        const effZoom = Math.max(1.0, this.zoomScale);
+        const scaleX = Math.max(1, this.remoteLogicalW) / Math.max(1, this.fittedDisplayWidth() * effZoom);
+        const scaleY = Math.max(1, this.remoteLogicalH) / Math.max(1, this.fittedDisplayHeight() * effZoom);
+        const sens = 1.35;
+        this.cursorX = Math.max(0, Math.min(this.remoteLogicalW, this.cursorX + dxVp * sens * scaleX));
+        this.cursorY = Math.max(0, Math.min(this.remoteLogicalH, this.cursorY + dyVp * sens * scaleY));
+        this.autoPanForCursor();
         const evType = this.dragHoldActive ? 3 : 0;
         OpenUUNative.sendMouseEvent(this.windowId, this.cursorX, this.cursorY, evType, 0, 0, this.currentStickyModifiers());
         return;
@@ -610,7 +720,8 @@ export struct RemoteSurfaceCanvas {
       if (this.dragHoldActive) {
         OpenUUNative.sendMouseEvent(this.windowId, pt.x, pt.y, 3, 0, 0, this.currentStickyModifiers());
       } else if (this.touchMoved) {
-        const scaleRatio = Math.max(1, this.remoteLogicalH) / Math.max(1, this.fittedDisplayHeight());
+        const effZoom = Math.max(1.0, this.zoomScale);
+        const scaleRatio = Math.max(1, this.remoteLogicalH) / Math.max(1, this.fittedDisplayHeight() * effZoom);
         const sdx = dxVp * scaleRatio;
         const sdy = dyVp * scaleRatio;
         this.touchVelX = 0.65 * (sdx * (16.0 / dt)) + 0.35 * this.touchVelX;
@@ -625,10 +736,29 @@ export struct RemoteSurfaceCanvas {
         clearTimeout(this.longPressTimerId);
         this.longPressTimerId = -1;
       }
+      if (this.touchMultiMaxCount >= 2) {
+        return;
+      }
 
       if (this.touchGestureMode === 'direct') {
-        OpenUUNative.sendMouseEvent(this.windowId, pt.x, pt.y, 2, 0, 1, this.currentStickyModifiers());
-        this.clearStickyModifiers();
+        if (this.zoomScale > 1.02) {
+          if (!this.directPanningViewport && !this.touchMoved && !this.suppressTapAfterStop) {
+            if (now - this.lastClickTimeMs <= 300 &&
+                Math.hypot(pt.x - this.lastClickX, pt.y - this.lastClickY) <= 24) {
+              this.clickStreak = 2;
+            } else {
+              this.clickStreak = 1;
+            }
+            this.lastClickTimeMs = now;
+            this.lastClickX = pt.x;
+            this.lastClickY = pt.y;
+            this.sendSyntheticClick(pt.x, pt.y, 0, this.clickStreak);
+          }
+          this.directPanningViewport = false;
+        } else {
+          OpenUUNative.sendMouseEvent(this.windowId, pt.x, pt.y, 2, 0, 1, this.currentStickyModifiers());
+          this.clearStickyModifiers();
+        }
         return;
       }
 
@@ -683,7 +813,9 @@ export struct RemoteSurfaceCanvas {
         return;
       }
       const records = uData.getRecords();
-      const pt = this.localVpToRemote(event.getWindowX(), event.getWindowY());
+      const localDropX = event.getWindowX() - this.containerWinX;
+      const localDropY = event.getWindowY() - this.containerWinY;
+      const pt = this.outerVpToRemote(localDropX, localDropY);
       const store = SessionStore.getInstance();
       for (let i = 0; i < records.length; i++) {
         const rec = records[i];
@@ -898,128 +1030,146 @@ export struct RemoteSurfaceCanvas {
             })
         }
 
-        Stack({ alignContent: Alignment.TopStart }) {
-          XComponent({
-            id: `openuu_xcomp_${this.windowId}`,
-            type: XComponentType.SURFACE,
-            controller: this.xController
-          })
-            .width(this.fittedDisplayWidth())
-            .height(this.fittedDisplayHeight())
-            .onLoad(() => {
-              this.surfaceId = this.xController.getXComponentSurfaceId();
-              this.rebindSurfaceIfNeeded();
+        // Pan wrapper (in outer container vp) -> Scale wrapper (around video center) -> XComponent video surface
+        Stack({ alignContent: Alignment.Center }) {
+          Stack({ alignContent: Alignment.TopStart }) {
+            XComponent({
+              id: `openuu_xcomp_${this.windowId}`,
+              type: XComponentType.SURFACE,
+              controller: this.xController
             })
-            .onDestroy(() => {
-              if (this.surfaceId.length > 0 && this.boundWindowId > 0) {
-                OpenUUNative.detachWindowSurface(this.boundWindowId, this.surfaceId);
+              .width(this.fittedDisplayWidth())
+              .height(this.fittedDisplayHeight())
+              .onLoad(() => {
+                this.surfaceId = this.xController.getXComponentSurfaceId();
+                this.rebindSurfaceIfNeeded();
+              })
+              .onDestroy(() => {
+                if (this.surfaceId.length > 0 && this.boundWindowId > 0) {
+                  OpenUUNative.detachWindowSurface(this.boundWindowId, this.surfaceId);
+                }
+                this.surfaceId = '';
+                this.boundWindowId = 0;
+              })
+
+            // Visual drop-zone overlay when dragging local files over the remote window
+            if (this.isDropTargeted) {
+              Column({ space: 8 }) {
+                Text('松开即可发送文件到远端窗口')
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                Text('支持从文件管理器直接拖拽图片、文档与任意文件')
+                  .fontSize(12)
+                  .fontColor('#DBEAFE')
               }
-              this.surfaceId = '';
-              this.boundWindowId = 0;
-            })
-
-          // Invisible native TextInput sink: activates HarmonyOS IMF / Chinese IME & Cloud Debugging keyboard bridge
-          if (!this.isPopover && !this.touchWorkbenchMode) {
-            TextInput({ text: this.hiddenImeSink })
-              .id(this.canvasFocusId())
-              .width(2)
-              .height(2)
-              .opacity(0.01)
-              .padding(0)
-              .backgroundColor(Color.Transparent)
-              .caretColor(Color.Transparent)
-              .fontColor(Color.Transparent)
-              .defaultFocus(true)
-              .focusable(true)
-              .enableKeyboardOnFocus(false)
-              .onAppear(() => {
-                this.requestCanvasFocus();
-              })
-              .onKeyPreIme((event: KeyEvent) => {
-                return this.handleHiddenImePreKey(event);
-              })
-              .onChange((val: string) => {
-                this.handleHiddenImeTextChange(val);
-              })
-              .onSubmit(() => {
-                OpenUUNative.sendKeyEvent(this.windowId, CG_KEY_RETURN, true, false, 0);
-                OpenUUNative.sendKeyEvent(this.windowId, CG_KEY_RETURN, false, false, 0);
-              })
-          }
-
-          // Transparent input capture overlay above XComponent surface for guaranteed mouse/touch/axis delivery
-          Column()
-            .width(this.fittedDisplayWidth())
-            .height(this.fittedDisplayHeight())
-            .backgroundColor(Color.Transparent)
-            .onMouse((event: MouseEvent) => {
-              this.handleDesktopMouse(event);
-            })
-            .onAxisEvent((event: AxisEvent) => {
-              this.handleDesktopAxis(event);
-            })
-            .onTouch((event: TouchEvent) => {
-              this.handleSnugTouch(event);
-            })
-
-          // Visual drop-zone overlay when dragging local files over the remote window
-          if (this.isDropTargeted) {
-            Column({ space: 8 }) {
-              Text('松开即可发送文件到远端窗口')
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
-              Text('支持从文件管理器直接拖拽图片、文档与任意文件')
-                .fontSize(12)
-                .fontColor('#DBEAFE')
-            }
-            .width(this.fittedDisplayWidth())
-            .height(this.fittedDisplayHeight())
-            .justifyContent(FlexAlign.Center)
-            .backgroundColor('rgba(37, 99, 235, 0.28)')
-            .border({ width: 2, color: '#60A5FA', style: BorderStyle.Dashed })
-            .hitTestBehavior(HitTestMode.None)
-          }
-
-          // Virtual Trackpad floating cursor indicator on Touch Workbench
-          if (this.touchWorkbenchMode && this.touchGestureMode === 'trackpad') {
-            Column()
-              .width(14)
-              .height(14)
-              .borderRadius(7)
-              .backgroundColor(this.dragHoldActive ? '#3B82F6' : '#FACC15')
-              .border({ width: 2, color: '#09090B' })
-              .position({
-                x: (this.cursorX / Math.max(1, this.remoteLogicalW)) * this.fittedDisplayWidth() - 7,
-                y: (this.cursorY / Math.max(1, this.remoteLogicalH)) * this.fittedDisplayHeight() - 7
-              })
+              .width(this.fittedDisplayWidth())
+              .height(this.fittedDisplayHeight())
+              .justifyContent(FlexAlign.Center)
+              .backgroundColor('rgba(37, 99, 235, 0.28)')
+              .border({ width: 2, color: '#60A5FA', style: BorderStyle.Dashed })
               .hitTestBehavior(HitTestMode.None)
+            }
           }
+          .width(this.fittedDisplayWidth())
+          .height(this.fittedDisplayHeight())
+          .scale({ x: this.zoomScale, y: this.zoomScale })
         }
         .width(this.fittedDisplayWidth())
         .height(this.fittedDisplayHeight())
-        .scale({ x: this.zoomScale, y: this.zoomScale })
         .translate({ x: this.panX, y: this.panY })
-        .gesture(
-          PinchGesture({ fingers: 2 })
-            .onActionStart(() => {
-              this.pinchBaseScale = this.zoomScale;
-              this.pinchStartPanX = this.panX;
-              this.pinchStartPanY = this.panY;
+
+        // Invisible native TextInput sink: activates HarmonyOS IMF / Chinese IME & Cloud Debugging keyboard bridge
+        if (!this.isPopover && !this.touchWorkbenchMode) {
+          TextInput({ text: this.hiddenImeSink })
+            .id(this.canvasFocusId())
+            .width(2)
+            .height(2)
+            .opacity(0.01)
+            .padding(0)
+            .backgroundColor(Color.Transparent)
+            .caretColor(Color.Transparent)
+            .fontColor(Color.Transparent)
+            .defaultFocus(true)
+            .focusable(true)
+            .enableKeyboardOnFocus(false)
+            .onAppear(() => {
+              this.requestCanvasFocus();
             })
-            .onActionUpdate((ev: GestureEvent) => {
-              if (!this.touchWorkbenchMode) return;
-              const nextScale = Math.max(1.0, Math.min(5.0, this.pinchBaseScale * ev.scale));
-              this.zoomScale = nextScale;
-              if (nextScale <= 1.02) {
-                this.panX = 0;
-                this.panY = 0;
-              } else {
-                this.panX = this.pinchStartPanX + ev.offsetX * 0.5;
-                this.panY = this.pinchStartPanY + ev.offsetY * 0.5;
-              }
+            .onKeyPreIme((event: KeyEvent) => {
+              return this.handleHiddenImePreKey(event);
             })
-        )
+            .onChange((val: string) => {
+              this.handleHiddenImeTextChange(val);
+            })
+            .onSubmit(() => {
+              OpenUUNative.sendKeyEvent(this.windowId, CG_KEY_RETURN, true, false, 0);
+              OpenUUNative.sendKeyEvent(this.windowId, CG_KEY_RETURN, false, false, 0);
+            })
+        }
+
+        // Screen-space Virtual Trackpad floating cursor indicator (never scales up or drifts when zoomed!)
+        if (this.touchWorkbenchMode && this.touchGestureMode === 'trackpad') {
+          Column()
+            .width(14)
+            .height(14)
+            .borderRadius(7)
+            .backgroundColor(this.dragHoldActive ? '#3B82F6' : '#FACC15')
+            .border({ width: 2, color: '#09090B' })
+            .position({
+              x: this.cursorOuterX() - 7,
+              y: this.cursorOuterY() - 7
+            })
+            .hitTestBehavior(HitTestMode.None)
+        }
+
+        // Full-container unscaled input capture overlay for guaranteed 1:1 mouse/touch/axis/pinch delivery
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(Color.Transparent)
+          .onMouse((event: MouseEvent) => {
+            this.handleDesktopMouse(event);
+          })
+          .onAxisEvent((event: AxisEvent) => {
+            this.handleDesktopAxis(event);
+          })
+          .onTouch((event: TouchEvent) => {
+            this.handleSnugTouch(event);
+          })
+          .gesture(
+            PinchGesture({ fingers: 2 })
+              .onActionStart(() => {
+                this.pinchBaseScale = this.zoomScale;
+                this.pinchActive = true;
+              })
+              .onActionUpdate((ev: GestureEvent) => {
+                if (!this.touchWorkbenchMode) return;
+                const oldZoom = Math.max(1.0, this.zoomScale);
+                const nextScale = Math.max(1.0, Math.min(5.0, this.pinchBaseScale * ev.scale));
+                const ratio = nextScale / oldZoom;
+                const relX = (ev.pinchCenterX ?? this.containerW * 0.5) - this.containerW * 0.5;
+                const relY = (ev.pinchCenterY ?? this.containerH * 0.5) - this.containerH * 0.5;
+                this.zoomScale = nextScale;
+                if (nextScale <= 1.02) {
+                  this.zoomScale = 1.0;
+                  this.panX = 0;
+                  this.panY = 0;
+                } else {
+                  this.panX = (this.panX - relX) * ratio + relX;
+                  this.panY = (this.panY - relY) * ratio + relY;
+                  this.clampPan();
+                }
+              })
+              .onActionEnd(() => {
+                this.pinchActive = false;
+                this.clampPan();
+              })
+              .onActionCancel(() => {
+                this.pinchActive = false;
+                this.clampPan();
+              })
+          )
       }
       .layoutWeight(1)
       .width('100%')
@@ -1052,9 +1202,12 @@ export struct RemoteSurfaceCanvas {
       .onAreaChange((_oldVal: Area, newVal: Area) => {
         const w = Number(newVal.width);
         const h = Number(newVal.height);
+        this.containerWinX = Number(newVal.globalPosition?.x ?? 0);
+        this.containerWinY = Number(newVal.globalPosition?.y ?? 0);
         if (w > 20 && h > 20) {
           this.containerW = w;
           this.containerH = h;
+          this.clampPan();
           if (this.touchWorkbenchMode) {
             SessionStore.getInstance().updateSnugCanvasArea(w, h);
           }

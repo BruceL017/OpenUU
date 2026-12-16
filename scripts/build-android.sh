@@ -21,18 +21,40 @@ fi
 
 ALL_ABIS=false
 FORCE_DEBUG=false
+PLAY=false
 for arg in "$@"; do
   case "$arg" in
+    --play)
+      PLAY=true
+      ;;
     --all-abis)
       ALL_ABIS=true
       ;;
     --debug)
       FORCE_DEBUG=true
       ;;
+    *)
+      echo "Unknown build flag: $arg. Expected --play, --debug or --all-abis." >&2
+      exit 2
+      ;;
   esac
 done
 
-if [ -n "${ANDROID_ABIS:-}" ]; then
+if [ "$PLAY" = true ]; then
+  if [ "$FORCE_DEBUG" = true ]; then
+    echo "ERROR: --play requires a release signature, not --debug" >&2
+    exit 1
+  fi
+  : "${OPENUU_ANDROID_KEYSTORE:?Missing Android release keystore}"
+  : "${OPENUU_ANDROID_STORE_PASS:?Missing Android release keystore password}"
+  test -f "$OPENUU_ANDROID_KEYSTORE" || { echo "Android keystore unavailable" >&2; exit 1; }
+  ABIS=("arm64-v8a" "x86_64")
+  export OPENUU_STUN_MODE=self-hosted
+  # Ensure rust-objcopy can load libLLVM on macOS when stripping build scripts.
+  if [ "$(uname -s)" = Darwin ] && [ -f "$(rustc --print sysroot)/lib/libLLVM.dylib" ]; then
+    export DYLD_FALLBACK_LIBRARY_PATH="$(rustc --print sysroot)/lib:${DYLD_FALLBACK_LIBRARY_PATH:-$HOME/lib:/usr/local/lib:/usr/lib}"
+  fi
+elif [ -n "${ANDROID_ABIS:-}" ]; then
   IFS=',' read -r -a ABIS <<< "$ANDROID_ABIS"
 elif [ "$ALL_ABIS" = true ]; then
   ABIS=("arm64-v8a" "x86_64")
@@ -72,6 +94,9 @@ export CARGO_TARGET_X86_64_LINUX_ANDROID_AR="$TOOLCHAIN_BIN/llvm-ar"
 export PATH="$TOOLCHAIN_BIN:$PATH"
 
 JNI_STATIC_ROOT="$ROOT_DIR/apps/android/app/src/main/jniLibs-static"
+if [ "$PLAY" = true ]; then
+  JNI_STATIC_ROOT="$ROOT_DIR/apps/android/app/build/play-core"
+fi
 mkdir -p "$JNI_STATIC_ROOT"
 
 ABI_CSV=""
@@ -91,7 +116,11 @@ for abi in "${ABIS[@]}"; do
   esac
 
   echo "    -> cargo build -p openuu-core --release --target $TRIPLE"
-  cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target "$TRIPLE"
+  if [ "$PLAY" = true ]; then
+    cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target "$TRIPLE" --features google-play
+  else
+    cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target "$TRIPLE"
+  fi
 
   SRC_LIB="$ROOT_DIR/target/$TRIPLE/release/libopenuu_core.a"
   if [ ! -f "$SRC_LIB" ]; then
@@ -119,10 +148,52 @@ BUILD_TOOLS_DIR="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -typ
 APKSIGNER_BIN="${BUILD_TOOLS_DIR:+$BUILD_TOOLS_DIR/apksigner}"
 ZIPALIGN_BIN="${BUILD_TOOLS_DIR:+$BUILD_TOOLS_DIR/zipalign}"
 
-echo "==> 2/3 Building Android APK via Gradle (ABIs: $ABI_CSV, release_signing=$USE_RELEASE_SIGNING)..."
-cat > "$ROOT_DIR/apps/android/local.properties" << EOF
+if [ ! -f "$ROOT_DIR/apps/android/local.properties" ]; then
+  cat > "$ROOT_DIR/apps/android/local.properties" << EOF
 sdk.dir=$ANDROID_HOME
 EOF
+fi
+
+if [ "$PLAY" = true ]; then
+  VERSION="$(cat "$ROOT_DIR/VERSION")"
+  OUT="$ROOT_DIR/build/play-$VERSION"
+  mkdir -p "$OUT"
+  STAGE="$(mktemp -d "$OUT/.sign-XXXXXX")"
+  trap 'rm -rf "$STAGE"' EXIT
+  KEY_ALIAS="${OPENUU_ANDROID_KEY_ALIAS:-openuu-release}"
+  export OPENUU_ANDROID_KEY_PASS="${OPENUU_ANDROID_KEY_PASS:-$OPENUU_ANDROID_STORE_PASS}"
+  export OPENUU_ANDROID_STORE_PASS
+  echo "==> 2/3 Building Play AAB and local QA APK (ABIs: $ABI_CSV)..."
+  "$GRADLE_BIN" --no-daemon -p "$ROOT_DIR/apps/android" \
+    -PopenuuAbis="$ABI_CSV" -PopenuuPlay=true :app:bundleRelease :app:assembleRelease
+  OUTPUTS="$ROOT_DIR/apps/android/app/build/outputs"
+  AAB="OpenUU-v$VERSION-Play.aab"
+  APK="OpenUU-v$VERSION-Play-QA.apk"
+  echo "==> 3/3 Signing and verifying the bundle and QA APK locally..."
+  "$JAVA_HOME/bin/jarsigner" -keystore "$OPENUU_ANDROID_KEYSTORE" \
+    -storepass:env OPENUU_ANDROID_STORE_PASS -keypass:env OPENUU_ANDROID_KEY_PASS \
+    -signedjar "$STAGE/$AAB" "$OUTPUTS/bundle/release/app-release.aab" "$KEY_ALIAS"
+  "$JAVA_HOME/bin/jarsigner" -J-Duser.language=en -verify "$STAGE/$AAB" > "$STAGE/verify.txt"
+  grep -q 'jar verified' "$STAGE/verify.txt"
+  "$ZIPALIGN_BIN" -P 16 -f 4 "$OUTPUTS/apk/release/app-release-unsigned.apk" "$STAGE/aligned.apk"
+  "$APKSIGNER_BIN" sign --ks "$OPENUU_ANDROID_KEYSTORE" --ks-key-alias "$KEY_ALIAS" \
+    --ks-pass env:OPENUU_ANDROID_STORE_PASS --key-pass env:OPENUU_ANDROID_KEY_PASS \
+    --v4-signing-enabled false --out "$STAGE/$APK" "$STAGE/aligned.apk"
+  "$APKSIGNER_BIN" verify "$STAGE/$APK"
+  "$ZIPALIGN_BIN" -c -P 16 4 "$STAGE/$APK"
+  "$BUILD_TOOLS_DIR/aapt" dump permissions "$STAGE/$APK" > "$STAGE/permissions.txt"
+  if grep -Eq 'android.permission.(QUERY_ALL_PACKAGES|REQUEST_INSTALL_PACKAGES|RECORD_AUDIO|FOREGROUND_SERVICE|POST_NOTIFICATIONS)' "$STAGE/permissions.txt"; then
+    echo "Unexpected host or installer permissions in Play build" >&2
+    exit 1
+  fi
+  cp "$OUTPUTS/mapping/release/mapping.txt" "$OUT/mapping.txt"
+  mv "$STAGE/$AAB" "$STAGE/$APK" "$OUT/"
+  (cd "$OUT" && shasum -a 256 "$AAB" "$APK" > SHA256SUMS.txt)
+  echo "==> Play bundle: $OUT/$AAB"
+  exit 0
+fi
+
+echo "==> 2/3 Building Android APK via Gradle (ABIs: $ABI_CSV, release_signing=$USE_RELEASE_SIGNING)..."
 
 APK_DST="$ROOT_DIR/build/OpenUU-Android.apk"
 mkdir -p "$ROOT_DIR/build"
@@ -136,6 +207,7 @@ if [ "$USE_RELEASE_SIGNING" = true ]; then
   "$GRADLE_BIN" \
     --no-daemon \
     -p "$ROOT_DIR/apps/android" \
+    -PopenuuPlay=false \
     -PopenuuAbis="$ABI_CSV" \
     assembleRelease
 
@@ -196,6 +268,7 @@ else
   "$GRADLE_BIN" \
     --no-daemon \
     -p "$ROOT_DIR/apps/android" \
+    -PopenuuPlay=false \
     -PopenuuAbis="$ABI_CSV" \
     assembleDebug
 

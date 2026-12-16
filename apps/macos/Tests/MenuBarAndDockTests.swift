@@ -70,6 +70,14 @@ final class AppState: ObservableObject {
     func refreshPermission() {}
     func requestStartHost() {}
     func prepareForImmediateExit() {}
+    var windowVisibilityEvents: [Bool] = []
+    var refreshSnapshotCount: Int = 0
+    func handleUserWindowVisibilityChanged(hasOpenWindows: Bool) {
+        windowVisibilityEvents.append(hasOpenWindows)
+    }
+    func refreshIdentitySnapshot(syncWanFields: Bool = false) {
+        refreshSnapshotCount += 1
+    }
 }
 
 @main

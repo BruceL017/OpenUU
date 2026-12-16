@@ -203,6 +203,39 @@ impl OpenUUTicket {
             .collect()
     }
 
+    /// Cross-subnet RFC1918 private IPv4 QUIC candidates (`lan_quic_port`) probed only when
+    /// `WanConfig::allow_cross_subnet_lan` is enabled (multi-VLAN intranet, `/16`–`/22` subnets,
+    /// or router-level Site-to-Site WireGuard / ZeroTier / EasyTier subnet routing).
+    /// Excludes addresses already covered by the same-`/24` physical LAN fast-path.
+    pub(crate) fn cross_subnet_private_quic_candidates(
+        &self,
+        local_lan_v4s: &[Ipv4Addr],
+    ) -> Vec<SocketAddr> {
+        if self.lan_quic_port == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for sa in &self.direct_addrs {
+            if let IpAddr::V4(v4) = sa.ip().to_canonical() {
+                if v4.is_private()
+                    && !is_unusable_direct_ip(IpAddr::V4(v4))
+                    && !local_lan_v4s
+                        .iter()
+                        .any(|mine| shares_ipv4_lan_subnet(*mine, v4))
+                {
+                    let cand = SocketAddr::new(IpAddr::V4(v4), self.lan_quic_port);
+                    if !out.contains(&cand) {
+                        out.push(cand);
+                        if out.len() >= 4 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn to_endpoint_addr(&self, extra_relays: &[RelayUrl]) -> Result<EndpointAddr> {
         let pk = PublicKey::from_str(&self.endpoint_id)
             .map_err(|e| OpenUUError::Wan(format!("invalid endpoint_id in ticket: {e}")))?;
@@ -1255,12 +1288,7 @@ async fn probe_reachable_relay_configs(
     if relays.is_empty() {
         return Vec::new();
     }
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_millis(3500))
-        .connect_timeout(Duration::from_millis(2500))
-        .danger_accept_invalid_certs(allow_insecure_tls)
-        .build()
-    else {
+    let Ok(client) = build_http_client(allow_insecure_tls) else {
         return relays
             .iter()
             .cloned()
@@ -1277,7 +1305,12 @@ async fn probe_reachable_relay_configs(
         handles.push(tokio::spawn(async move {
             let base = relay_url.to_string();
             let ping_url = format!("{}/ping", base.trim_end_matches('/'));
-            match client.get(&ping_url).send().await {
+            match client
+                .get(&ping_url)
+                .timeout(Duration::from_millis(3500))
+                .send()
+                .await
+            {
                 Ok(resp) if resp.status().is_success() => {
                     Some(build_relay_config(relay_url, Some(resp.headers()), &tok))
                 }
@@ -1468,9 +1501,18 @@ pub async fn bind_iroh_endpoint_with_port(
             )));
         }
 
+        let mut net_report_cfg = iroh::endpoint::NetReportConfig::default();
+        // Cloudflare-fronted HTTPS relays redirect plain `http://<relay>/generate_204` -> 301/308
+        // instead of 204, which otherwise tricks iroh 1.5 into setting `captive_portal = Some(true)`
+        // and forcing 3x full TLS `/probe` handshakes every 20-26s (#55). Keep `https_probes = true`
+        // for non-QAD relay selection while letting `FULL_REPORT_INTERVAL` (5m) and OS `netmon`
+        // link-change events drive re-probes.
+        net_report_cfg.captive_portal_check = false;
+
         builder
             .secret_key(identity.iroh_secret.clone())
             .alpns(vec![ALPN_OPENUU.to_vec()])
+            .net_report_config(net_report_cfg)
             .transport_config(quic_cfg)
     };
 
@@ -1550,12 +1592,13 @@ pub fn inspect_iroh_connection(conn: &iroh::endpoint::Connection) -> LinkTelemet
             };
         }
         if let TransportAddr::Ip(sa) = p.remote_addr() {
-            let mode = if is_lan_or_private_ip(sa.ip()) {
+            let physical_lan =
+                is_lan_or_private_ip(sa.ip()) && is_verified_physical_lan_peer(sa.ip());
+            let mode = if physical_lan {
                 LinkMode::Lan
             } else {
                 LinkMode::WanDirect
             };
-            let physical_lan = mode == LinkMode::Lan && is_verified_physical_lan_peer(sa.ip());
             return LinkTelemetry {
                 link_transport: LinkTransport::Iroh,
                 mode,
@@ -1786,13 +1829,42 @@ pub fn build_coord_signing_message(
     }
 }
 
-fn build_http_client(allow_insecure_tls: bool) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+fn wan_http_builder(allow_insecure_tls: bool) -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    if cfg!(feature = "google-play") {
+        // Native requests bypass Android's network security configuration.
+        // Never forward a pairing proof or a device query to another origin.
+        builder.https_only(true).redirect(reqwest::redirect::Policy::none())
+    } else {
+        builder.danger_accept_invalid_certs(allow_insecure_tls)
+    }
+}
+
+fn build_pooled_http_client(allow_insecure_tls: bool) -> Result<reqwest::Client> {
+    wan_http_builder(allow_insecure_tls)
         .timeout(Duration::from_secs(6))
         .connect_timeout(Duration::from_secs(4))
-        .danger_accept_invalid_certs(allow_insecure_tls)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(2)
         .build()
         .map_err(|e| OpenUUError::Wan(format!("http client init failed: {e}")))
+}
+
+fn build_http_client(allow_insecure_tls: bool) -> Result<reqwest::Client> {
+    static STRICT_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    static INSECURE_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+
+    let slot = if allow_insecure_tls {
+        &INSECURE_CLIENT
+    } else {
+        &STRICT_CLIENT
+    };
+    if let Some(client) = slot.get() {
+        return Ok(client.clone());
+    }
+    let created = build_pooled_http_client(allow_insecure_tls)?;
+    let _ = slot.set(created.clone());
+    Ok(created)
 }
 
 pub async fn coord_register_heartbeat(
@@ -2038,6 +2110,14 @@ impl Default for CoordResolveResp {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "google-play")]
+    #[tokio::test]
+    async fn play_rejects_plain_http_even_with_legacy_tls_preference() {
+        let client = build_http_client(true).unwrap();
+        let error = client.get("http://127.0.0.1:1/").send().await.unwrap_err();
+        assert!(error.is_builder(), "must reject HTTP before connecting");
+    }
+
     #[test]
     fn isolated_relays_do_not_trigger_public_probes() {
         let local = parse_custom_relay_urls("http://127.0.0.1 http://[::1] http://localhost");
@@ -2176,6 +2256,45 @@ mod tests {
         assert_eq!(ticket.public_quic_candidates(), vec![v6, v4]);
         ticket.lan_quic_port = 0;
         assert!(ticket.public_quic_candidates().is_empty());
+        assert!(ticket.cross_subnet_private_quic_candidates(&[]).is_empty());
+    }
+
+    #[test]
+    fn cross_subnet_private_quic_candidates_filters_same_subnet_and_non_rfc1918() {
+        let id = DeviceIdentity::ephemeral("site-to-site").unwrap();
+        let ticket = OpenUUTicket {
+            v: 1,
+            endpoint_id: id.endpoint_id_str(),
+            device_id: id.device_id,
+            device_name: id.device_name,
+            device_code: id.device_code,
+            relay_urls: vec![],
+            direct_addrs: [
+                "192.168.31.20:39482",
+                "192.168.50.100:39482",
+                "192.168.50.100:51234",
+                "10.10.2.8:39482",
+                "172.16.8.9:39482",
+                "100.64.1.2:39482",
+                "198.18.0.5:39482",
+                "203.113.0.2:39482",
+                "[fd00::1]:39482",
+            ]
+            .map(|a| a.parse().unwrap())
+            .to_vec(),
+            lan_quic_port: 39481,
+            cert_fingerprint: id.cert_fingerprint,
+        };
+        let local_lan = ["192.168.31.100".parse().unwrap()];
+        let cands = ticket.cross_subnet_private_quic_candidates(&local_lan);
+        assert_eq!(
+            cands,
+            vec![
+                "192.168.50.100:39481".parse().unwrap(),
+                "10.10.2.8:39481".parse().unwrap(),
+                "172.16.8.9:39481".parse().unwrap(),
+            ]
+        );
     }
 
     #[test]

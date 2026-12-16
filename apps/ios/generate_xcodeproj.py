@@ -43,6 +43,8 @@ def generate() -> None:
 
     assets_ref_uuid = uid("FileRef::Assets.xcassets")
     assets_build_uuid = uid("BuildFile::Assets.xcassets")
+    privacy_ref_uuid = uid("FileRef::PrivacyInfo.xcprivacy")
+    privacy_build_uuid = uid("BuildFile::PrivacyInfo.xcprivacy")
 
     infoplist_l10n_langs = ["en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "es", "fr", "pt-BR", "ru"]
     infoplist_variant_uuid = uid("VariantGroup::InfoPlist.strings")
@@ -101,6 +103,7 @@ def generate() -> None:
     for rel_path, name, ref_id, build_id in swift_entries:
         lines.append(f"\t\t{build_id} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {ref_id} /* {name} */; }};")
     lines.append(f"\t\t{assets_build_uuid} /* Assets.xcassets in Resources */ = {{isa = PBXBuildFile; fileRef = {assets_ref_uuid} /* Assets.xcassets */; }};")
+    lines.append(f"\t\t{privacy_build_uuid} /* PrivacyInfo.xcprivacy in Resources */ = {{isa = PBXBuildFile; fileRef = {privacy_ref_uuid} /* PrivacyInfo.xcprivacy */; }};")
     if infoplist_refs:
         lines.append(f"\t\t{infoplist_build_uuid} /* InfoPlist.strings in Resources */ = {{isa = PBXBuildFile; fileRef = {infoplist_variant_uuid} /* InfoPlist.strings */; }};")
     lines.append(f"\t\t{xcfw_build_uuid} /* OpenUUCore.xcframework in Frameworks */ = {{isa = PBXBuildFile; fileRef = {xcfw_ref_uuid} /* OpenUUCore.xcframework */; }};")
@@ -114,6 +117,7 @@ def generate() -> None:
     lines.append(f"\t\t{app_product_uuid} /* OpenUUMobile.app */ = {{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenUUMobile.app; sourceTree = BUILT_PRODUCTS_DIR; }};")
     lines.append(f"\t\t{info_plist_uuid} /* Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = \"<group>\"; }};")
     lines.append(f"\t\t{assets_ref_uuid} /* Assets.xcassets */ = {{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Resources/Assets.xcassets; sourceTree = \"<group>\"; }};")
+    lines.append(f"\t\t{privacy_ref_uuid} /* PrivacyInfo.xcprivacy */ = {{isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = Resources/PrivacyInfo.xcprivacy; sourceTree = \"<group>\"; }};")
     for lang, ref_id in infoplist_refs:
         lines.append(f"\t\t{ref_id} /* {lang} */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = \"{lang}\"; path = \"Resources/{lang}.lproj/InfoPlist.strings\"; sourceTree = \"<group>\"; }};")
     lines.append(f"\t\t{xcfw_ref_uuid} /* OpenUUCore.xcframework */ = {{isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = OpenUUCore.xcframework; path = Frameworks/OpenUUCore.xcframework; sourceTree = \"<group>\"; }};")
@@ -167,6 +171,7 @@ def generate() -> None:
     lines.append("\t\t\tisa = PBXGroup;")
     lines.append("\t\t\tchildren = (")
     lines.append(f"\t\t\t\t{assets_ref_uuid} /* Assets.xcassets */,")
+    lines.append(f"\t\t\t\t{privacy_ref_uuid} /* PrivacyInfo.xcprivacy */,")
     if infoplist_refs:
         lines.append(f"\t\t\t\t{infoplist_variant_uuid} /* InfoPlist.strings */,")
     lines.append("\t\t\t);")
@@ -262,6 +267,7 @@ def generate() -> None:
     lines.append("\t\t\tbuildActionMask = 2147483647;")
     lines.append("\t\t\tfiles = (")
     lines.append(f"\t\t\t\t{assets_build_uuid} /* Assets.xcassets in Resources */,")
+    lines.append(f"\t\t\t\t{privacy_build_uuid} /* PrivacyInfo.xcprivacy in Resources */,")
     if infoplist_refs:
         lines.append(f"\t\t\t\t{infoplist_build_uuid} /* InfoPlist.strings in Resources */,")
     lines.append("\t\t\t);")
@@ -308,7 +314,7 @@ def generate() -> None:
 \t\t\t\tENABLE_STRICT_OBJC_MSGSEND = YES;
 \t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 17.0;
 \t\t\t\tSDKROOT = iphoneos;
-\t\t\t\tSUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+\t\t\t\tSUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
 \t\t\t\tSWIFT_VERSION = 6.0;"""
 
     lines.append(f"\t\t{proj_debug_uuid} /* Debug */ = {{")
@@ -341,7 +347,7 @@ def generate() -> None:
 
     target_common = """\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 \t\t\t\tCODE_SIGN_STYLE = Automatic;
-\t\t\t\tCURRENT_PROJECT_VERSION = 1201;
+\t\t\t\tCURRENT_PROJECT_VERSION = 1203;
 \t\t\t\tENABLE_PREVIEWS = YES;
 \t\t\t\tFRAMEWORK_SEARCH_PATHS = (
 \t\t\t\t\t"$(inherited)",
@@ -354,15 +360,24 @@ def generate() -> None:
 \t\t\t\t\t"$(inherited)",
 \t\t\t\t\t"@executable_path/Frameworks",
 \t\t\t\t);
-\t\t\t\tMARKETING_VERSION = 0.12.1;
+\t\t\t\tMARKETING_VERSION = 0.12.3;
 \t\t\t\tOTHER_LDFLAGS = (
 \t\t\t\t\t"$(inherited)",
 \t\t\t\t\t"-lc++",
 \t\t\t\t\t"-lresolv",
 \t\t\t\t);
-\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = ren.onekb.openuu;
+\t\t\t\tOPENUU_STORE_BUNDLE_ID = ren.1kb.openuu;
+\t\t\t\tOPENUU_ID_archive = "$(OPENUU_STORE_BUNDLE_ID)";
+\t\t\t\tOPENUU_ID_install = "$(OPENUU_STORE_BUNDLE_ID)";
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "$(OPENUU_ID_$(ACTION):default=ren.onekb.openuu)";
+\t\t\t\t"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]" = "$(OPENUU_STORE_BUNDLE_ID)";
 \t\t\t\tPRODUCT_NAME = OpenUUMobile;
-\t\t\t\tSUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+\t\t\t\tSUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+\t\t\t\tSUPPORTS_MACCATALYST = YES;
+\t\t\t\tDERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
+\t\t\t\t"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = OpenUUCatalyst.entitlements;
+\t\t\t\t"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
+\t\t\t\t"SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=macosx*]" = "$(inherited) OPENUU_APP_STORE";
 \t\t\t\tSWIFT_EMIT_LOC_STRINGS = NO;
 \t\t\t\tSWIFT_VERSION = 6.0;
 \t\t\t\tTARGETED_DEVICE_FAMILY = "1,2";"""
@@ -379,6 +394,10 @@ def generate() -> None:
     lines.append("\t\t\tisa = XCBuildConfiguration;")
     lines.append("\t\t\tbuildSettings = {")
     lines.append(target_common)
+    # Xcode uses archive or install for distribution. Keep regular builds usable for sideloading.
+    lines.append("\t\t\t\tOPENUU_FLAGS_archive = OPENUU_APP_STORE;")
+    lines.append("\t\t\t\tOPENUU_FLAGS_install = OPENUU_APP_STORE;")
+    lines.append('\t\t\t\tSWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(OPENUU_FLAGS_$(ACTION))";')
     lines.append("\t\t\t};")
     lines.append("\t\t\tname = Release;")
     lines.append("\t\t};")

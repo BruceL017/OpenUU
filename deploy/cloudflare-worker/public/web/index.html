@@ -7,11 +7,11 @@
   <meta name="theme-color" content="#0e0e10" />
   <meta name="color-scheme" content="dark" />
   <meta name="description" content="OpenUU Web Client — zero-install browser remote control with WebRTC P2P direct upgrade, WebCodecs hardware decoding, and independent pop-out windows." />
-  <link rel="manifest" href="./manifest.webmanifest?v=0.12.1" />
+  <link rel="manifest" href="./manifest.webmanifest?v=0.12.3-exp.3" />
   <link rel="icon" href="/favicon.ico" sizes="48x48" />
   <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
   <link rel="apple-touch-icon" sizes="192x192" href="/assets/logo-192.png" />
-  <link rel="stylesheet" href="./styles.css?v=0.12.1" />
+  <link rel="stylesheet" href="./styles.css?v=0.12.3-exp.3" />
 </head>
 <body>
   <!-- ======================================================================
@@ -24,7 +24,7 @@
         <span>OpenUU Web</span>
       </a>
       <span class="ver-badge-group">
-        <span class="ver-num">v0.12.1</span>
+        <span class="ver-num">v0.12.3-exp.3</span>
         <span class="beta-tag">BETA</span>
       </span>
     </div>
@@ -51,6 +51,12 @@
           <option value="2" data-i18n="qualityBalanced">画质：均衡</option>
           <option value="3" data-i18n="qualitySmooth">画质：流畅</option>
           <option value="4" data-i18n="qualityLow">画质：省流</option>
+        </select>
+        <select id="sel-enhance" class="select-pill" aria-label="GPU Sharpening">
+          <option value="off" data-i18n="enhanceOff">锐化：关</option>
+          <option value="low" data-i18n="enhanceLow">锐化：柔和</option>
+          <option value="medium" selected data-i18n="enhanceMedium">锐化：标准</option>
+          <option value="high" data-i18n="enhanceHigh">锐化：强</option>
         </select>
         <button type="button" id="btn-touch-fit" class="btn btn-ghost tb-btn state-btn" hidden>
           <svg class="ico ico-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M8.5 6.5L12 3l3.5 3.5M8.5 17.5L12 21l3.5-3.5"/></svg>
@@ -344,6 +350,6 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=0.12.1"></script>
+  <script type="module" src="./app.js?v=0.12.3-exp.3"></script>
 </body>
 </html>

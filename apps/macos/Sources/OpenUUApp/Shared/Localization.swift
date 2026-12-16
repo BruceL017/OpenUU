@@ -1185,6 +1185,16 @@ enum L10n {
             zhHant: "預設跟隨系統路由。開啟後可能略過本機代理或 VPN，向 STUN 伺服器和對端公開真實公網 IP。探測失敗會自動回復。儲存後請重新啟動 OpenUU。",
             en: "Uses system routing by default. Enabling this may bypass a local proxy or VPN and reveal your public IP to STUN servers and peers. Failed probes fall back automatically. Save and restart OpenUU."
         ),
+        "net.cross_subnet_lan": Entry(
+            zhHans: "允许跨子网私网直连探测（多 VLAN / Site-to-Site 组网）",
+            zhHant: "允許跨子網私網直連探測（多 VLAN / Site-to-Site 組網）",
+            en: "Allow cross-subnet private IP direct probing (multi-VLAN / Site-to-Site VPN)"
+        ),
+        "net.cross_subnet_lan_hint": Entry(
+            zhHans: "默认仅探测同 /24 网段内网地址。开启后在设备码建连竞速时会并发探测对端其他 RFC1918 私网地址（需 TLS 证书指纹匹配），适用于企业多 VLAN、大子网或路由器级 ZeroTier / EasyTier / WireGuard 异地组网。",
+            zhHant: "預設僅探測同 /24 網段內網位址。開啟後在設備碼建連競速時會並行探測對端其他 RFC1918 私網位址（需 TLS 憑證指紋匹配），適用於企業多 VLAN、大子網或路由器級 ZeroTier / EasyTier / WireGuard 異地組網。",
+            en: "Probes only the same /24 subnet by default. Enable to race certificate-pinned QUIC probes to other RFC1918 private IPs during device-code connections (for enterprise multi-VLANs, large subnets, or router-level ZeroTier / EasyTier / WireGuard Site-to-Site VPNs)."
+        ),
         "net.use_public_btn": Entry(zhHans: "使用公共服务域名", zhHant: "使用公共服務網域", en: "Use Public Servers"),
         "net.save_btn": Entry(zhHans: "保存网络配置", zhHant: "儲存網路設定", en: "Save Network Config"),
         "net.selfhost_desc": Entry(

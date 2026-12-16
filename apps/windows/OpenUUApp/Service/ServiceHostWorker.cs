@@ -436,15 +436,23 @@ public sealed class ServiceHostWorker : IDisposable
                 }
                 case "clipboard_sync":
                 {
+                    var commitToken = _inputInjector.BeginPendingClipboardCommit();
                     _dispatcher.BeginInvoke(() =>
                     {
-                        _clipboardSync.ApplyRemoteClipboard(
-                            evt.ContentHash ?? "",
-                            evt.ClipKind ?? 0,
-                            evt.Text,
-                            evt.MimeType,
-                            evt.ImageB64
-                        );
+                        try
+                        {
+                            _clipboardSync.ApplyRemoteClipboard(
+                                evt.ContentHash ?? "",
+                                evt.ClipKind ?? 0,
+                                evt.Text,
+                                evt.MimeType,
+                                evt.ImageB64
+                            );
+                        }
+                        finally
+                        {
+                            commitToken.Complete();
+                        }
                     });
                     break;
                 }

@@ -77,6 +77,13 @@ uint16_t openuu_start_host(
 /// Start browsing for OpenUU Hosts on the LAN via mDNS.
 int32_t openuu_start_discovery(OpenUURuntime *rt);
 
+/// Toggle background UI-idle state (e.g. when all desktop user windows are closed).
+/// When `is_idle == true`, active LAN mDNS query browsing stops (shutting down the user-space
+/// mDNS daemon completely if Host advertisement is not active) and any unused prewarmed
+/// relay `iroh::Endpoint` sleeps after a 60s grace period (#55). Active Host listeners and
+/// live Client sessions are never interrupted.
+int32_t openuu_set_background_idle(OpenUURuntime *rt, bool is_idle);
+
 /// Returns a newly allocated JSON array of discovered peers. Caller must free with `openuu_free_string`.
 char *openuu_list_peers_json(OpenUURuntime *rt);
 

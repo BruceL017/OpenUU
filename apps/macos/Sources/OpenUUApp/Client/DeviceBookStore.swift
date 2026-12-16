@@ -426,7 +426,9 @@ final class DeviceBookStore: ObservableObject {
     func applyProbeResults(_ results: [DeviceProbeResultModel]) {
         for r in results {
             let state = DeviceOnlineState(rawValue: r.via) ?? (r.online ? .wanOnline : .offline)
-            presenceByID[r.id] = state
+            if presenceByID[r.id] != state {
+                presenceByID[r.id] = state
+            }
         }
     }
 

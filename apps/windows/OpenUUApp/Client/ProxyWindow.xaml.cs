@@ -93,6 +93,10 @@ public partial class ProxyWindow : Window
     private bool _isLeftMouseDown;
     private bool _didStartLocalDragOut;
     private System.Windows.Point _lastMouseLocalPt;
+    private readonly uint[] _downClickCount = { 1, 1, 1 };
+    private double _wheelLineRemainder;
+    private long _lastWheelMs;
+    private uint? _remoteCopyClipboardSeq;
     private readonly List<DragOutItemDescriptor> _pendingDragOutItems = new();
     private readonly Dictionary<int, (uint WindowId, uint CgKey, uint Modifiers)> _activeSentKeys = new();
     private System.Windows.Input.Cursor _remoteCursor = System.Windows.Input.Cursors.Arrow;
@@ -110,7 +114,12 @@ public partial class ProxyWindow : Window
     public Action? OnBeforePasteShortcut { get; set; }
     public Action? OnToggleAudioMute { get; set; }
     public Action<uint>? OnSelectQualityMode { get; set; }
+    public Action<VideoStreamTelemetry>? OnTelemetry { get; set; }
+    public Action<uint, int>? OnDisplayLongEdgeChanged { get; set; }
     public Action<bool>? OnRequestHostScreenOff { get; set; }
+
+    private readonly EventHandler _onRenderTierChanged;
+    private int _lastReportedLongEdge;
 
     public ProxyWindow(
         OpenUUBridge bridge,
@@ -128,6 +137,12 @@ public partial class ProxyWindow : Window
         _onDebugLog = onDebugLog;
 
         InitializeComponent();
+
+        // HighQuality (Fant) scaling is GPU shader work on Tier 2, but becomes an expensive CPU raster pass
+        // on Tier 0 (e.g. RDP / basic display adapter) where it stalls the UI Dispatcher carrying keystrokes.
+        ApplyVideoScalingMode();
+        _onRenderTierChanged = (_, _) => Dispatcher.BeginInvoke(new Action(ApplyVideoScalingMode));
+        RenderCapability.TierChanged += _onRenderTierChanged;
 
         Left = initialOrigin.X;
         Top = initialOrigin.Y;
@@ -156,6 +171,7 @@ public partial class ProxyWindow : Window
                 _lastTelemetry = snap;
                 if (_isDebugHudEnabled && !IsFloatingPopover)
                     UpdateHudDisplay(snap, isIdle: false);
+                OnTelemetry?.Invoke(snap);
             });
         };
 
@@ -170,6 +186,7 @@ public partial class ProxyWindow : Window
                 EnsureDetachedBarAttached();
                 RepositionDetachedBar();
             }
+            ReportDisplayLongEdge();
         };
         LocationChanged += (_, _) =>
         {
@@ -180,6 +197,7 @@ public partial class ProxyWindow : Window
             }
         };
         SizeChanged += OnWindowSizeChanged;
+        SizeChanged += (_, _) => ReportDisplayLongEdge();
         StateChanged += (_, _) =>
         {
             if (IsFloatingPopover) return;
@@ -194,6 +212,7 @@ public partial class ProxyWindow : Window
         Deactivated += (_, _) => ReleaseAllTrackedKeys();
         Closing += (_, _) =>
         {
+            RenderCapability.TierChanged -= _onRenderTierChanged;
             ReleaseAllTrackedKeys();
             if (_hwndSource != null)
             {
@@ -214,6 +233,11 @@ public partial class ProxyWindow : Window
         InteractiveSurface.MouseWheel += OnSurfaceMouseWheel;
         InteractiveSurface.PreviewKeyDown += OnSurfacePreviewKeyDown;
         InteractiveSurface.PreviewKeyUp += OnSurfacePreviewKeyUp;
+        InteractiveSurface.IsKeyboardFocusWithinChanged += (_, _) =>
+        {
+            if (!InteractiveSurface.IsKeyboardFocusWithin)
+                ReleaseAllTrackedKeys();
+        };
         TextCompositionManager.AddTextInputHandler(InteractiveSurface, OnSurfaceTextInput);
 
         DragEnter += OnWindowDragEnter;
@@ -252,6 +276,9 @@ public partial class ProxyWindow : Window
 
         _hwndSource = HwndSource.FromHwnd(_hwnd);
         _hwndSource?.AddHook(WndProc);
+
+        // Initial Layout / SizeChanged can run before the Win32 handle exists; report again once HWND is valid.
+        Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(ReportDisplayLongEdge));
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -318,6 +345,7 @@ public partial class ProxyWindow : Window
                 _lastDpiChangedMs = Environment.TickCount64;
                 _suppressResizeSendUntilMs = Math.Max(_suppressResizeSendUntilMs, _lastDpiChangedMs + 600);
                 _settleAspectCts?.Cancel();
+                Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(ReportDisplayLongEdge));
                 break;
         }
         return IntPtr.Zero;
@@ -475,7 +503,11 @@ public partial class ProxyWindow : Window
 
     public void SyncRemoteFrameSize(uint windowId, ushort reportedWidth, ushort reportedHeight)
     {
-        _currentWindowId = windowId;
+        if (_currentWindowId != windowId)
+        {
+            ReleaseAllTrackedKeys();
+            _currentWindowId = windowId;
+        }
         bool isDesktop = windowId == MultiWindowCaptureManager.FullDesktopWindowId;
         bool showWinKeys = isDesktop && string.Equals(_remoteHostOs, "windows", StringComparison.OrdinalIgnoreCase);
         CloseRemoteBtn.Visibility = isDesktop ? Visibility.Collapsed : Visibility.Visible;
@@ -527,6 +559,38 @@ public partial class ProxyWindow : Window
                     Activate();
             }
         }
+    }
+
+    private void ReportDisplayLongEdge()
+    {
+        if (IsFloatingPopover || _hwnd == IntPtr.Zero)
+            return;
+
+        double dpi = Math.Max(0.5, Win32Interop.GetDpiScale(_hwnd));
+        double w = InteractiveSurface.ActualWidth > 1 ? InteractiveSurface.ActualWidth : ActualWidth;
+        double h = InteractiveSurface.ActualHeight > 1 ? InteractiveSurface.ActualHeight : ActualHeight;
+        int longEdge = (int)Math.Ceiling(Math.Max(w, h) * dpi);
+        if (longEdge < 640)
+            return;
+
+        // 64px hysteresis prevents stream quality churn while dragging a window border continuously.
+        if (_lastReportedLongEdge != 0 && Math.Abs(longEdge - _lastReportedLongEdge) < 64)
+            return;
+
+        _lastReportedLongEdge = longEdge;
+        OpenUULogger.Shared.Debug(
+            "CLIENT",
+            $"video display long edge {longEdge}px (surface {w:F0}x{h:F0} at {dpi:F2}x, window {_currentWindowId})"
+        );
+        OnDisplayLongEdgeChanged?.Invoke(_currentWindowId, longEdge);
+    }
+
+    private void ApplyVideoScalingMode()
+    {
+        RenderOptions.SetBitmapScalingMode(
+            VideoImage,
+            (RenderCapability.Tier >> 16) >= 2 ? BitmapScalingMode.HighQuality : BitmapScalingMode.Linear
+        );
     }
 
     private void OnWindowSizeChanged(object sender, SizeChangedEventArgs e)
@@ -670,10 +734,11 @@ public partial class ProxyWindow : Window
         string scaleMode = s.ScaleRatio < 1.65 ? L10n.T("proxy.hud_scale_dyn") : L10n.T("proxy.hud_scale_hd");
         int kb = Math.Max(1, s.LastFrameBytes / 1024);
         string kind = s.IsLastKeyframe ? "IDR" : "P";
+        string codecLabel = s.IsHardwareDecode ? $"{s.CodecName}·HW" : s.CodecName;
 
         DebugHudText.Text =
             $"● {fpsText} | {brText} | {gapText}\n" +
-            L10n.F("proxy.hud_line2", s.CodecName, s.EncodedWidth, s.EncodedHeight, s.ScaleRatio, scaleMode, s.AvgDecodeMs) + "\n" +
+            L10n.F("proxy.hud_line2", codecLabel, s.EncodedWidth, s.EncodedHeight, s.ScaleRatio, scaleMode, s.AvgDecodeMs) + "\n" +
             L10n.F("proxy.hud_line3", s.LogicalWidth, s.LogicalHeight, kb, kind);
     }
 
@@ -746,13 +811,15 @@ public partial class ProxyWindow : Window
         if (_isLeftMouseDown && e.LeftButton != MouseButtonState.Pressed && !_didStartLocalDragOut)
         {
             _isLeftMouseDown = false;
+            uint clickCount = _downClickCount[0];
+            _downClickCount[0] = 1;
             if (InteractiveSurface.IsMouseCaptured)
                 InteractiveSurface.ReleaseMouseCapture();
             if (_currentWindowId != 0)
             {
                 var (ux, uy) = MapRemotePoint(local);
                 uint uMods = KeyCodeMapper.BuildClientModifiers(Keyboard.Modifiers, MapCtrlToMacCommand);
-                _bridge.SendMouse(_currentWindowId, ux, uy, type: 2, button: 0, clickCount: 1, modifiers: uMods);
+                _bridge.SendMouse(_currentWindowId, ux, uy, type: 2, button: 0, clickCount: clickCount, modifiers: uMods);
             }
         }
 
@@ -780,7 +847,7 @@ public partial class ProxyWindow : Window
             uint btn = e.RightButton == MouseButtonState.Pressed ? 1u : (e.MiddleButton == MouseButtonState.Pressed ? 2u : 0u);
             var (rx, ry) = MapRemotePoint(local);
             uint mods = KeyCodeMapper.BuildClientModifiers(Keyboard.Modifiers, MapCtrlToMacCommand);
-            _bridge.SendMouse(_currentWindowId, rx, ry, type: 3, button: btn, clickCount: 1, modifiers: mods);
+            _bridge.SendMouse(_currentWindowId, rx, ry, type: 3, button: btn, clickCount: _downClickCount[btn], modifiers: mods);
             return;
         }
 
@@ -844,8 +911,12 @@ public partial class ProxyWindow : Window
 
         var (rx, ry) = MapRemotePoint(local);
         uint mods = KeyCodeMapper.BuildClientModifiers(Keyboard.Modifiers, MapCtrlToMacCommand);
+        // WPF populates ClickCount (>1) on MouseDown, whereas MouseUp always reports 1; preserve per-button
+        // press count so the paired release carries the matching clickState required by macOS titlebar zoom/fill.
+        uint clickCount = (uint)Math.Max(1, e.ClickCount);
+        _downClickCount[btn] = clickCount;
         _onDebugLog?.Invoke(L10n.F("proxy.log_click", rx, ry, _currentWindowId));
-        _bridge.SendMouse(_currentWindowId, rx, ry, type: 1, button: btn, clickCount: (uint)Math.Max(1, e.ClickCount), modifiers: mods);
+        _bridge.SendMouse(_currentWindowId, rx, ry, type: 1, button: btn, clickCount: clickCount, modifiers: mods);
         e.Handled = true;
     }
 
@@ -875,6 +946,7 @@ public partial class ProxyWindow : Window
             if (_didStartLocalDragOut)
             {
                 _didStartLocalDragOut = false;
+                _downClickCount[0] = 1;
                 _pendingDragOutItems.Clear();
                 e.Handled = true;
                 return;
@@ -890,27 +962,44 @@ public partial class ProxyWindow : Window
 
             if (!hadLeftDown)
             {
+                _downClickCount[0] = 1;
                 e.Handled = true;
                 return;
             }
         }
 
+        uint clickCount = _downClickCount[btn];
+        _downClickCount[btn] = 1;
         if (_currentWindowId == 0) return;
         var local = e.GetPosition(InteractiveSurface);
         var (rx, ry) = MapRemotePoint(local);
         uint mods = KeyCodeMapper.BuildClientModifiers(Keyboard.Modifiers, MapCtrlToMacCommand);
-        _bridge.SendMouse(_currentWindowId, rx, ry, type: 2, button: btn, clickCount: (uint)Math.Max(1, e.ClickCount), modifiers: mods);
+        _bridge.SendMouse(_currentWindowId, rx, ry, type: 2, button: btn, clickCount: clickCount, modifiers: mods);
         e.Handled = true;
     }
 
     private void OnSurfaceMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (_currentWindowId == 0) return;
+        if (_currentWindowId == 0 || e.Delta == 0) return;
         var local = e.GetPosition(InteractiveSurface);
         var (rx, ry) = MapRemotePoint(local);
         uint mods = KeyCodeMapper.BuildClientModifiers(Keyboard.Modifiers, MapCtrlToMacCommand);
-        float dy = e.Delta / 120.0f * 3.0f;
-        _bridge.SendScroll(_currentWindowId, rx, ry, deltaX: 0f, deltaY: dy, isContinuous: false, modifiers: mods);
+
+        // Accumulate sub-notch wheel deltas so smooth wheels / precision pads (Delta < 20) are not rounded to 0 on macOS Host.
+        long now = Environment.TickCount64;
+        if (now - _lastWheelMs > 500 || (_wheelLineRemainder != 0 && Math.Sign(e.Delta) != Math.Sign(_wheelLineRemainder)))
+            _wheelLineRemainder = 0;
+        _lastWheelMs = now;
+        _wheelLineRemainder += e.Delta / 120.0 * 3.0;
+        int lines = (int)Math.Truncate(_wheelLineRemainder);
+        _wheelLineRemainder -= lines;
+        if (lines == 0)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        _bridge.SendScroll(_currentWindowId, rx, ry, deltaX: 0f, deltaY: lines, isContinuous: false, modifiers: mods);
         e.Handled = true;
     }
 
@@ -932,8 +1021,22 @@ public partial class ProxyWindow : Window
 
         if (hasShortcutMod || isControlKey)
         {
-            if (KeyCodeMapper.IsPasteShortcut(vk, mods))
+            cgKey = KeyCodeMapper.ResolveWireKeyCode(vk, cgKey, MapCtrlToMacCommand);
+
+            bool isMacHost = _remoteHostOs is "macos" or "darwin";
+            bool isEffectivePaste = KeyCodeMapper.IsPasteShortcut(vk, mods) &&
+                                    (!isMacHost || (mods & KeyCodeMapper.ModCmd) != 0);
+            bool isEffectiveCopy = KeyCodeMapper.IsCopyOrCutShortcut(vk, mods) &&
+                                   (!isMacHost || (mods & KeyCodeMapper.ModCmd) != 0);
+
+            if (!e.IsRepeat && isEffectiveCopy)
+                _remoteCopyClipboardSeq = Win32Interop.GetClipboardSequenceNumber();
+
+            if (!e.IsRepeat && isEffectivePaste &&
+                Win32Interop.GetClipboardSequenceNumber() != _remoteCopyClipboardSeq)
+            {
                 OnBeforePasteShortcut?.Invoke();
+            }
 
             if (!e.IsRepeat &&
                 _activeSentKeys.TryGetValue(vk, out var prev) &&
@@ -943,7 +1046,8 @@ public partial class ProxyWindow : Window
                 _bridge.SendKey(prev.WindowId, prev.CgKey, isDown: false, isRepeat: false, modifiers: prev.Modifiers);
             }
 
-            _activeSentKeys[vk] = (_currentWindowId, cgKey, mods);
+            if (!e.IsRepeat)
+                _activeSentKeys[vk] = (_currentWindowId, cgKey, mods);
             _bridge.SendKey(_currentWindowId, cgKey, isDown: true, isRepeat: e.IsRepeat, modifiers: mods);
             e.Handled = true;
         }
@@ -959,7 +1063,12 @@ public partial class ProxyWindow : Window
 
         if (_activeSentKeys.Remove(vk, out var tracked))
         {
-            _bridge.SendKey(tracked.WindowId, tracked.CgKey, isDown: false, isRepeat: false, modifiers: tracked.Modifiers);
+            // When releasing a modifier key, report the modifiers remaining down after release so the Host never
+            // re-asserts or retains a released modifier; non-modifier keys replay the chord they were pressed with.
+            uint releaseMods = KeyCodeMapper.IsModifierVk(vk)
+                ? KeyCodeMapper.BuildClientModifiers(Keyboard.Modifiers, MapCtrlToMacCommand)
+                : tracked.Modifiers;
+            _bridge.SendKey(tracked.WindowId, tracked.CgKey, isDown: false, isRepeat: false, modifiers: releaseMods);
             e.Handled = true;
             return;
         }
@@ -969,19 +1078,30 @@ public partial class ProxyWindow : Window
         bool hasShortcutMod = (mods & (KeyCodeMapper.ModCmd | KeyCodeMapper.ModCtrl | KeyCodeMapper.ModAlt)) != 0;
         if (hasShortcutMod || KeyCodeMapper.IsNonTextControlVk(vk))
         {
-            _bridge.SendKey(_currentWindowId, cgKey, isDown: false, isRepeat: false, modifiers: mods);
+            uint wireKey = KeyCodeMapper.ResolveWireKeyCode(vk, cgKey, MapCtrlToMacCommand);
+            _bridge.SendKey(_currentWindowId, wireKey, isDown: false, isRepeat: false, modifiers: mods);
             e.Handled = true;
         }
     }
 
     private void ReleaseAllTrackedKeys()
     {
+        _downClickCount[0] = _downClickCount[1] = _downClickCount[2] = 1;
         if (_activeSentKeys.Count == 0) return;
-        foreach (var entry in _activeSentKeys.Values.ToArray())
-        {
-            _bridge.SendKey(entry.WindowId, entry.CgKey, isDown: false, isRepeat: false, modifiers: entry.Modifiers);
-        }
+        var held = _activeSentKeys.ToArray();
         _activeSentKeys.Clear();
+
+        // Release non-modifier keys first under their original chord, then clear modifiers with bitmask 0.
+        foreach (var (vk, entry) in held)
+        {
+            if (!KeyCodeMapper.IsModifierVk(vk))
+                _bridge.SendKey(entry.WindowId, entry.CgKey, isDown: false, isRepeat: false, modifiers: entry.Modifiers);
+        }
+        foreach (var (vk, entry) in held)
+        {
+            if (KeyCodeMapper.IsModifierVk(vk))
+                _bridge.SendKey(entry.WindowId, entry.CgKey, isDown: false, isRepeat: false, modifiers: 0);
+        }
     }
 
     private void OnSurfaceTextInput(object sender, TextCompositionEventArgs e)
@@ -1862,10 +1982,14 @@ public partial class ProxyWindow : Window
         AddItem($"Win + R  ({L10n.T("proxy.win_key_winr")})", () => SendWinChord(15 /* R */));
         menu.Items.Add(new WpfSeparator());
         AddItem($"Ctrl + C  ({L10n.T("proxy.win_key_copy")})", () =>
-            SendChord(8 /* C */, KeyCodeMapper.ModCtrl));
+        {
+            _remoteCopyClipboardSeq = Win32Interop.GetClipboardSequenceNumber();
+            SendChord(8 /* C */, KeyCodeMapper.ModCtrl);
+        });
         AddItem($"Ctrl + V  ({L10n.T("proxy.win_key_paste")})", () =>
         {
-            OnBeforePasteShortcut?.Invoke();
+            if (Win32Interop.GetClipboardSequenceNumber() != _remoteCopyClipboardSeq)
+                OnBeforePasteShortcut?.Invoke();
             SendChord(9 /* V */, KeyCodeMapper.ModCtrl);
         });
 

@@ -118,6 +118,30 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
     public uint QualityMode { get; private set; } = 0;
     public bool PreferHevc { get; private set; } = true;
 
+    // Longest physical-pixel edge among open proxy windows so Auto / preset modes do not ask the Host
+    // to encode far more pixels than the Client window can display.
+    private int _displayLongEdge;
+    private readonly Dictionary<uint, int> _windowDisplayLongEdges = new();
+    private long _lastLongEdgeResendMs;
+    private int _longEdgeResendCount;
+
+    private static int QueryPrimaryDisplayLongEdgePx()
+    {
+        try
+        {
+            var bounds = System.Windows.Forms.Screen.PrimaryScreen?.Bounds;
+            if (bounds is { Width: > 0, Height: > 0 })
+                return Math.Clamp(Math.Max(bounds.Value.Width, bounds.Value.Height), 640, 3840);
+        }
+        catch
+        {
+        }
+        double dpi = Math.Max(1.0, Win32Interop.GetDpiScale(IntPtr.Zero));
+        int w = (int)Math.Ceiling(Win32Interop.GetSystemMetrics(Win32Interop.SM_CXSCREEN) * dpi);
+        int h = (int)Math.Ceiling(Win32Interop.GetSystemMetrics(Win32Interop.SM_CYSCREEN) * dpi);
+        return Math.Clamp(Math.Max(w, h), 640, 3840);
+    }
+
     public VideoStreamTelemetry? PrimaryVideoTelemetry
     {
         get
@@ -142,13 +166,91 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         }
     }
 
+    private uint EffectiveNegotiatedLongEdge()
+    {
+        if (QualityMode == StreamQualityModes.Locked)
+            return (uint)StreamQualityModes.LockedLongEdge;
+        // Mode 1 (Original / High) explicitly requests unthrottled source resolution (0 = Host native/tier max).
+        if (QualityMode == 1)
+            return 0u;
+        return _displayLongEdge > 0 ? (uint)_displayLongEdge : 0u;
+    }
+
+    public void UpdateDisplayLongEdge(uint windowId, int longEdge)
+    {
+        longEdge = Math.Clamp(longEdge, 640, 3840);
+        if (windowId != 0)
+            _windowDisplayLongEdges[windowId] = longEdge;
+
+        int next = _windowDisplayLongEdges.Count > 0 ? _windowDisplayLongEdges.Values.Max() : longEdge;
+        if (next == _displayLongEdge)
+            return;
+
+        _displayLongEdge = next;
+        _longEdgeResendCount = 0;
+        if (IsConnected && QualityMode != 1 && QualityMode != StreamQualityModes.Locked)
+        {
+            bool hevcSupported = VideoDisplayRenderer.ProbeHevcDecoderSupported();
+            SendQualityPreference(hevcSupported);
+        }
+    }
+
+    private void ForgetWindowDisplayLongEdge(uint windowId)
+    {
+        if (!_windowDisplayLongEdges.Remove(windowId))
+            return;
+
+        int next = _windowDisplayLongEdges.Count > 0
+            ? _windowDisplayLongEdges.Values.Max()
+            : QueryPrimaryDisplayLongEdgePx();
+        if (next == _displayLongEdge)
+            return;
+
+        _displayLongEdge = next;
+        _longEdgeResendCount = 0;
+        if (IsConnected && QualityMode != 1 && QualityMode != StreamQualityModes.Locked)
+        {
+            bool hevcSupported = VideoDisplayRenderer.ProbeHevcDecoderSupported();
+            SendQualityPreference(hevcSupported);
+        }
+    }
+
+    private void EnforceDisplayLongEdge(ProxyWindow pw, VideoStreamTelemetry snap)
+    {
+        if (!IsConnected || pw.IsFloatingPopover || _displayLongEdge <= 0 ||
+            QualityMode == 1 || QualityMode == StreamQualityModes.Locked)
+        {
+            return;
+        }
+
+        int encoded = Math.Max(snap.EncodedWidth, snap.EncodedHeight);
+        if (encoded <= _displayLongEdge + 2)
+        {
+            _longEdgeResendCount = 0;
+            return;
+        }
+
+        long now = Environment.TickCount64;
+        if (_longEdgeResendCount >= 5 || now - _lastLongEdgeResendMs < 1000)
+            return;
+
+        _lastLongEdgeResendMs = now;
+        _longEdgeResendCount++;
+        OpenUULogger.Shared.Debug(
+            "CLIENT",
+            $"[{Alias}] stream {snap.EncodedWidth}x{snap.EncodedHeight} exceeds display long edge {_displayLongEdge}; resending stream quality"
+        );
+        bool hevcSupported = VideoDisplayRenderer.ProbeHevcDecoderSupported();
+        SendQualityPreference(hevcSupported);
+    }
+
     private void SendQualityPreference(bool hevcSupported)
     {
         uint mode = QualityMode;
         bool locked = mode == StreamQualityModes.Locked;
         Bridge.SendStreamQuality(
             qualityMode: mode,
-            maxLongEdge: locked ? (uint)StreamQualityModes.LockedLongEdge : 0u,
+            maxLongEdge: EffectiveNegotiatedLongEdge(),
             maxFps: locked ? 60u : 0u,
             maxBitrateKbps: locked ? 8500u : 0u,
             preferHevc: !locked && PreferHevc && hevcSupported,
@@ -270,6 +372,9 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         Bridge = new OpenUUBridge(configDir: configDir);
         if (wanConfig != null)
             Bridge.SetWanConfig(wanConfig);
+
+        _displayLongEdge = QueryPrimaryDisplayLongEdgePx();
+        OpenUULogger.Shared.Debug("CLIENT", $"[{Alias}] initial display long edge {_displayLongEdge}px");
 
         SetupCallbacks();
     }
@@ -713,6 +818,9 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         _knownWindows.Clear();
         _windowToBundleId.Clear();
         _openedBundleIds.Clear();
+        _windowDisplayLongEdges.Clear();
+        _displayLongEdge = QueryPrimaryDisplayLongEdgePx();
+        _longEdgeResendCount = 0;
         _lastOpenedBundleId = null;
     }
 
@@ -855,6 +963,8 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         pw.SetHostScreenPower(_hostScreenPower);
         pw.OnToggleAudioMute = () => IsAudioMuted = !IsAudioMuted;
         pw.OnSelectQualityMode = mode => ApplyStreamQuality(mode, PreferHevc);
+        pw.OnDisplayLongEdgeChanged = UpdateDisplayLongEdge;
+        pw.OnTelemetry = snap => EnforceDisplayLongEdge(pw, snap);
         pw.OnRequestHostScreenOff = targetOff => Bridge.SendHostScreenPowerRequest(targetOff);
         if (_windowToBundleId.TryGetValue(windowId, out var badgeBid) &&
             _latestBadges.TryGetValue(badgeBid, out var badgeText) &&
@@ -870,6 +980,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
             _locallyClosedWindows.Add(closedId);
             _proxyWindows.Remove(closedId);
             VideoRouter.Suppress(closedId);
+            ForgetWindowDisplayLongEdge(closedId);
 
             var childIds = _knownWindows.Values
                 .Where(w => w.ParentWindowId == closedId)

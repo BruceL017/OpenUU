@@ -448,6 +448,35 @@ internal static unsafe class OpenUUNativeMethods
     );
 
     [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void openuu_decoder_get_last_timing(
+        IntPtr dec,
+        out double mftMs,
+        out double nv12CopyMs,
+        out double convertMs,
+        out int convertUsedAvx2,
+        out int fullRange
+    );
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void openuu_decoder_get_last_hw_info(
+        IntPtr dec,
+        out int usedHw,
+        out double hwDecodeMs,
+        out double hwReadbackMs,
+        byte* fallbackReason,
+        int reasonCapacity
+    );
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void openuu_decoder_set_hw_mode(IntPtr dec, int mode);
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void openuu_media_set_convert_mode(int mode);
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_media_get_convert_mode();
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int openuu_capture_hwnd_bgra(
         IntPtr hwnd,
         int dstWidth,

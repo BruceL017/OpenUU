@@ -4,6 +4,92 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.3-exp.3] - 2026-12-16
+
+### English
+
+OpenUU v0.12.3-exp.3 is an opt-in Beta. The stable channel remains on v0.12.1.
+
+- **Multi-pass post-motion text refinement and ultra-long GOP across macOS, Windows, and Linux Hosts.**
+  - After rapid scrolling or window switching stops (`160–250 ms`), Hosts now re-encode the final static frame across up to **6 residual delta passes** (terminating early as soon as a pass drops below `512 B` and dropping to `0 fps` once converged), sharpening quantized UI text without wasting idle bandwidth or CPU.
+  - Replaced periodic forced keyframe intervals (`60 s` on macOS VideoToolbox and Windows Media Foundation; `2 s` on Linux GStreamer) with ultra-long GOP settings so streams no longer suffer periodic IDR bitrate spikes or text quality pulsing; keyframes are emitted on stream start, resize/codec changes, or explicit decoder recovery.
+- **QUIC BBR congestion control for LAN, Tailscale, and direct WAN sessions.** Switched `openuu-core` QUIC transport profiles from Cubic to **BBR**, preventing sporadic Wi-Fi channel-scan or cross-ISP packet loss from multiplicatively halving the congestion window.
+- **Web Client WebGL2 anti-ringing Catmull-Rom upscaling and luma-only CAS sharpening.**
+  - Added a zero-bandwidth GPU post-processing pipeline (`enhance.js`) across the main workbench, Document PiP, and pop-out OS windows: `4×4` Catmull-Rom bicubic upscaling clamped to the local `2×2` texel range (eliminating white/black ringing halos) followed by `BT.709` luma-only Contrast-Adaptive Sharpening (`Sharpen: Standard` by default, live-switchable in the top bar without 4:2:0 chroma fringing).
+  - Fixed `fitStageCanvas` to size CSS layout from remote logical window dimensions rather than encoded stream resolution so adaptive WAN resolution shifts no longer resize the on-screen canvas.
+- Includes all v0.12.3-exp.1 and v0.12.3-exp.2 changes ([#25](https://github.com/onekb/OpenUU/issues/25), [#42](https://github.com/onekb/OpenUU/issues/42), [#54](https://github.com/onekb/OpenUU/issues/54), [#55](https://github.com/onekb/OpenUU/issues/55), [#56](https://github.com/onekb/OpenUU/issues/56), [#57](https://github.com/onekb/OpenUU/issues/57)).
+- **Installation.** End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages and plugins are unsigned. Android uses build 1203. iOS and HarmonyOS packages require signing. Verify downloads with `SHA256SUMS.txt`.
+
+### 简体中文
+
+OpenUU v0.12.3-exp.3 为自愿试用的 Beta 版，稳定通道仍为 v0.12.1。
+
+- **macOS、Windows 与 Linux 被控端静止后多轮残差补画质与超长 GOP 升级。**
+  - 快速滚动或切窗停止 `160–250 ms` 后，被控端按当前帧率节拍对最终静止帧连续修补最多 **6 轮高频残差**（单帧残差 `< 512 B` 即提前收敛并降为 `0 fps` 静默，同时去掉了 Windows 静止桌面原先每 `250 ms` 的空转重编），在不增加待机带宽与 CPU 占用的前提下显著提升静止后的文字锐度。
+  - 取消原先周期性强制插入大体积 IDR 关键帧的限制（macOS VideoToolbox 与 Windows Media Foundation 原为 `60 秒`，Linux GStreamer 原为 `2 秒`），统一升级为超长 GOP（仅在开流、尺寸/编码格式切换或解码恢复请求时发关键帧），消除周期性码率尖峰与文字「呼吸闪烁」。
+- **QUIC 传输拥塞控制升级为 BBR。** `openuu-core` 的局域网 / Tailscale 与公网直连 QUIC 配置由 Cubic 切换为 **BBR**，避免 Wi-Fi 信道扫描或跨网偶发丢包时拥塞窗口直接减半。
+- **网页控制端新增 WebGL2 防振铃 Catmull-Rom 放大与仅亮度 CAS 自适应锐化。**
+  - 在网页主工作台、置顶小窗（PiP）与拆出独立窗口中加入纯本机 GPU 画面增强管线（`enhance.js`）：放大显示时先做限制在邻近 `2×2` 像素极值内的 `4×4` Catmull-Rom 三次插值（消除文字边缘黑白振铃），再仅对 `BT.709` 亮度通道做对比度自适应锐化（默认开启「锐化：标准」，顶部栏可实时切换并重绘静态画面，不放大 `4:2:0` 色度彩边）。
+  - 修正主画布按远端逻辑窗口尺寸而非实时编码分辨率计算 CSS 布局尺寸，避免弱网自适应降分辨率时画布在屏幕上忽大忽小。
+- 包含 v0.12.3-exp.1 与 v0.12.3-exp.2 的全部改动（[#25](https://github.com/onekb/OpenUU/issues/25)、[#42](https://github.com/onekb/OpenUU/issues/42)、[#54](https://github.com/onekb/OpenUU/issues/54)、[#55](https://github.com/onekb/OpenUU/issues/55)、[#56](https://github.com/onekb/OpenUU/issues/56)、[#57](https://github.com/onekb/OpenUU/issues/57)）。
+- **安装提示。** 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 安装包和插件未签名。Android 构建号为 1203。iOS 和鸿蒙包需自行签名。请用 `SHA256SUMS.txt` 校验下载文件。
+
+## [v0.12.3-exp.2] - 2026-12-16
+
+### English
+
+OpenUU v0.12.3-exp.2 is an opt-in Beta. The stable channel remains on v0.12.1.
+
+- **Windows → macOS clipboard catch-up, modifier alignment, and titlebar double-click ([#57](https://github.com/onekb/OpenUU/issues/57)).**
+  - Text or images copied before opening a remote session are now pushed on demand solely to the active session when pressing Paste (preserving password-manager concealed markers, local invite-code exclusions, pre-existing `FileDrop` exclusions, and in-flight remote copy protection), paired with a deterministic Host-side clipboard commit barrier on macOS and Windows so `⌘V` / `Ctrl+V` waits for clipboard commits without artificial client-side keystroke delays.
+  - Aligned `Ctrl ↔ Command` wire `CGKeyCode` values with modifier bitmasks and fixed modifier `KeyUp` / window-deactivation release ordering so tapping `Ctrl` or switching windows no longer asserts `⌃⌘` together or leaves modifiers stuck.
+  - Preserved per-button `MouseDown` click counts across paired `MouseUp` events in WPF `ProxyWindow` (restoring macOS titlebar double-click zoom/fill) and accumulated sub-notch smooth wheel deltas.
+- **Windows D3D11VA hardware decode, AVX2 color conversion, and display-matched stream sizing ([#56](https://github.com/onekb/OpenUU/issues/56)).** `openuu_win_media.dll` adds D3D11VA hardware H.264/HEVC decoding (with automatic software fallback) and AVX2 SIMD `NV12 → BGRA` conversion; `VideoDisplayRenderer` switches to non-blocking buffered `WriteableBitmap` presentation with render-tier-aware scaling, and Auto/preset quality modes negotiate `maxLongEdge` from the physical pixel dimensions of open proxy windows.
+- **macOS and core background idle power reductions ([#55](https://github.com/onekb/OpenUU/issues/55)).** Closing all OpenUU windows on macOS now signals `openuu_set_background_idle`, stopping active mDNS query browsing and suspending unused prewarmed relay endpoints after 60 seconds while keeping active Host listeners and live sessions intact. `mdns-sd` excludes virtual/tunnel/Apple P2P interfaces (`utun*`, `awdl*`, `llw*`, `anpi*`, `lo*`) when physical LAN interfaces are present, `iroh` disables false-positive HTTP `captive_portal_check` probe loops behind HTTPS relays, HTTP clients are pooled, and Cloudflare STUN DoH lookups are cached for 30 minutes.
+- **Linux / KDE Wayland Host startup fix ([#54](https://github.com/onekb/OpenUU/issues/54)).** Omitted `persist_mode` and `restore_token` from `ScreenCast.SelectSources` when attached to a `RemoteDesktop` portal session (preventing `xdg-desktop-portal-kde` rejection while keeping persistence on `RemoteDesktop.SelectDevices`).
+- Includes all v0.12.3-exp.1 changes (mobile zoomed cursor alignment [#25](https://github.com/onekb/OpenUU/issues/25) and opt-in cross-subnet private IP direct probing [#42](https://github.com/onekb/OpenUU/issues/42)).
+- **Installation.** End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages and plugins are unsigned. Android uses build 1203. iOS and HarmonyOS packages require signing. Verify downloads with `SHA256SUMS.txt`.
+
+### 简体中文
+
+OpenUU v0.12.3-exp.2 为自愿试用的 Beta 版，稳定通道仍为 v0.12.1。
+
+- **跨系统连接前剪贴板补发、修饰键对齐与双击标题栏修复（[#57](https://github.com/onekb/OpenUU/issues/57)）。**
+  - 连接建立前已在本地复制的文字或图片，现会在按下粘贴快捷键时按需向当前活动会话单播补发（保留密码管理器隐私剪贴板过滤、本机邀请码/设备码排除、连接前 `FileDrop` 不误触发文件传输，以及远端刚复制时的防覆盖保护），并在 macOS 与 Windows 被控端加入主线程剪贴板落盘栅栏，无需客户端延迟发键即可确保落盘后再注入 `⌘V` / `Ctrl+V`。
+  - 对齐 `Ctrl ↔ Command` 映射下的线上 `CGKeyCode` 与修饰位掩码，修正修饰键松开与窗口失焦时的释放顺序，避免单按 `Ctrl` 误触发 `⌃⌘` 或切走窗口后卡修饰键。
+  - 在 Windows WPF 代理窗口中按鼠标按钮保持 `MouseDown` 与配对 `MouseUp` 的点击次数一致（恢复 macOS 窗口双击标题栏缩放/填充响应），并对高精度平滑滚轮微步做余数累加。
+- **Windows D3D11VA 硬件解码、AVX2 色彩转换与按窗口尺寸协商分辨率（[#56](https://github.com/onekb/OpenUU/issues/56)）。** `openuu_win_media.dll` 新增 D3D11VA 硬件解码（自动软解兜底）与 AVX2 SIMD `NV12 → BGRA` 转换；`VideoDisplayRenderer` 改为非阻塞多缓冲 `WriteableBitmap` 呈现并按渲染层级动态选择缩放算法，自动与预设画质模式下按客户端代理窗口实际物理像素长边协商编码上限。
+- **macOS 与核心层后台待机能耗优化（[#55](https://github.com/onekb/OpenUU/issues/55)）。** macOS 关闭全部用户窗口驻留菜单栏时自动进入后台空闲态（`openuu_set_background_idle`），停止主动 mDNS 局域网轮询并在 60 秒后休眠未使用的预热中继端点（不影响被控监听与活动远控会话）；有物理网卡时自动排除 `utun*`、`awdl*`、`llw*`、`anpi*`、`lo*` 等虚拟接口上的多余 `:5353` 套接字，关闭 HTTPS 中继下误判导致的 `iroh` `captive_portal_check` 高频 TLS 探测，复用 HTTP 连接池并缓存 Cloudflare STUN DoH 解析 30 分钟。
+- **Linux / KDE Wayland 被控端启动修复（[#54](https://github.com/onekb/OpenUU/issues/54)）。** 在 `RemoteDesktop` 会话下调用 `ScreenCast.SelectSources` 时不再附带 `persist_mode` 与 `restore_token`（避免被 `xdg-desktop-portal-kde` 拒绝，授权持久化继续由 `RemoteDesktop.SelectDevices` 承担）。
+- 包含 v0.12.3-exp.1 的全部改动（移动端画面放大光标与落点对齐 [#25](https://github.com/onekb/OpenUU/issues/25)、跨子网私网直连探测开关 [#42](https://github.com/onekb/OpenUU/issues/42)）。
+- **安装提示。** 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 安装包和插件未签名。Android 构建号为 1203。iOS 和鸿蒙包需自行签名。请用 `SHA256SUMS.txt` 校验下载文件。
+
+## [v0.12.3-exp.1] - 2026-12-15
+
+### English
+
+OpenUU v0.12.3-exp.1 is an opt-in Beta. The stable channel remains on v0.12.1.
+
+- **Mobile zoomed pointer & touch alignment ([#25](https://github.com/onekb/OpenUU/issues/25)).** Fixed cursor and click hit-point drift after pinch-zooming the remote canvas on mobile controllers:
+  - **iOS / iPadOS** replaces the scaled bitmap cursor with a screen-space vector `MacCursorOverlayView` anchored strictly at its tip/hotspot (`1.0x`–`5.0x` zoom without cursor distortion or hotspot shift).
+  - **Android** unifies the main remote video onto a GPU `TextureView` inside the same Compose `graphicsLayer` RenderNode matrix as floating popovers and the cursor overlay (eliminating `SurfaceView` hole-punching offset under zoom/pan), scales trackpad cursor sensitivity by `zoom * fillScale`, and locks active popover drag targets from `MOUSE_DOWN` through `MOUSE_UP`.
+  - **HarmonyOS** aligns zoomed canvas touch, cursor hotspot, and popover hit-testing coordinates across pinch-zoom and pan states.
+- **Opt-in cross-subnet private IP direct probing ([#42](https://github.com/onekb/OpenUU/issues/42)).** Added **Allow cross-subnet private IP direct probing (multi-VLAN / Site-to-Site VPN)** under **Network & Logs / WAN Settings** on macOS, Windows, Linux, iOS, Android, and HarmonyOS (off by default). When enabled, device-code connections and Link Diagnostics concurrently race SHA-256 certificate-pinned QUIC probes against cross-subnet RFC1918 private IPs (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) on `lan_quic_port`—enabling direct low-latency connections over enterprise multi-VLANs, large subnets, and router-level ZeroTier / EasyTier / WireGuard Site-to-Site VPNs while applying the safe WAN 1200-byte MTU transport profile (`P2P Direct`).
+- **Store controller build targets.** Added `./scripts/build-android.sh --play` (Google Play controller-only AAB/APK profile targeting Android 16) and `./scripts/build-ios.sh --store-archives` (App Store archives for iOS, iPadOS, and Mac Catalyst).
+- **Installation.** End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages and plugins are unsigned. Android uses build 1203. iOS and HarmonyOS packages require signing. Verify downloads with `SHA256SUMS.txt`.
+
+### 简体中文
+
+OpenUU v0.12.3-exp.1 为自愿试用的 Beta 版，稳定通道仍为 v0.12.1。
+
+- **修复移动端画面放大后的鼠标指针与点击落点偏移（[#25](https://github.com/onekb/OpenUU/issues/25)）。** 修复了手机与平板双指放大远程画面后光标指示位置与实际点击位置不一致的问题：
+  - **iOS / iPadOS** 改为在屏幕空间绘制独立矢量光标 `MacCursorOverlayView`，严格锚定箭头尖端/热点坐标，在 `1.0x`–`5.0x` 任意缩放倍率下光标不放大变形、落点 1:1 精准对齐；
+  - **Android** 将主画面渲染统一为与悬浮菜单及光标层共享同一 Compose `graphicsLayer` 变换矩阵的 GPU `TextureView`（消除 `SurfaceView` 独立合成层在缩放平移时的偏移），按 `zoom * fillScale` 联动校准触控板移动灵敏度，并在按下至抬起期间锁定右键菜单/弹窗拖拽目标；
+  - **HarmonyOS** 同步对齐缩放平移状态下的触控落点、光标热点与悬浮弹窗命中换算。
+- **新增跨子网私网直连探测开关（[#42](https://github.com/onekb/OpenUU/issues/42)）。** 在 macOS、Windows、Linux、iOS、Android 与 HarmonyOS 的网络设置中新增「允许跨子网私网直连探测（多 VLAN / Site-to-Site 组网）」（**默认关闭**）。开启后，使用设备码建连与链路检测时会并发向对端其他 RFC1918 私网地址（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）的 `lan_quic_port` 发起 64 位 SHA-256 TLS 证书指纹强钉扎的 QUIC 直连竞速，适用于企业多 VLAN、大子网及 OpenWrt 旁路由 ZeroTier / EasyTier / WireGuard 异地组网，并自动采用兼容隧道开销的 1200 安全 MTU 与自适应拥塞控制（定级为「P2P 直连」）。
+- **应用商店控制端构建支持。** 新增 `./scripts/build-android.sh --play`（面向 Google Play 的纯控制端构建）与 `./scripts/build-ios.sh --store-archives`（iOS、iPadOS 与 Mac Catalyst App Store 归档构建）。
+- **安装提示。** 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 安装包和插件未签名。Android 构建号为 1203。iOS 和鸿蒙包需自行签名。请用 `SHA256SUMS.txt` 校验下载文件。
+
 ## [v0.12.1] - 2026-12-15
 
 ### English

@@ -356,12 +356,34 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 # 产物：./build/OpenUU-Android.apk（传入 --all-abis 同时编译 arm64-v8a + x86_64）
 ```
 
+**Google Play 控制端构建**
+
+安装 Android SDK 36。在本地配置正式签名所需的 `OPENUU_ANDROID_KEYSTORE`、`OPENUU_ANDROID_KEY_ALIAS` 和 `OPENUU_ANDROID_STORE_PASS`。若密钥密码不同，还需设置 `OPENUU_ANDROID_KEY_PASS`。请勿将密钥和密码提交到版本库。
+
+```bash
+./scripts/build-android.sh --play
+# build/play-<版本号>/ 包含已签名的 AAB、本地测试 APK 和 R8 映射文件。
+```
+
+Play 版以 Android 16 为目标，包含 arm64-v8a 和 x86_64。该版本仅使用 OpenUU 自有的 STUN 服务，手动发送本机剪贴板文字，移除了本机被控、无线 ADB、无障碍服务和 APK 自更新功能。两个渠道共用包名 `ren.onekb.openuu`，无法同时安装。签名兼容且版本号更高的 Play 版可覆盖官网 APK，升级后将失去本机被控能力。使用旧签名的 Android 8 安装可能无法跨渠道升级。
+
 **iOS / iPadOS 控制端**
 ```bash
 ./scripts/build-ios.sh
 # 产物：./build/OpenUUMobile-iOS.app 与 ./build/OpenUUMobile-Sim.app
 # 传入 --sim-only 只构建模拟器包
 ```
+
+**iOS、iPadOS 和 Mac Catalyst 的 App Store 归档**
+
+在安装了 Xcode 的 Apple Silicon Mac 上，准备好团队开发签名和两个平台共用的已注册 Bundle ID。先安装 iOS 的 Rust 目标，脚本会补齐两种 Mac Catalyst 架构。
+
+```bash
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+APPLE_TEAM_ID=YOUR_TEAM_ID APPLE_BUNDLE_ID=com.example.openuu ./scripts/build-ios.sh --store-archives
+```
+
+两个官方商店版本共用 `ren.1kb.openuu`。自行分发时，请将 `APPLE_BUNDLE_ID` 设为自己注册的标识。命令会在 `build/store-*` 下生成两份已签名的归档，供 Xcode Organizer 分发，不会自动上传。两端均为控制端，由商店管理更新。Mac Catalyst 沙盒版支持 macOS 14 及以上的 Apple Silicon 和 Intel 电脑。如需在 Mac 上开启被控，请用 `./scripts/build-macos.sh` 构建原生桌面版。
 
 **网页客户端（WASM 内核）**
 ```bash

@@ -61,8 +61,9 @@ OPENUU_MEDIA_API OpenUUWinDecoder *openuu_decoder_create(uint8_t codec);
 OPENUU_MEDIA_API void openuu_decoder_destroy(OpenUUWinDecoder *dec);
 
 /// Feed an Annex-B packet into the decoder and convert the latest decoded frame to top-down BGRA32.
-/// If `out_bgra` is NULL or `out_capacity` is smaller than `width * height * 4`, still decodes and populates
-/// `*out_width` and `*out_height` and returns 2 (caller should allocate/resize buffer and call `openuu_decoder_read_bgra`).
+/// If `out_bgra` is NULL or `out_capacity` cannot hold `out_bgra_stride * height`, still decodes and populates
+/// `*out_width` and `*out_height` and returns 2 (caller should resize buffer and call `openuu_decoder_copy_last_bgra`
+/// without resubmitting the packet).
 /// Returns:
 ///   1 = frame decoded and written to `out_bgra`
 ///   2 = frame decoded, buffer resize needed (`*out_width` / `*out_height` updated)
@@ -80,13 +81,44 @@ OPENUU_MEDIA_API int32_t openuu_decoder_decode_annexb(
     int32_t *out_height
 );
 
-/// Copy the most recently decoded NV12 frame into `out_bgra` (used right after `openuu_decoder_decode_annexb` returns 2).
+/// Copy the most recently decoded frame (from D3D11 staging surface or software NV12 buffer) into `out_bgra`
+/// right after `openuu_decoder_decode_annexb` returns 1 or 2.
 OPENUU_MEDIA_API int32_t openuu_decoder_copy_last_bgra(
     OpenUUWinDecoder *dec,
     uint8_t *out_bgra,
     int32_t out_bgra_stride,
     int32_t out_capacity
 );
+
+/// Stage breakdown (milliseconds) of the most recent `openuu_decoder_decode_annexb` (+ `copy_last_bgra`) call.
+/// Any output pointer may be NULL.
+OPENUU_MEDIA_API void openuu_decoder_get_last_timing(
+    OpenUUWinDecoder *dec,
+    double *out_mft_ms,
+    double *out_nv12_copy_ms,
+    double *out_convert_ms,
+    int32_t *out_convert_used_avx2,
+    int32_t *out_full_range
+);
+
+/// Hardware-decode state of the most recent `openuu_decoder_decode_annexb` call.
+/// `out_fallback_reason` receives a short ASCII reason whenever software decoding was used.
+OPENUU_MEDIA_API void openuu_decoder_get_last_hw_info(
+    OpenUUWinDecoder *dec,
+    int32_t *out_used_hw,
+    double *out_hw_decode_ms,
+    double *out_hw_readback_ms,
+    char *out_fallback_reason,
+    int32_t reason_capacity
+);
+
+/// Configure decoder hardware mode: 0 = software only, 1 = D3D11VA MFT with software fallback (default), 2 = force D3D11VA.
+OPENUU_MEDIA_API void openuu_decoder_set_hw_mode(OpenUUWinDecoder *dec, int32_t mode);
+
+/// Configure NV12->BGRA conversion path for A/B diagnostics: 0 = auto (AVX2 when supported), 1 = force scalar, 2 = force AVX2.
+OPENUU_MEDIA_API void openuu_media_set_convert_mode(int32_t mode);
+
+OPENUU_MEDIA_API int32_t openuu_media_get_convert_mode(void);
 
 /// Capture a single Win32 HWND's private DWM surface (`PrintWindow` with `PW_RENDERFULLCONTENT`) scaled into
 /// an even-sized `dst_width x dst_height` top-down BGRA32 buffer, computing a fast pixel-change hash.

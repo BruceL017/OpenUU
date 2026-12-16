@@ -171,6 +171,7 @@ final class MenuBarAndDockCoordinator: NSObject, NSMenuDelegate {
     private var cancellables: Set<AnyCancellable> = []
     private var didInstallWindowObservers = false
     private var lastVisualState: MenuBarHostVisualState?
+    private var lastHasOpenUserWindows: Bool?
     private var cachedSilhouetteMask: NSImage?
 
     private override init() {
@@ -239,6 +240,10 @@ final class MenuBarAndDockCoordinator: NSObject, NSMenuDelegate {
         guard let state else { return }
         let prefs = state.backgroundPresencePrefs
         let hasWindows = Self.hasOpenUserWindows(excluding: closingWindow)
+        if lastHasOpenUserWindows != hasWindows {
+            lastHasOpenUserWindows = hasWindows
+            state.handleUserWindowVisibilityChanged(hasOpenWindows: hasWindows)
+        }
         let targetPolicy = prefs.desiredActivationPolicy(
             hasOpenUserWindows: hasWindows,
             menuBarAvailable: statusItem != nil
@@ -291,8 +296,11 @@ final class MenuBarAndDockCoordinator: NSObject, NSMenuDelegate {
             isHostRunning: state.isHostRunning,
             hasActiveHostClient: state.hasActiveHostClient
         )
-        button.toolTip = statusTooltip(for: visual, state: state)
-        button.setAccessibilityLabel(button.toolTip)
+        let tip = statusTooltip(for: visual, state: state)
+        if button.toolTip != tip {
+            button.toolTip = tip
+            button.setAccessibilityLabel(tip)
+        }
 
         if force || lastVisualState != visual {
             lastVisualState = visual
@@ -399,6 +407,9 @@ final class MenuBarAndDockCoordinator: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         guard let state else { return }
+        if state.isHostRunning {
+            state.refreshIdentitySnapshot(syncWanFields: false)
+        }
 
         let visual = MenuBarHostVisualState.resolve(
             isHostRunning: state.isHostRunning,

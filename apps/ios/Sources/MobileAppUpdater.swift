@@ -1,13 +1,14 @@
+#if !OPENUU_APP_STORE
 import Combine
 import Foundation
 import SwiftUI
 import UIKit
 
 enum MobileAppVersion {
-    static let fallback = "0.12.1"
+    static let fallback = "0.12.3"
     /// Non-empty prerelease identifier marks a Beta build and renders the BETA badge.
     /// Set to `""` on stable releases.
-    static let prereleaseTag = ""
+    static let prereleaseTag = "exp.3"
 
     static var current: String {
         if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
@@ -866,7 +867,7 @@ struct MobileUpdateSheet: View {
                         Button {
                             updater.triggerOneClickDownloadIPA()
                         } label: {
-                            Label(L10n.t("upd.sheet.dl_ipa"), systemImage: "arrow.down.circle.fill")
+                            Label(L10n.f("upd.sheet.download", ".ipa"), systemImage: "arrow.down.circle.fill")
                                 .font(.system(size: 14.5, weight: .semibold))
                                 .foregroundStyle(OpenUUTheme.background)
                                 .frame(maxWidth: .infinity)
@@ -879,7 +880,7 @@ struct MobileUpdateSheet: View {
                             Button {
                                 updater.triggerSideStoreInstall()
                             } label: {
-                                Text(L10n.t("upd.sheet.sidestore"))
+                                Text(L10n.f("upd.sheet.install_via", "SideStore"))
                                     .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(OpenUUTheme.textPrimary)
                                     .frame(maxWidth: .infinity)
@@ -1284,3 +1285,4 @@ struct MobileMarkdownReleaseNotesView: View {
         return nil
     }
 }
+#endif

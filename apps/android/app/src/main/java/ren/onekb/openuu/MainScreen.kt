@@ -98,6 +98,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -156,7 +157,7 @@ fun MainScreen(
     val selectedTab by viewModel.selectedTab.collectAsState()
     val connectionPhase by viewModel.connectionPhase.collectAsState()
     val notificationBanner by viewModel.notificationBanner.collectAsState()
-    val showUpdateDialog by viewModel.updater.showUpdateDialog.collectAsState()
+    val showUpdateDialog = !BuildConfig.OPENUU_PLAY && viewModel.updater.showUpdateDialog.collectAsState().value
     var showGlobalSettingsSheet by remember { mutableStateOf(false) }
 
     val showRemote = selectedTab == MainTab.REMOTE && connectionPhase.isConnected
@@ -219,7 +220,7 @@ fun MainScreen(
         )
     }
 
-    if (showUpdateDialog) {
+    if (!BuildConfig.OPENUU_PLAY && showUpdateDialog) {
         SoftwareUpdateDialog(
             updater = viewModel.updater,
             onDismiss = { viewModel.updater.setShowUpdateDialog(false) }
@@ -303,8 +304,7 @@ private fun HostsHomeScreen(
     val identity by viewModel.identity.collectAsState()
     val deviceBook by viewModel.deviceBook.collectAsState()
     val probeResults by viewModel.probeResults.collectAsState()
-    val hostState by viewModel.localHostState.collectAsState()
-    val releaseInfo by viewModel.updater.releaseInfo.collectAsState()
+    val releaseInfo = if (BuildConfig.OPENUU_PLAY) null else viewModel.updater.releaseInfo.collectAsState().value
 
     var activeRoleTab by remember { mutableStateOf(HomeRoleTab.CONTROLLER) }
     var editingEntry by remember { mutableStateOf<DeviceBookEntry?>(null) }
@@ -340,8 +340,8 @@ private fun HostsHomeScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        viewModel.probeDeviceBookOnline()
+    if (!BuildConfig.OPENUU_PLAY) {
+        LaunchedEffect(Unit) { viewModel.probeDeviceBookOnline() }
     }
 
     LaunchedEffect(connectionPhase) {
@@ -428,20 +428,20 @@ private fun HostsHomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Text(
-                                text = AppUpdater.displayVersion,
+                                text = if (BuildConfig.OPENUU_PLAY) "v${BuildConfig.VERSION_NAME}" else AppUpdater.displayVersion,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 10.sp,
                                 color = TextMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (AppUpdater.isBeta) {
+                            if (!BuildConfig.OPENUU_PLAY && AppUpdater.isBeta) {
                                 BetaVersionTag(compact = true)
                             }
                         }
-                        if (releaseInfo?.hasUpdate == true) {
+                        if (!BuildConfig.OPENUU_PLAY && releaseInfo?.hasUpdate == true) {
                             Text(
-                                text = tr("home.new_version_pill", releaseInfo!!.tagName),
+                                text = tr("home.new_version_pill", releaseInfo.tagName),
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color(0xFFFF9F0A),
@@ -517,7 +517,7 @@ private fun HostsHomeScreen(
             }
         }
 
-        if (activeRoleTab == HomeRoleTab.HOST) {
+        if (!BuildConfig.OPENUU_PLAY && activeRoleTab == HomeRoleTab.HOST) {
             // Host tab: Local Controlled Host Card (Android as Host)
             item {
                 LocalAndroidHostCard(
@@ -831,60 +831,63 @@ private fun HostsHomeScreen(
     }
 
     // Bottom Role Tab Bar (控制端 / 被控端)
-    Surface(
-        color = SurfaceCard,
-        border = BorderStroke(0.5.dp, BorderHairline),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
+    if (!BuildConfig.OPENUU_PLAY) {
+        val hostState by viewModel.localHostState.collectAsState()
+        Surface(
+            color = SurfaceCard,
+            border = BorderStroke(0.5.dp, BorderHairline),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            HomeRoleTab.entries.forEach { tab ->
-                val selected = activeRoleTab == tab
-                val showLiveDot = tab == HomeRoleTab.HOST && hostState.isRunning
-                Surface(
-                    onClick = { activeRoleTab = tab },
-                    color = if (selected) SurfaceElevated else Color.Transparent,
-                    shape = RoundedCornerShape(10.dp),
-                    border = if (selected) BorderStroke(0.5.dp, BorderHairline) else null,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 10.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HomeRoleTab.entries.forEach { tab ->
+                    val selected = activeRoleTab == tab
+                    val showLiveDot = tab == HomeRoleTab.HOST && hostState.isRunning
+                    Surface(
+                        onClick = { activeRoleTab = tab },
+                        color = if (selected) SurfaceElevated else Color.Transparent,
+                        shape = RoundedCornerShape(10.dp),
+                        border = if (selected) BorderStroke(0.5.dp, BorderHairline) else null,
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(
-                            imageVector = if (tab == HomeRoleTab.CONTROLLER) {
-                                Icons.Rounded.DesktopMac
-                            } else {
-                                Icons.Rounded.PhoneAndroid
-                            },
-                            contentDescription = tab.label,
-                            tint = if (selected) TextPrimary else TextMuted,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = tab.label,
-                            fontSize = 13.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) TextPrimary else TextMuted
-                        )
-                        if (showLiveDot) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(StatusOnline)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (tab == HomeRoleTab.CONTROLLER) {
+                                    Icons.Rounded.DesktopMac
+                                } else {
+                                    Icons.Rounded.PhoneAndroid
+                                },
+                                contentDescription = tab.label,
+                                tint = if (selected) TextPrimary else TextMuted,
+                                modifier = Modifier.size(17.dp)
                             )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = tab.label,
+                                fontSize = 13.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) TextPrimary else TextMuted
+                            )
+                            if (showLiveDot) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(StatusOnline)
+                                )
+                            }
                         }
                     }
                 }
@@ -1555,6 +1558,11 @@ private fun SettingsAndLogsSheet(
     var relayAuthToken by remember(identity.wanConfig) { mutableStateOf(identity.wanConfig.relayAuthToken) }
     var enablePublicFallback by remember(identity.wanConfig) { mutableStateOf(identity.wanConfig.enablePublicFallback) }
     var allowInsecureTls by remember(identity.wanConfig) { mutableStateOf(identity.wanConfig.allowInsecureTls) }
+    var allowCrossSubnetLan by remember(identity.wanConfig) { mutableStateOf(identity.wanConfig.allowCrossSubnetLan) }
+    val invalidEndpoints = BuildConfig.OPENUU_PLAY && remember(coordUrl, relayUrl) {
+        val config = WanConfig(coordUrl = coordUrl, relayUrl = relayUrl)
+        config != config.forPlay()
+    }
     var savedFeedback by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
@@ -1724,137 +1732,156 @@ private fun SettingsAndLogsSheet(
                 }
             }
 
-            // Software Version & Auto-Update block
-            val updPolicy by viewModel.updater.policy.collectAsState()
-            val updChannel by viewModel.updater.channel.collectAsState()
-            val updChecking by viewModel.updater.isChecking.collectAsState()
-            val updSummary by viewModel.updater.statusSummary.collectAsState()
-            val updInfo by viewModel.updater.releaseInfo.collectAsState()
-            var policyMenuOpen by remember { mutableStateOf(false) }
-            var channelMenuOpen by remember { mutableStateOf(false) }
-
-            Surface(
-                color = SurfaceElevated,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, BorderHairline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            if (BuildConfig.OPENUU_PLAY) {
+                val uriHandler = LocalUriHandler.current
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(tr("settings.section_update"), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                                if (AppUpdater.isBeta) {
-                                    BetaVersionTag(compact = true)
-                                }
-                            }
-                            Text(
-                                text = "${AppUpdater.displayVersion} · $updSummary",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (updInfo?.hasUpdate == true) Color(0xFFFF9F0A) else TextPrimary
-                            )
+                    Text("OpenUU v${BuildConfig.VERSION_NAME}", color = TextSecondary, fontSize = 13.sp)
+                    TextButton(onClick = {
+                        val url = "https://openuu.1kb.ren/privacy.html"
+                        runCatching { uriHandler.openUri(url) }.onFailure {
+                            viewModel.copyToLocalClipboard(L10n.t("settings.privacy_policy"), url)
                         }
-                        Button(
-                            onClick = { viewModel.updater.checkForUpdates(manual = true) },
-                            enabled = !updChecking,
-                            shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = BgObsidian),
-                            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
+                    }) {
+                        Text(tr("settings.privacy_policy"), color = TextPrimary)
+                    }
+                }
+            } else {
+                // Software Version & Auto-Update block
+                val updPolicy by viewModel.updater.policy.collectAsState()
+                val updChannel by viewModel.updater.channel.collectAsState()
+                val updChecking by viewModel.updater.isChecking.collectAsState()
+                val updSummary by viewModel.updater.statusSummary.collectAsState()
+                val updInfo by viewModel.updater.releaseInfo.collectAsState()
+                var policyMenuOpen by remember { mutableStateOf(false) }
+                var channelMenuOpen by remember { mutableStateOf(false) }
+
+                Surface(
+                    color = SurfaceElevated,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(0.5.dp, BorderHairline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(if (updChecking) tr("settings.checking") else tr("settings.check_now"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(tr("settings.update_policy"), fontSize = 12.sp, color = TextSecondary)
-                        Box {
-                            OutlinedButton(
-                                onClick = { policyMenuOpen = true },
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(0.5.dp, BorderHairline),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) {
-                                Text(updPolicy.label, fontSize = 12.sp, color = TextPrimary)
-                            }
-                            DropdownMenu(
-                                expanded = policyMenuOpen,
-                                onDismissRequest = { policyMenuOpen = false },
-                                containerColor = SurfaceCard
-                            ) {
-                                UpdateCheckPolicy.entries.forEach { item ->
-                                    DropdownMenuItem(
-                                        text = { Text(item.label, color = TextPrimary, fontSize = 13.sp) },
-                                        onClick = {
-                                            viewModel.updater.setPolicy(item)
-                                            policyMenuOpen = false
-                                        }
-                                    )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(tr("settings.section_update"), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                    if (AppUpdater.isBeta) {
+                                        BetaVersionTag(compact = true)
+                                    }
                                 }
+                                Text(
+                                    text = "${AppUpdater.displayVersion} · $updSummary",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (updInfo?.hasUpdate == true) Color(0xFFFF9F0A) else TextPrimary
+                                )
                             }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(tr("settings.update_channel"), fontSize = 12.sp, color = TextSecondary)
-                        Box {
-                            OutlinedButton(
-                                onClick = { channelMenuOpen = true },
+                            Button(
+                                onClick = { viewModel.updater.checkForUpdates(manual = true) },
+                                enabled = !updChecking,
                                 shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(0.5.dp, BorderHairline),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = BgObsidian),
+                                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
                             ) {
-                                Text(updChannel.label, fontSize = 12.sp, color = TextPrimary)
-                            }
-                            DropdownMenu(
-                                expanded = channelMenuOpen,
-                                onDismissRequest = { channelMenuOpen = false },
-                                containerColor = SurfaceCard
-                            ) {
-                                UpdateChannel.entries.forEach { item ->
-                                    DropdownMenuItem(
-                                        text = { Text(item.label, color = TextPrimary, fontSize = 13.sp) },
-                                        onClick = {
-                                            viewModel.updater.setChannel(item)
-                                            channelMenuOpen = false
-                                        }
-                                    )
-                                }
+                                Text(if (updChecking) tr("settings.checking") else tr("settings.check_now"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
-                    }
 
-                    if (updInfo != null) {
-                        TextButton(
-                            onClick = {
-                                onDismiss()
-                                viewModel.updater.setShowUpdateDialog(true)
-                            },
-                            contentPadding = PaddingValues(0.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = if (updInfo?.hasUpdate == true) tr("settings.view_upgrade") else tr("settings.view_notes"),
-                                fontSize = 12.sp,
-                                color = if (updInfo?.hasUpdate == true) Color(0xFFFF9F0A) else TextSecondary
-                            )
+                            Text(tr("settings.update_policy"), fontSize = 12.sp, color = TextSecondary)
+                            Box {
+                                OutlinedButton(
+                                    onClick = { policyMenuOpen = true },
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(0.5.dp, BorderHairline),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(updPolicy.label, fontSize = 12.sp, color = TextPrimary)
+                                }
+                                DropdownMenu(
+                                    expanded = policyMenuOpen,
+                                    onDismissRequest = { policyMenuOpen = false },
+                                    containerColor = SurfaceCard
+                                ) {
+                                    UpdateCheckPolicy.entries.forEach { item ->
+                                        DropdownMenuItem(
+                                            text = { Text(item.label, color = TextPrimary, fontSize = 13.sp) },
+                                            onClick = {
+                                                viewModel.updater.setPolicy(item)
+                                                policyMenuOpen = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(tr("settings.update_channel"), fontSize = 12.sp, color = TextSecondary)
+                            Box {
+                                OutlinedButton(
+                                    onClick = { channelMenuOpen = true },
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(0.5.dp, BorderHairline),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(updChannel.label, fontSize = 12.sp, color = TextPrimary)
+                                }
+                                DropdownMenu(
+                                    expanded = channelMenuOpen,
+                                    onDismissRequest = { channelMenuOpen = false },
+                                    containerColor = SurfaceCard
+                                ) {
+                                    UpdateChannel.entries.forEach { item ->
+                                        DropdownMenuItem(
+                                            text = { Text(item.label, color = TextPrimary, fontSize = 13.sp) },
+                                            onClick = {
+                                                viewModel.updater.setChannel(item)
+                                                channelMenuOpen = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (updInfo != null) {
+                            TextButton(
+                                onClick = {
+                                    onDismiss()
+                                    viewModel.updater.setShowUpdateDialog(true)
+                                },
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
+                                Text(
+                                    text = if (updInfo?.hasUpdate == true) tr("settings.view_upgrade") else tr("settings.view_notes"),
+                                    fontSize = 12.sp,
+                                    color = if (updInfo?.hasUpdate == true) Color(0xFFFF9F0A) else TextSecondary
+                                )
+                            }
                         }
                     }
                 }
@@ -2205,15 +2232,34 @@ private fun SettingsAndLogsSheet(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(tr("settings.insecure_tls"), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-                        Text(tr("settings.insecure_tls_sub"), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Text(tr("settings.cross_subnet_lan"), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                        Text(tr("settings.cross_subnet_lan_sub"), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     }
                     Switch(
-                        checked = allowInsecureTls,
-                        onCheckedChange = { allowInsecureTls = it; savedFeedback = false }
+                        checked = allowCrossSubnetLan,
+                        onCheckedChange = { allowCrossSubnetLan = it; savedFeedback = false }
                     )
                 }
+                if (!BuildConfig.OPENUU_PLAY) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr("settings.insecure_tls"), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                            Text(tr("settings.insecure_tls_sub"), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                        Switch(
+                            checked = allowInsecureTls,
+                            onCheckedChange = { allowInsecureTls = it; savedFeedback = false }
+                        )
+                    }
+                } else if (invalidEndpoints) {
+                    Text(tr("settings.https_required"), color = StatusDanger, fontSize = 12.sp)
+                }
                 Button(
+                    enabled = !invalidEndpoints,
                     onClick = {
                         viewModel.saveWanConfig(
                             WanConfig(
@@ -2221,7 +2267,8 @@ private fun SettingsAndLogsSheet(
                                 relayUrl = relayUrl.trim(),
                                 relayAuthToken = relayAuthToken.trim(),
                                 enablePublicFallback = enablePublicFallback,
-                                allowInsecureTls = allowInsecureTls
+                                allowInsecureTls = !BuildConfig.OPENUU_PLAY && allowInsecureTls,
+                                allowCrossSubnetLan = allowCrossSubnetLan
                             )
                         )
                         savedFeedback = true

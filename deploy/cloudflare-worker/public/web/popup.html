@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>OpenUU Window</title>
   <link id="dyn-favicon" rel="icon" type="image/png" href="/favicon.png" />
-  <link rel="stylesheet" href="./styles.css?v=0.12.1" />
+  <link rel="stylesheet" href="./styles.css?v=0.12.3-exp.3" />
 </head>
 <body class="popup-mode">
   <header class="popup-bar">
@@ -42,7 +42,12 @@
       moveImeProxyToPoint,
       createImeInputController,
       createRemoteKeyboardController,
-    } from "./keymap.js?v=0.12.1";
+    } from "./keymap.js?v=0.12.3-exp.3";
+    import {
+      ENHANCE_STORAGE_KEY,
+      normalizeEnhanceLevel,
+      paintVideoSource,
+    } from "./enhance.js?v=0.12.3-exp.3";
 
     const FULL_DESKTOP_WINDOW_ID = 0x7fffff00;
     const params = new URLSearchParams(window.location.search);
@@ -114,6 +119,35 @@
     let lastPaintAt = 0;
     let clickWatchTimer = null;
     let lastAutoRecoverAt = 0;
+    let enhanceLevel = normalizeEnhanceLevel(localStorage.getItem(ENHANCE_STORAGE_KEY) || "medium");
+    let rawFrameCache = null;
+
+    function cachePopupRawFrame(frameSource, fw, fh) {
+      if (!(fw > 0 && fh > 0)) return;
+      if (!rawFrameCache) {
+        const c = document.createElement("canvas");
+        rawFrameCache = { canvas: c, ctx: c.getContext("2d", { alpha: false }) };
+      }
+      if (rawFrameCache.canvas.width !== fw || rawFrameCache.canvas.height !== fh) {
+        rawFrameCache.canvas.width = fw;
+        rawFrameCache.canvas.height = fh;
+      }
+      rawFrameCache.ctx.drawImage(frameSource, 0, 0);
+    }
+
+    function repaintCachedPopupFrame() {
+      if (!rawFrameCache || rawFrameCache.canvas.width <= 0 || rawFrameCache.canvas.height <= 0) return;
+      const stageW = stage.clientWidth || window.innerWidth;
+      const stageH = stage.clientHeight || Math.max(100, window.innerHeight - 31);
+      paintVideoSource(canvas, ctx, rawFrameCache.canvas, {
+        fw: rawFrameCache.canvas.width,
+        fh: rawFrameCache.canvas.height,
+        displayCssW: stageW,
+        displayCssH: stageH,
+        dpr: window.devicePixelRatio || 1,
+        level: enhanceLevel,
+      });
+    }
 
     function closeFrameIfClosable(src) {
       if (src && typeof src.close === "function") {
@@ -152,11 +186,17 @@
             fitPopupToRemoteSize(frameLogW, frameLogH);
           }
         }
-        if (canvas.width !== fw || canvas.height !== fh) {
-          canvas.width = fw;
-          canvas.height = fh;
-        }
-        ctx.drawImage(frameSource, 0, 0);
+        cachePopupRawFrame(frameSource, fw, fh);
+        const stageW = stage.clientWidth || window.innerWidth;
+        const stageH = stage.clientHeight || Math.max(100, window.innerHeight - 31);
+        paintVideoSource(canvas, ctx, frameSource, {
+          fw,
+          fh,
+          displayCssW: stageW,
+          displayCssH: stageH,
+          dpr: window.devicePixelRatio || 1,
+          level: enhanceLevel,
+        });
         lastPaintAt = performance.now();
         return true;
       }
@@ -166,11 +206,15 @@
           sub.w = frameLogW;
           sub.h = frameLogH;
         }
-        if (sub.canvas.width !== fw || sub.canvas.height !== fh) {
-          sub.canvas.width = fw;
-          sub.canvas.height = fh;
-        }
-        sub.ctx.drawImage(frameSource, 0, 0);
+        const subRect = sub.canvas.getBoundingClientRect();
+        paintVideoSource(sub.canvas, sub.ctx, frameSource, {
+          fw,
+          fh,
+          displayCssW: subRect.width,
+          displayCssH: subRect.height,
+          dpr: window.devicePixelRatio || 1,
+          level: enhanceLevel,
+        });
         return true;
       }
       return false;
@@ -589,6 +633,7 @@
       if (Math.abs(w - lastObservedWidth) < 3 && Math.abs(h - lastObservedHeight) < 3) return;
       lastObservedWidth = w;
       lastObservedHeight = h;
+      repaintCachedPopupFrame();
       if (isFullDesktop) return;
 
       const now = performance.now();
@@ -688,6 +733,13 @@
         if (typeof msg.badgeText === "string" && msg.badgeText !== badgeText) {
           badgeText = msg.badgeText;
           updateFaviconWithBadge();
+        }
+        if (msg.enhanceLevel) {
+          const nextEnhance = normalizeEnhanceLevel(msg.enhanceLevel);
+          if (nextEnhance !== enhanceLevel) {
+            enhanceLevel = nextEnhance;
+            repaintCachedPopupFrame();
+          }
         }
       } else if (msg.type === "telemetry") {
         linkPill.className = `link-pill ${msg.p2pActive ? "p2p" : "relay"}`;

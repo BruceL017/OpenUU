@@ -748,6 +748,7 @@ enum L10n {
         "settings.relay_url": Entry(zhHans: "中继服务 Relay URL", zhHant: "中繼服務 Relay URL", en: "Relay URL"),
         "settings.relay_token": Entry(zhHans: "中继鉴权 Token（可选）", zhHant: "中繼驗證 Token（選填）", en: "Relay Auth Token (optional)"),
         "settings.public_fallback": Entry(zhHans: "允许公共节点兜底 (Public Fallback)", zhHant: "允許公共節點備援 (Public Fallback)", en: "Allow Public Relay Fallback"),
+        "settings.cross_subnet_lan": Entry(zhHans: "允许跨子网私网直连探测（多 VLAN / 异地组网）", zhHant: "允許跨子網私網直連探測（多 VLAN / 異地組網）", en: "Allow Cross-Subnet Private IP Direct Probing"),
         "settings.insecure_tls": Entry(zhHans: "允许自签证书 TLS (局域网/测试)", zhHant: "允許自簽憑證 TLS (區域網路/測試)", en: "Allow Self-Signed TLS"),
         "settings.save_wan": Entry(zhHans: "保存 WAN 配置", zhHant: "儲存 WAN 設定", en: "Save WAN Config"),
         "settings.saved": Entry(zhHans: "已保存", zhHant: "已儲存", en: "Saved"),
@@ -761,6 +762,7 @@ enum L10n {
         "settings.trusted_hosts": Entry(zhHans: "已信任主机 (%d)", zhHant: "已信任主機 (%d)", en: "Trusted Hosts (%d)"),
         "settings.section_update": Entry(zhHans: "版本与自动更新", zhHant: "版本與自動更新", en: "Updates"),
         "settings.current_ver": Entry(zhHans: "当前版本", zhHant: "目前版本", en: "Current Version"),
+        "settings.privacy_policy": Entry(zhHans: "隐私政策", zhHant: "隱私權政策", en: "Privacy Policy"),
         "settings.update_status": Entry(zhHans: "状态", zhHant: "狀態", en: "Status"),
         "settings.update_policy": Entry(zhHans: "检查策略", zhHant: "檢查策略", en: "Check Policy"),
         "settings.checking": Entry(zhHans: "正在检查...", zhHant: "正在檢查...", en: "Checking..."),
@@ -867,7 +869,7 @@ enum L10n {
             zhHant: "暫無詳細更新說明，可前往 GitHub Releases 檢視完整變更記錄。",
             en: "No detailed release notes available. Visit GitHub Releases for the full changelog."
         ),
-        "upd.sheet.dl_ipa": Entry(zhHans: "一键下载更新包 (.ipa)", zhHant: "一鍵下載更新檔 (.ipa)", en: "Download Update (.ipa)"),
+        "upd.sheet.download": Entry(zhHans: "一键下载更新包 (%@)", zhHant: "一鍵下載更新檔 (%@)", en: "Download Update (%@)"),
         "upd.mirror.testing": Entry(zhHans: "正在测速下载线路…", zhHant: "正在測速下載線路…", en: "Testing download mirrors…"),
         "upd.mirror.selected": Entry(zhHans: "最快线路：%@", zhHant: "最快線路：%@", en: "Fastest mirror: %@"),
         "upd.mirror.untested": Entry(zhHans: "测速未完成，暂用 %@", zhHant: "測速未完成，暫用 %@", en: "Speed test inconclusive — using %@"),
@@ -876,7 +878,7 @@ enum L10n {
         "upd.mirror.unreachable": Entry(zhHans: "不可用", zhHant: "無法連線", en: "Unreachable"),
         "upd.mirror.fastest": Entry(zhHans: "最快", zhHant: "最快", en: "Fastest"),
         "upd.mirror.retest": Entry(zhHans: "重新测速", zhHant: "重新測速", en: "Re-test"),
-        "upd.sheet.sidestore": Entry(zhHans: "SideStore 一键安装", zhHant: "SideStore 一鍵安裝", en: "Install via SideStore"),
+        "upd.sheet.install_via": Entry(zhHans: "%@ 一键安装", zhHant: "%@ 一鍵安裝", en: "Install via %@"),
         "upd.sheet.skip": Entry(zhHans: "忽略此版本", zhHant: "略過此版本", en: "Skip Version"),
         "upd.sheet.recheck": Entry(zhHans: "重新检查更新", zhHant: "重新檢查更新", en: "Check Again"),
 

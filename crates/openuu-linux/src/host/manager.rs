@@ -55,6 +55,7 @@ struct HostActiveSession {
     quality: ClientStreamQualityConfig,
     relay_budget: RelayBudget,
     wayland_portal: Option<WaylandPortalHandle>,
+    wayland_portal_attempted: bool,
     wayland_fs_encoder: Option<Arc<PipeWireVideoEncoder>>,
     gnome_streams: HashMap<u32, Arc<GnomeWindowStreamHandle>>,
 }
@@ -78,6 +79,7 @@ impl Default for HostActiveSession {
             quality: ClientStreamQualityConfig::default(),
             relay_budget: RelayBudget::default(),
             wayland_portal: None,
+            wayland_portal_attempted: false,
             wayland_fs_encoder: None,
             gnome_streams: HashMap::new(),
         }
@@ -144,6 +146,7 @@ impl HostActiveSession {
         self.last_topology.clear();
         self.gnome_streams.clear();
         self.wayland_fs_encoder = None;
+        self.wayland_portal_attempted = false;
     }
 
     fn has_active_streams(&self) -> bool {
@@ -673,22 +676,39 @@ impl HostSessionCoordinator {
         }
 
         if want_full {
-            let mut sess = self.session.lock().expect("session lock");
-            sess.clear_streams();
-            sess.is_full_desktop = true;
-
-            if matches!(
+            let is_wayland = matches!(
                 env.backend_kind,
                 HostBackendKind::WaylandPortalStandard | HostBackendKind::WaylandGnomeExtension
-            ) {
-                if sess.wayland_portal.is_none() {
-                    match WaylandPortalHandle::start_fullscreen_session() {
-                        Ok(portal) => sess.wayland_portal = Some(portal),
-                        Err(err) => {
-                            tracing::error!("Wayland Portal start failed: {err}");
+            );
+            let need_portal = {
+                let mut sess = self.session.lock().expect("session lock");
+                sess.clear_streams();
+                sess.is_full_desktop = true;
+                is_wayland && sess.wayland_portal.is_none()
+            };
+
+            if need_portal {
+                match WaylandPortalHandle::start_fullscreen_session() {
+                    Ok(portal) => {
+                        let mut sess = self.session.lock().expect("session lock");
+                        if !sess.is_full_desktop {
                             return;
                         }
+                        if sess.wayland_portal.is_none() {
+                            sess.wayland_portal = Some(portal);
+                        }
                     }
+                    Err(err) => {
+                        tracing::error!("Wayland Portal start failed: {err}");
+                        return;
+                    }
+                }
+            }
+
+            if is_wayland {
+                let mut sess = self.session.lock().expect("session lock");
+                if !sess.is_full_desktop {
+                    return;
                 }
                 if let Some(ref portal) = sess.wayland_portal {
                     let grant = portal.grant().clone();
@@ -1308,17 +1328,38 @@ impl HostSessionCoordinator {
                                 .collect();
                             let mon = gnome.monitor_geometry();
 
+                            // Ensure Portal input (+ fallback monitor stream) is initialized once
+                            // per session without holding the session lock across D-Bus prompts.
+                            let need_portal = {
+                                let mut sess = self.session.lock().expect("session lock");
+                                if sess.wayland_portal.is_none() && !sess.wayland_portal_attempted {
+                                    sess.wayland_portal_attempted = true;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if need_portal {
+                                match WaylandPortalHandle::start_fullscreen_session() {
+                                    Ok(portal) => {
+                                        let mut sess = self.session.lock().expect("session lock");
+                                        if sess.wayland_portal.is_none() {
+                                            sess.wayland_portal = Some(portal);
+                                        }
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            "Wayland Portal input/fallback init failed: {err}"
+                                        );
+                                    }
+                                }
+                            }
+
                             let mut sess = self.session.lock().expect("session lock");
                             sess.shared_pids = pids;
                             let active_ids: HashSet<u32> =
                                 selected_wins.iter().map(|w| w.window_id).collect();
                             sess.gnome_streams.retain(|wid, _| active_ids.contains(wid));
-
-                            // Ensure Portal input (+ fallback monitor stream) is initialized once
-                            if sess.wayland_portal.is_none() {
-                                sess.wayland_portal =
-                                    WaylandPortalHandle::start_fullscreen_session().ok();
-                            }
                             let portal_grant =
                                 sess.wayland_portal.as_ref().map(|p| p.grant().clone());
 

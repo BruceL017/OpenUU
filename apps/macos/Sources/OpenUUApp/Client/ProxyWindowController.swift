@@ -799,11 +799,14 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
             bridge.sendKey(windowID: winID, keyCode: 55, isDown: false, isRepeat: false, modifiers: 0)
         case .copy:
             // Ctrl (2) + C (8)
+            interactiveView.noteRemoteCopyIssued()
             bridge.sendKey(windowID: winID, keyCode: 8, isDown: true, isRepeat: false, modifiers: 2)
             bridge.sendKey(windowID: winID, keyCode: 8, isDown: false, isRepeat: false, modifiers: 2)
         case .paste:
-            // Flush local clipboard first, then Ctrl (2) + V (9)
-            onBeforePasteShortcut?()
+            // Flush local clipboard first (unless a remote copy was just issued and has not arrived locally yet)
+            if interactiveView.shouldPushClipboardBeforePaste() {
+                onBeforePasteShortcut?()
+            }
             bridge.sendKey(windowID: winID, keyCode: 9, isDown: true, isRepeat: false, modifiers: 2)
             bridge.sendKey(windowID: winID, keyCode: 9, isDown: false, isRepeat: false, modifiers: 2)
         }
@@ -878,6 +881,15 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     private var didStartLocalDragOut = false
     private var activeSentKeys: [UInt16: TrackedKeyPress] = [:]
     private var localKeyUpMonitor: Any?
+    private var remoteCopyChangeCount: Int?
+
+    func noteRemoteCopyIssued() {
+        remoteCopyChangeCount = NSPasteboard.general.changeCount
+    }
+
+    func shouldPushClipboardBeforePaste() -> Bool {
+        NSPasteboard.general.changeCount != remoteCopyChangeCount
+    }
 
     init(bridge: any ProxyInputSink, renderer: VideoDisplayRenderer, onDebugLog: ((String) -> Void)? = nil) {
         self.bridge = bridge
@@ -1498,11 +1510,14 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         let isShortcut = mods.contains(.command) || mods.contains(.control)
         let isControlKey = Self.nonTextControlKeyCodes.contains(event.keyCode)
         if isShortcut || (isControlKey && !hasMarkedText()) {
-            // Flush any brand-new local clipboard content BEFORE forwarding Cmd+V so paste is always up-to-date.
-            if mods.contains(.command) && event.keyCode == 9 /* V */ {
+            let wireKey = Self.normalizedRemoteKeyCode(for: event.keyCode, isShortcut: isShortcut)
+            if !event.isARepeat && isShortcut && (wireKey == 8 /* C */ || wireKey == 7 /* X */) {
+                noteRemoteCopyIssued()
+            }
+            // Flush local clipboard BEFORE forwarding Cmd+V / Ctrl+V unless a remote copy is still in flight.
+            if !event.isARepeat && isShortcut && wireKey == 9 /* V */ && shouldPushClipboardBeforePaste() {
                 onBeforePasteShortcut?()
             }
-            let wireKey = Self.normalizedRemoteKeyCode(for: event.keyCode, isShortcut: isShortcut)
             let mask = modifierMask(mods)
             if let prev = activeSentKeys[event.keyCode],
                !event.isARepeat,

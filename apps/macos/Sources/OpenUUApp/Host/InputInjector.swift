@@ -32,6 +32,10 @@ final class InputInjector: @unchecked Sendable {
     private var suppressedCmdWKeyUpWindowID: CGWindowID = 0
     private var lastHoverTime: CFAbsoluteTime = 0
     private var lastCursorKind: String = ""
+    private let clipboardCommitLock = NSLock()
+    private let pendingClipboardGroup = DispatchGroup()
+    private var pendingClipboardCount: Int = 0
+    private var lastClipboardCommittedAt: CFAbsoluteTime = 0
     var silentMode: Bool = true
     var hoverCursorSync: Bool = true
     var onDebugLog: ((String) -> Void)?
@@ -180,6 +184,68 @@ final class InputInjector: @unchecked Sendable {
         }
         pendingCursorRestore = item
         injectQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: item)
+    }
+
+    final class ClipboardCommitToken: @unchecked Sendable {
+        private let onComplete: () -> Void
+        private let lock = NSLock()
+        private var completed = false
+
+        init(_ onComplete: @escaping () -> Void) {
+            self.onComplete = onComplete
+        }
+
+        func complete() {
+            lock.lock()
+            let shouldRun = !completed
+            completed = true
+            lock.unlock()
+            if shouldRun {
+                onComplete()
+            }
+        }
+    }
+
+    /// Registers an incoming `clipboard_sync` write before its main-actor task runs so any immediately
+    /// following paste shortcut (`⌘V`) on `injectQueue` waits deterministically for `NSPasteboard` commit.
+    func beginPendingClipboardCommit() -> ClipboardCommitToken {
+        clipboardCommitLock.lock()
+        pendingClipboardCount += 1
+        pendingClipboardGroup.enter()
+        clipboardCommitLock.unlock()
+        return ClipboardCommitToken { [weak self] in
+            guard let self else { return }
+            self.clipboardCommitLock.lock()
+            self.pendingClipboardCount = max(0, self.pendingClipboardCount - 1)
+            self.lastClipboardCommittedAt = CFAbsoluteTimeGetCurrent()
+            self.pendingClipboardGroup.leave()
+            self.clipboardCommitLock.unlock()
+        }
+    }
+
+    func awaitPendingClipboardCommits(timeoutMs: Int = 250) {
+        clipboardCommitLock.lock()
+        let hasPending = pendingClipboardCount > 0
+        clipboardCommitLock.unlock()
+
+        if hasPending {
+            _ = pendingClipboardGroup.wait(timeout: .now() + .milliseconds(timeoutMs))
+        }
+
+        clipboardCommitLock.lock()
+        let committedAt = lastClipboardCommittedAt
+        clipboardCommitLock.unlock()
+
+        if committedAt > 0 {
+            let elapsed = CFAbsoluteTimeGetCurrent() - committedAt
+            // Give macOS `pboard` daemon ~8ms after `NSPasteboard` write so target app reads the new generation.
+            if elapsed >= 0 && elapsed < 0.008 {
+                let remainUS = useconds_t(((0.008 - elapsed) * 1_000_000).rounded())
+                if remainUS > 0 {
+                    usleep(remainUS)
+                }
+            }
+        }
     }
 
     func handleControlEvent(_ msg: ControlEventMessage) {
@@ -427,9 +493,9 @@ final class InputInjector: @unchecked Sendable {
                 return
             }
 
-            // Give a just-arrived pre-paste ClipboardSync 15ms to commit to NSPasteboard on main thread.
+            // Wait deterministically for any in-flight `clipboard_sync` main-thread commit before injecting `⌘V`.
             if isDown && keyCode == 9 /* V */ && flags.contains(.maskCommand) {
-                usleep(15_000)
+                awaitPendingClipboardCommits()
             }
             let isSystemGlobalShortcut =
                 (flags.contains(.maskCommand) && (keyCode == 49 /* Space */ || keyCode == 48 /* Tab */)) ||
@@ -584,7 +650,7 @@ final class InputInjector: @unchecked Sendable {
             let isDown = msg.is_down ?? true
             let isRepeat = msg.is_repeat ?? false
             if isDown && keyCode == 9 && flags.contains(.maskCommand) {
-                usleep(15_000)
+                awaitPendingClipboardCommits()
             }
             postInjectedKeyEvent(
                 keyCode: keyCode,

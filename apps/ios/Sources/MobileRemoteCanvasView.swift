@@ -208,6 +208,122 @@ private final class HoldTapSecondaryClickRecognizer: UIGestureRecognizer {
     }
 }
 
+/// Screen-space vector cursor overlay rendered above `videoHostView` so it never scales up or shifts
+/// hotspot when the remote canvas is zoomed (`1.0x ... 5.0x`). The vector tip/center is anchored at
+/// `Self.hotspot`, matching `videoHostView.convert(localPt, to: container)` 1:1.
+private final class MacCursorOverlayView: UIView {
+    static let boxSize = CGSize(width: 36, height: 36)
+    static let hotspot = CGPoint(x: 10, y: 10)
+
+    var cursorKind: String = "arrow" {
+        didSet {
+            if oldValue != cursorKind {
+                setNeedsDisplay()
+            }
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: CGRect(origin: .zero, size: Self.boxSize))
+        isOpaque = false
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        contentMode = .redraw
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.55
+        layer.shadowRadius = 2.0
+        layer.shadowOffset = CGSize(width: 0, height: 1)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func placeHotspot(at pointInSuperview: CGPoint) {
+        frame = CGRect(
+            x: pointInSuperview.x - Self.hotspot.x,
+            y: pointInSuperview.y - Self.hotspot.y,
+            width: Self.boxSize.width,
+            height: Self.boxSize.height
+        )
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let hx = Self.hotspot.x
+        let hy = Self.hotspot.y
+
+        switch cursorKind.lowercased() {
+        case "ibeam", "text":
+            let h: CGFloat = 18.0
+            let s: CGFloat = 3.8
+            let drawIBeam = { (color: UIColor, width: CGFloat) in
+                ctx.saveGState()
+                ctx.setStrokeColor(color.cgColor)
+                ctx.setLineWidth(width)
+                ctx.setLineCap(.round)
+                ctx.move(to: CGPoint(x: hx, y: hy - h * 0.5))
+                ctx.addLine(to: CGPoint(x: hx, y: hy + h * 0.5))
+                ctx.move(to: CGPoint(x: hx - s, y: hy - h * 0.5))
+                ctx.addLine(to: CGPoint(x: hx + s, y: hy - h * 0.5))
+                ctx.move(to: CGPoint(x: hx - s, y: hy + h * 0.5))
+                ctx.addLine(to: CGPoint(x: hx + s, y: hy + h * 0.5))
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
+            drawIBeam(.white, 3.4)
+            drawIBeam(.black, 1.6)
+
+        case "pointing_hand", "hand", "pointer":
+            // Precision pointer with exact hotspot at `(hx, hy)` + link indicator dot
+            let s: CGFloat = 17.5
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: hx, y: hy))
+            path.addLine(to: CGPoint(x: hx, y: hy + s))
+            path.addLine(to: CGPoint(x: hx + s * 0.32, y: hy + s * 0.72))
+            path.addLine(to: CGPoint(x: hx + s * 0.56, y: hy + s * 1.08))
+            path.addLine(to: CGPoint(x: hx + s * 0.74, y: hy + s * 0.96))
+            path.addLine(to: CGPoint(x: hx + s * 0.50, y: hy + s * 0.62))
+            path.addLine(to: CGPoint(x: hx + s * 0.85, y: hy + s * 0.58))
+            path.close()
+            path.lineJoinStyle = .round
+            UIColor.black.setFill()
+            path.fill()
+            UIColor.white.setStroke()
+            path.lineWidth = 1.6
+            path.stroke()
+
+            let dotRect = CGRect(x: hx - 2.6, y: hy - 2.6, width: 5.2, height: 5.2)
+            let dot = UIBezierPath(ovalIn: dotRect)
+            UIColor(red: 48.0 / 255.0, green: 209.0 / 255.0, blue: 88.0 / 255.0, alpha: 1.0).setFill()
+            dot.fill()
+            UIColor.white.setStroke()
+            dot.lineWidth = 1.0
+            dot.stroke()
+
+        default:
+            // Classic macOS arrow pointer whose tip is strictly at `(hx, hy)`
+            let s: CGFloat = 18.0
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: hx, y: hy))
+            path.addLine(to: CGPoint(x: hx, y: hy + s))
+            path.addLine(to: CGPoint(x: hx + s * 0.32, y: hy + s * 0.72))
+            path.addLine(to: CGPoint(x: hx + s * 0.56, y: hy + s * 1.08))
+            path.addLine(to: CGPoint(x: hx + s * 0.74, y: hy + s * 0.96))
+            path.addLine(to: CGPoint(x: hx + s * 0.50, y: hy + s * 0.62))
+            path.addLine(to: CGPoint(x: hx + s * 0.85, y: hy + s * 0.58))
+            path.close()
+            path.lineJoinStyle = .round
+            UIColor.black.setFill()
+            path.fill()
+            UIColor.white.setStroke()
+            path.lineWidth = 1.6
+            path.stroke()
+        }
+    }
+}
+
 final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
     private struct PlacedPopoverEntry {
         let item: WindowTopologyItem
@@ -219,7 +335,7 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
     private let renderer: IOSVideoDisplayRenderer
     private let videoHostView = UIView()
     private let mainVideoClipView = UIView()
-    private let cursorView = UIImageView()
+    private let cursorOverlayView = MacCursorOverlayView()
 
     private var aspectRatio: CGFloat = 16.0 / 10.0
     private var touchMode: TouchControlMode = .snugTouch
@@ -241,6 +357,7 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
     private var zoomScale: CGFloat = 1.0
     private var panOffset: CGPoint = .zero
     private var pinchStartScale: CGFloat = 1.0
+    private var pinchLastCentroid: CGPoint = .zero
     private var isActivelyPinching: Bool = false
 
     private var lastSingleTapEndedAt: CFAbsoluteTime = 0
@@ -322,16 +439,7 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
         videoHostView.addSubview(mainVideoClipView)
 
         attachDisplayLayerIfNeeded()
-
-        cursorView.contentMode = .scaleAspectFit
-        cursorView.tintColor = .white
-        cursorView.layer.shadowColor = UIColor.black.cgColor
-        cursorView.layer.shadowOpacity = 0.85
-        cursorView.layer.shadowRadius = 2.5
-        cursorView.layer.shadowOffset = CGSize(width: 0, height: 1)
-        cursorView.isUserInteractionEnabled = false
-        cursorView.frame = CGRect(x: 0, y: 0, width: 22, height: 22)
-        videoHostView.addSubview(cursorView)
+        addSubview(cursorOverlayView)
 
         setupGestures()
     }
@@ -524,9 +632,7 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
 
         if self.cursorKind != cursorKind {
             self.cursorKind = cursorKind
-            updateCursorGlyph()
-        } else if cursorView.image == nil {
-            updateCursorGlyph()
+            cursorOverlayView.cursorKind = cursorKind
         }
 
         if resetToken != lastResetToken {
@@ -553,7 +659,7 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
             }
         }
 
-        cursorView.isHidden = (touchMode != .trackpad) || isHardwarePointerActive
+        cursorOverlayView.isHidden = (touchMode != .trackpad) || isHardwarePointerActive
         if aspectChanged || fitModeChanged || immersiveChanged {
             setNeedsLayout()
         } else {
@@ -616,7 +722,7 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
                 v.layer.shadowRadius = 8
                 v.layer.shadowOffset = CGSize(width: 0, height: 4)
                 v.layer.masksToBounds = false
-                videoHostView.insertSubview(v, belowSubview: cursorView)
+                videoHostView.addSubview(v)
                 popoverViews[pop.window_id] = v
                 popView = v
             }
@@ -656,8 +762,8 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
             )
         }
 
-        // Always keep virtual cursor floating above all popovers
-        videoHostView.bringSubviewToFront(cursorView)
+        // Always keep screen-space virtual cursor floating above `videoHostView` and all popovers
+        bringSubviewToFront(cursorOverlayView)
     }
 
     private func aspectFitRect(aspect: CGFloat, in container: CGRect) -> CGRect {
@@ -703,30 +809,19 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
     private func applyVideoTransform() {
         videoHostView.transform = CGAffineTransform(translationX: panOffset.x, y: panOffset.y)
             .scaledBy(x: zoomScale, y: zoomScale)
-    }
-
-    private func updateCursorGlyph() {
-        let symbolName: String
-        switch cursorKind {
-        case "ibeam": symbolName = "text.cursor"
-        case "pointing_hand": symbolName = "hand.point.up.left.fill"
-        default: symbolName = "cursorarrow"
-        }
-        let cfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
-        cursorView.image = UIImage(systemName: symbolName, withConfiguration: cfg)
+        layoutCursorOverlay()
     }
 
     private func layoutCursorOverlay() {
         let w = videoHostView.bounds.width
         let h = videoHostView.bounds.height
         guard w > 1, h > 1 else { return }
-        let px = min(max(cursorPos.x, 0), 1) * w
-        let py = min(max(cursorPos.y, 0), 1) * h
-        if cursorKind == "ibeam" {
-            cursorView.center = CGPoint(x: px, y: py)
-        } else {
-            cursorView.frame = CGRect(x: px - 3, y: py - 2, width: 22, height: 22)
-        }
+        let localPt = CGPoint(
+            x: min(max(cursorPos.x, 0), 1) * w,
+            y: min(max(cursorPos.y, 0), 1) * h
+        )
+        let screenPt = videoHostView.convert(localPt, to: self)
+        cursorOverlayView.placeHotspot(at: screenPt)
     }
 
     private var activePointerPopover: PlacedPopoverEntry?
@@ -953,9 +1048,10 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
     private func moveTrackpadCursor(by delta: CGPoint) {
         let w = max(videoHostView.bounds.width, 1)
         let h = max(videoHostView.bounds.height, 1)
+        let sens = Self.trackpadSensitivity / max(zoomScale, 1.0)
         cursorPos = CGPoint(
-            x: min(max(cursorPos.x + (delta.x * Self.trackpadSensitivity) / w, 0), 1),
-            y: min(max(cursorPos.y + (delta.y * Self.trackpadSensitivity) / h, 0), 1)
+            x: min(max(cursorPos.x + (delta.x * sens) / w, 0), 1),
+            y: min(max(cursorPos.y + (delta.y * sens) / h, 0), 1)
         )
         layoutCursorOverlay()
         autoPanViewportForCursorIfNeeded()
@@ -1295,13 +1391,31 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
         switch gesture.state {
         case .began:
             pinchStartScale = zoomScale
+            pinchLastCentroid = gesture.location(in: self)
             isActivelyPinching = false
         case .changed:
-            if abs(gesture.scale - 1.0) > 0.06 {
-                isActivelyPinching = true
+            let centroid = gesture.location(in: self)
+            if !isActivelyPinching {
+                if abs(gesture.scale - 1.0) > 0.05 {
+                    isActivelyPinching = true
+                    pinchStartScale = zoomScale / max(gesture.scale, 0.01)
+                    pinchLastCentroid = centroid
+                } else {
+                    return
+                }
             }
-            guard isActivelyPinching else { return }
-            zoomScale = min(max(pinchStartScale * gesture.scale, Self.minZoom), Self.maxZoom)
+            let oldZoom = max(zoomScale, 0.001)
+            let nextZoom = min(max(pinchStartScale * gesture.scale, Self.minZoom), Self.maxZoom)
+            let ratio = nextZoom / oldZoom
+            let hostCenter = videoHostView.center
+            let rel = CGPoint(x: pinchLastCentroid.x - hostCenter.x, y: pinchLastCentroid.y - hostCenter.y)
+            let panDelta = CGPoint(x: centroid.x - pinchLastCentroid.x, y: centroid.y - pinchLastCentroid.y)
+            zoomScale = nextZoom
+            panOffset = CGPoint(
+                x: (panOffset.x - rel.x) * ratio + rel.x + panDelta.x,
+                y: (panOffset.y - rel.y) * ratio + rel.y + panDelta.y
+            )
+            pinchLastCentroid = centroid
             clampPanOffset()
             applyVideoTransform()
             onZoomChanged?(zoomScale)
@@ -1337,7 +1451,7 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
         case .began, .changed:
             if !isHardwarePointerActive {
                 isHardwarePointerActive = true
-                cursorView.isHidden = true
+                cursorOverlayView.isHidden = true
             }
             let now = CFAbsoluteTimeGetCurrent()
             if gesture.state == .changed && now - lastHoverDispatchTime < 0.008 {
@@ -1354,7 +1468,7 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
 
         case .ended, .cancelled, .failed:
             isHardwarePointerActive = false
-            cursorView.isHidden = (touchMode != .trackpad)
+            cursorOverlayView.isHidden = (touchMode != .trackpad)
 
         default:
             break
@@ -1398,7 +1512,7 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
         stopMomentum(emitEndEvent: true)
         if !isHardwarePointerActive {
             isHardwarePointerActive = true
-            cursorView.isHidden = true
+            cursorOverlayView.isHidden = true
         }
 
         let button = resolvePointerButton(from: event)

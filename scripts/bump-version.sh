@@ -37,6 +37,10 @@ if [ "$V_PATCH" -gt 0 ] && [ $(( V_PATCH % 2 )) -eq 0 ]; then
 fi
 DEFAULT_BUILD=$(( V_MAJOR * 10000 + V_MINOR * 100 + V_PATCH ))
 BUILD_NUM="${2:-$DEFAULT_BUILD}"
+if ! [[ "$BUILD_NUM" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: build_number '$BUILD_NUM' must be a positive integer (e.g. $DEFAULT_BUILD)" >&2
+  exit 1
+fi
 
 echo "==> Syncing OpenUU version -> v${FULL_VER} (core ${CORE_VER}, prerelease '${PRE_TAG}', build ${BUILD_NUM})"
 printf '%s\n' "$CORE_VER" > "$VERSION_FILE"

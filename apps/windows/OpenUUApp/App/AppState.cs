@@ -625,6 +625,13 @@ public sealed class AppState : ObservableBase, IDisposable
         private set => SetField(ref _wanAllowDirectInterface, value);
     }
 
+    private bool _wanAllowCrossSubnetLan;
+    public bool WanAllowCrossSubnetLan
+    {
+        get => _wanAllowCrossSubnetLan;
+        private set => SetField(ref _wanAllowCrossSubnetLan, value);
+    }
+
     private string? _selectedSessionId;
     public string? SelectedSessionId
     {
@@ -1022,16 +1029,29 @@ public sealed class AppState : ObservableBase, IDisposable
                 }
                 case "clipboard_sync":
                 {
-                    System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+                    var disp = System.Windows.Application.Current?.Dispatcher;
+                    if (disp != null)
                     {
-                        ClipboardSync.ApplyRemoteClipboard(
-                            evt.ContentHash ?? "",
-                            evt.ClipKind ?? 0,
-                            evt.Text,
-                            evt.MimeType,
-                            evt.ImageB64
-                        );
-                    });
+                        var commitToken = InputInjector.BeginPendingClipboardCommit();
+                        disp.BeginInvoke(() =>
+                        {
+                            try
+                            {
+                                ClipboardSync.ApplyRemoteClipboard(
+                                    evt.ContentHash ?? "",
+                                    evt.ClipKind ?? 0,
+                                    evt.Text,
+                                    evt.MimeType,
+                                    evt.ImageB64,
+                                    sourceBridge: HostBridge
+                                );
+                            }
+                            finally
+                            {
+                                commitToken.Complete();
+                            }
+                        });
+                    }
                     break;
                 }
                 case "file_drop":
@@ -1149,7 +1169,8 @@ public sealed class AppState : ObservableBase, IDisposable
         RelayAuthToken = WanRelayAuthToken.Trim(),
         EnablePublicFallback = WanEnablePublicFallback,
         AllowInsecureTls = WanAllowInsecureTls,
-        AllowDirectInterface = WanAllowDirectInterface
+        AllowDirectInterface = WanAllowDirectInterface,
+        AllowCrossSubnetLan = WanAllowCrossSubnetLan
     };
 
     public RemotePeerSession? GetSession(string deviceId)
@@ -1355,6 +1376,7 @@ public sealed class AppState : ObservableBase, IDisposable
         sess.OnConnected = (connectedSess, remoteName, remoteDevId) =>
         {
             ClipboardSync.Start();
+            ClipboardSync.ResetPeerState(connectedSess.Bridge);
             if (Tailscale.Mode != TailMode.Off)
             {
                 var active = connectedSess.Bridge.GetIdentitySnapshot();
@@ -1377,10 +1399,14 @@ public sealed class AppState : ObservableBase, IDisposable
         };
         sess.OnRemoteClipboard = (hash, kind, text, mime, imgB64) =>
         {
-            ClipboardSync.ApplyRemoteClipboard(hash, kind, text, mime, imgB64);
+            ClipboardSync.ApplyRemoteClipboard(hash, kind, text, mime, imgB64, sourceBridge: sess.Bridge);
         };
         sess.OnRemoteClipboardFile = EnqueueClipboardFile;
-        sess.OnBeforePasteShortcut = () => ClipboardSync.SyncNowIfChanged();
+        sess.OnBeforePasteShortcut = () =>
+        {
+            if (sess.IsConnected)
+                ClipboardSync.SyncNowIfChanged(sess.Bridge);
+        };
         sess.OnPresentNotification = (srcSess, bid, appTitle, title, sub, body, icon) =>
         {
             ClientNotificationManager.PresentRemoteNotification(
@@ -1491,6 +1517,7 @@ public sealed class AppState : ObservableBase, IDisposable
         WanEnablePublicFallback = cfg.EnablePublicFallback;
         WanAllowInsecureTls = cfg.AllowInsecureTls;
         WanAllowDirectInterface = cfg.AllowDirectInterface;
+        WanAllowCrossSubnetLan = cfg.AllowCrossSubnetLan;
     }
 
     public void ProbeAllSavedDevicesNow()
@@ -1516,6 +1543,7 @@ public sealed class AppState : ObservableBase, IDisposable
     public bool SaveWanSettings(WanConfigModel cfg)
     {
         bool directChanged = cfg.AllowDirectInterface != WanAllowDirectInterface;
+        bool serverChanged = !cfg.HasSameServerSettings(CurrentWanConfigModel());
         if (!HostBridge.SetWanConfig(cfg))
         {
             StatusLog = L10n.T("state.wan_save_failed");
@@ -1533,7 +1561,7 @@ public sealed class AppState : ObservableBase, IDisposable
         RefreshIdentitySnapshot(syncWanFields: !IsServiceModeActive);
         ProbeAllSavedDevicesNow();
         StatusLog = L10n.T(directChanged ? "state.direct_interface_saved"
-            : IsHostRunning ? "state.wan_saved_restart" : "state.wan_saved");
+            : (IsHostRunning && serverChanged) ? "state.wan_saved_restart" : "state.wan_saved");
         return true;
     }
 

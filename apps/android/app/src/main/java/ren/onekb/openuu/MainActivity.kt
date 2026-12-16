@@ -122,7 +122,7 @@ class MainActivity : ComponentActivity() {
         ViewModelProvider(this)[OpenUUViewModel::class.java]
     }
 
-    private val notificationPermissionLauncher = registerForActivityResult(
+    private val notificationPermissionLauncher = if (BuildConfig.OPENUU_PLAY) null else registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* Permission result handled gracefully; app works either way */ }
 
@@ -134,7 +134,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val mediaProjectionLauncher = registerForActivityResult(
+    private val mediaProjectionLauncher = if (BuildConfig.OPENUU_PLAY) null else registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val data = result.data
@@ -143,7 +143,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val audioRecordPermissionLauncher = registerForActivityResult(
+    private val audioRecordPermissionLauncher = if (BuildConfig.OPENUU_PLAY) null else registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
         launchScreenCaptureConsent()
@@ -162,7 +162,7 @@ class MainActivity : ComponentActivity() {
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
             if (!audioGranted) {
-                audioRecordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                audioRecordPermissionLauncher?.launch(Manifest.permission.RECORD_AUDIO)
                 return
             }
         }
@@ -179,7 +179,7 @@ class MainActivity : ComponentActivity() {
         } else {
             mpm.createScreenCaptureIntent()
         }
-        mediaProjectionLauncher.launch(captureIntent)
+        mediaProjectionLauncher?.launch(captureIntent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -197,7 +197,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        requestNotificationPermissionIfNeeded()
+        if (!BuildConfig.OPENUU_PLAY) requestNotificationPermissionIfNeeded()
 
         setContent {
             val resolvedLang by L10n.resolvedFlow.collectAsState()
@@ -248,27 +248,35 @@ class MainActivity : ComponentActivity() {
                         viewModel = viewModel,
                         isImmersiveFullscreen = isImmersiveFullscreen,
                         isLandscape = isLandscape,
-                        onPickFile = { filePickerLauncher.launch("*/*") },
-                        onRequestStartHost = { requestStartLocalHost() }
+                        onPickFile = {
+                            if (!BuildConfig.OPENUU_PLAY || viewModel.prepareFilePicker()) filePickerLauncher.launch("*/*")
+                        },
+                        onRequestStartHost = { if (!BuildConfig.OPENUU_PLAY) requestStartLocalHost() }
                     )
                 }
             }
             }
         }
 
-        handleE2ELaunchIntent(intent)
+        if (!BuildConfig.OPENUU_PLAY) handleE2ELaunchIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
         L10n.refreshSystemLocale()
-        viewModel.refreshAccessibilityStatus()
+        if (BuildConfig.OPENUU_PLAY) viewModel.setControllerResumed(true)
+        else viewModel.refreshAccessibilityStatus()
+    }
+
+    override fun onPause() {
+        if (BuildConfig.OPENUU_PLAY) viewModel.setControllerResumed(false)
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleE2ELaunchIntent(intent)
+        if (!BuildConfig.OPENUU_PLAY) handleE2ELaunchIntent(intent)
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -278,7 +286,7 @@ class MainActivity : ComponentActivity() {
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                notificationPermissionLauncher?.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
     }

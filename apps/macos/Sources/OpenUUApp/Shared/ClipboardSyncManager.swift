@@ -16,13 +16,28 @@ final class ClipboardSyncManager {
     var onSendFiles: ((_ urls: [URL]) -> Void)?
     var onStatusLog: ((String) -> Void)?
 
+    private let pasteboard: NSPasteboard
     private var pollTimer: Timer?
     private var isRunning = false
-    private var lastObservedChangeCount: Int = NSPasteboard.general.changeCount
+    private var lastObservedChangeCount: Int
+    private var ignoredChangeCount: Int?
     private var recentHashes: [String] = []
     private var recentHashSet: Set<String> = []
     private var postApplyCooldownUntil: CFAbsoluteTime = 0
     private var lastAppliedWasImage: Bool = false
+
+    private struct PeerClipboardState {
+        var connectedAtGeneration: Int64 = 0
+        var directUpdatedGeneration: Int64 = 0
+        var directHash: String?
+        var directImagePixelHash: String?
+    }
+
+    private var peerStates: [ObjectIdentifier: PeerClipboardState] = [:]
+    private var stateGeneration: Int64 = 0
+    private var lastBroadcastGeneration: Int64 = 0
+    private var lastBroadcastHash: String?
+    private var lastBroadcastImagePixelHash: String?
 
     private static let maxRecentHashes = 64
     private static let concealedTypes: Set<String> = [
@@ -37,10 +52,15 @@ final class ClipboardSyncManager {
     private static let maxImageBytes = 12 * 1024 * 1024   // 12 MiB
     private static let pngToJpegThreshold = 5 * 1024 * 1024
 
+    init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+        self.lastObservedChangeCount = pasteboard.changeCount
+    }
+
     func start() {
         guard !isRunning else { return }
         isRunning = true
-        lastObservedChangeCount = NSPasteboard.general.changeCount
+        lastObservedChangeCount = pasteboard.changeCount
         pollTimer?.invalidate()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -55,20 +75,73 @@ final class ClipboardSyncManager {
         pollTimer = nil
         recentHashes.removeAll()
         recentHashSet.removeAll()
+        peerStates.removeAll()
+        lastBroadcastGeneration = 0
+        lastBroadcastHash = nil
+        lastBroadcastImagePixelHash = nil
         postApplyCooldownUntil = 0
         lastAppliedWasImage = false
     }
 
-    /// Call immediately before sending Cmd+V to ensure a fresh local copy (<300ms old) is synced first.
-    func syncNowIfChanged() {
-        guard isRunning, isEnabled else { return }
-        checkLocalPasteboardIfChanged()
+    func resetPeerState(_ peer: OpenUUBridge) {
+        stateGeneration += 1
+        peerStates[ObjectIdentifier(peer)] = PeerClipboardState(connectedAtGeneration: stateGeneration)
     }
 
-    /// Call after an internal pasteboard write (e.g., dropped file injection) so we don't echo it back to peer.
+    private func peerCurrentlyHolds(_ peer: OpenUUBridge, dataHash: String, imagePixelHash: String? = nil) -> Bool {
+        let key = ObjectIdentifier(peer)
+        let state = peerStates[key] ?? PeerClipboardState()
+        let effectiveHash: String?
+        let effectivePxHash: String?
+        if lastBroadcastGeneration > state.connectedAtGeneration &&
+            lastBroadcastGeneration >= state.directUpdatedGeneration {
+            effectiveHash = lastBroadcastHash
+            effectivePxHash = lastBroadcastImagePixelHash
+        } else if state.directUpdatedGeneration > state.connectedAtGeneration {
+            effectiveHash = state.directHash
+            effectivePxHash = state.directImagePixelHash
+        } else {
+            return false
+        }
+        if !dataHash.isEmpty && dataHash == effectiveHash {
+            return true
+        }
+        if let px = imagePixelHash, !px.isEmpty, px == effectivePxHash {
+            return true
+        }
+        return false
+    }
+
+    private func recordPeerHolds(_ peer: OpenUUBridge, dataHash: String?, imagePixelHash: String?) {
+        let key = ObjectIdentifier(peer)
+        var state = peerStates[key] ?? PeerClipboardState()
+        stateGeneration += 1
+        state.directUpdatedGeneration = stateGeneration
+        state.directHash = dataHash
+        state.directImagePixelHash = imagePixelHash
+        peerStates[key] = state
+    }
+
+    private func recordBroadcastHolds(dataHash: String?, imagePixelHash: String?) {
+        stateGeneration += 1
+        lastBroadcastGeneration = stateGeneration
+        lastBroadcastHash = dataHash
+        lastBroadcastImagePixelHash = imagePixelHash
+    }
+
+    /// Call immediately before sending paste shortcut (`⌘V` / `⌃V`) to push fresh or pre-connection local text/image.
+    @discardableResult
+    func syncNowIfChanged(target: OpenUUBridge? = nil) -> Bool {
+        guard isRunning, isEnabled else { return false }
+        return checkLocalPasteboardIfChanged(pasteTarget: target)
+    }
+
+    /// Call after an internal pasteboard write (e.g., local invite code or dropped file injection) so we don't echo it back.
     func ignoreCurrentPasteboardChange(forFiles urls: [URL] = []) {
-        lastObservedChangeCount = NSPasteboard.general.changeCount
-        if !urls.isEmpty {
+        lastObservedChangeCount = pasteboard.changeCount
+        if urls.isEmpty {
+            ignoredChangeCount = lastObservedChangeCount
+        } else {
             var hashes = [computeFileListContentHash(urls)]
             if urls.count == 1, Self.isImageFile(urls[0]),
                let px = computeCanonicalImagePixelHash(fileURL: urls[0]) {
@@ -104,7 +177,7 @@ final class ClipboardSyncManager {
         }
         recordSeen(hashes)
 
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         pb.clearContents()
         pb.writeObjects(existing as [NSURL])
         lastObservedChangeCount = pb.changeCount
@@ -115,18 +188,31 @@ final class ClipboardSyncManager {
         onStatusLog?(L10n.f("log.clipboard_synced_files", names))
     }
 
-    func applyRemoteClipboard(hash: String, clipKind: Int32, text: String?, mimeType: String?, imageBase64: String?) {
+    func applyRemoteClipboard(
+        hash: String,
+        clipKind: Int32,
+        text: String?,
+        mimeType: String?,
+        imageBase64: String?,
+        sourceBridge: OpenUUBridge? = nil
+    ) {
         guard isEnabled, !hash.isEmpty else { return }
         if hasSeenAny([hash]) {
+            if let sourceBridge {
+                recordPeerHolds(sourceBridge, dataHash: hash, imagePixelHash: nil)
+            }
             return
         }
 
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         switch clipKind {
         case 0: // TEXT
             guard let text, !text.isEmpty else { return }
             let localTextHash = sha256Hex(prefix: "text:", data: Data(text.utf8))
             if hasSeenAny([hash, localTextHash]) {
+                if let sourceBridge {
+                    recordPeerHolds(sourceBridge, dataHash: localTextHash, imagePixelHash: nil)
+                }
                 return
             }
             recordSeen([hash, localTextHash])
@@ -134,6 +220,9 @@ final class ClipboardSyncManager {
             pb.clearContents()
             pb.setString(text, forType: .string)
             lastObservedChangeCount = pb.changeCount
+            if let sourceBridge {
+                recordPeerHolds(sourceBridge, dataHash: localTextHash, imagePixelHash: nil)
+            }
             postApplyCooldownUntil = CFAbsoluteTimeGetCurrent() + 0.8
             lastAppliedWasImage = false
             onStatusLog?(L10n.f("log.clipboard_synced_text", text.count))
@@ -143,11 +232,16 @@ final class ClipboardSyncManager {
                   let data = Data(base64Encoded: b64), !data.isEmpty else {
                 return
             }
-            var hashes = [hash, sha256Hex(prefix: "image:", data: data)]
-            if let pxHash = computeCanonicalImagePixelHash(data: data) {
+            let localImageHash = sha256Hex(prefix: "image:", data: data)
+            var hashes = [hash, localImageHash]
+            let pxHash = computeCanonicalImagePixelHash(data: data)
+            if let pxHash {
                 hashes.append(pxHash)
             }
             if hasSeenAny(hashes) {
+                if let sourceBridge {
+                    recordPeerHolds(sourceBridge, dataHash: localImageHash, imagePixelHash: pxHash)
+                }
                 return
             }
             recordSeen(hashes)
@@ -163,6 +257,9 @@ final class ClipboardSyncManager {
                 pb.setData(data, forType: .png)
             }
             lastObservedChangeCount = pb.changeCount
+            if let sourceBridge {
+                recordPeerHolds(sourceBridge, dataHash: localImageHash, imagePixelHash: pxHash)
+            }
             postApplyCooldownUntil = CFAbsoluteTimeGetCurrent() + 1.0
             lastAppliedWasImage = true
             let kb = max(1, data.count / 1024)
@@ -173,23 +270,34 @@ final class ClipboardSyncManager {
         }
     }
 
-    private func checkLocalPasteboardIfChanged() {
-        guard isRunning, isEnabled else { return }
-        let pb = NSPasteboard.general
+    @discardableResult
+    private func checkLocalPasteboardIfChanged(pasteTarget: OpenUUBridge? = nil) -> Bool {
+        guard isRunning, isEnabled else { return false }
+        let pb = pasteboard
         let currentCount = pb.changeCount
-        guard currentCount != lastObservedChangeCount else { return }
-        lastObservedChangeCount = currentCount
+        if currentCount == ignoredChangeCount {
+            return false
+        }
+        let countChanged = currentCount != lastObservedChangeCount
+        if !countChanged && pasteTarget == nil {
+            return false
+        }
 
         let rawTypes = Set((pb.types ?? []).map(\.rawValue))
         // Never sync concealed/transient items from password managers (1Password, Keychain, etc.).
         if !rawTypes.isDisjoint(with: Self.concealedTypes) {
-            return
+            if countChanged {
+                lastObservedChangeCount = currentCount
+            }
+            return false
         }
 
         let inPostApplyWindow = CFAbsoluteTimeGetCurrent() < postApplyCooldownUntil
 
         // Handle file URLs on pasteboard (Finder file copy OR clipboard-history manager materialized image file).
         if rawTypes.contains(NSPasteboard.PasteboardType.fileURL.rawValue) {
+            guard countChanged else { return false }
+            lastObservedChangeCount = currentCount
             if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
                 let fm = FileManager.default
                 let maxFileBytes: Int64 = 512 * 1024 * 1024
@@ -199,7 +307,7 @@ final class ClipboardSyncManager {
                     let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
                     return size > 0 && size <= maxFileBytes
                 }
-                guard !regularFiles.isEmpty else { return }
+                guard !regularFiles.isEmpty else { return false }
 
                 let contentHash = computeFileListContentHash(regularFiles)
                 var candidateHashes = [contentHash]
@@ -218,14 +326,14 @@ final class ClipboardSyncManager {
                 // If any content or pixel fingerprint matches a recently sent/applied item, absorb silently!
                 if hasSeenAny(candidateHashes) {
                     recordSeen(candidateHashes)
-                    return
+                    return false
                 }
 
                 // Extra guard: if a clipboard manager rewrote an image into a temp `.png` within 1s of us applying an image,
                 // absorb it instead of echoing.
                 if inPostApplyWindow && lastAppliedWasImage && isSingleImageFile && Self.looksLikeClipboardManagerCacheFile(regularFiles[0]) {
                     recordSeen(candidateHashes)
-                    return
+                    return false
                 }
 
                 // If a clipboard manager (e.g. Clipbara) materialized a user screenshot/image copy into `mac_<ms>.png`
@@ -236,54 +344,90 @@ final class ClipboardSyncManager {
                    let imagePayload = extractImageFromPasteboard(pb) ?? loadImageFileIfSupported(regularFiles[0]) {
                     let imgDataHash = sha256Hex(prefix: "image:", data: imagePayload.data)
                     candidateHashes.append(imgDataHash)
-                    if let px = singleImagePixelHash ?? computeCanonicalImagePixelHash(data: imagePayload.data) {
+                    let px = singleImagePixelHash ?? computeCanonicalImagePixelHash(data: imagePayload.data)
+                    if let px {
                         candidateHashes.append(px)
                     }
                     if hasSeenAny(candidateHashes) {
                         recordSeen(candidateHashes)
-                        return
+                        return false
                     }
                     recordSeen(candidateHashes)
+                    recordBroadcastHolds(dataHash: imgDataHash, imagePixelHash: px)
                     onSendImage?(imgDataHash, imagePayload.mimeType, imagePayload.data)
-                    return
+                    return true
                 }
 
                 recordSeen(candidateHashes)
+                recordBroadcastHolds(dataHash: contentHash, imagePixelHash: singleImagePixelHash)
                 onSendFiles?(regularFiles)
+                return true
             }
-            return
+            return false
         }
+
+        lastObservedChangeCount = currentCount
 
         // Priority 1: Image on pasteboard (screenshots, WeChat "Copy Image", browser "Copy Image")
         if let imagePayload = extractImageFromPasteboard(pb) {
-            emitImageIfNew(mimeType: imagePayload.mimeType, data: imagePayload.data)
-            return
+            return emitImageIfNeeded(
+                mimeType: imagePayload.mimeType,
+                data: imagePayload.data,
+                countChanged: countChanged,
+                inPostApplyWindow: inPostApplyWindow,
+                pasteTarget: pasteTarget
+            )
         }
 
         // Priority 2: Plain UTF-8 text
         if let text = pb.string(forType: .string), !text.isEmpty {
             let utf8 = Data(text.utf8)
-            guard utf8.count <= Self.maxTextBytes else { return }
+            guard utf8.count <= Self.maxTextBytes else { return false }
             let hash = sha256Hex(prefix: "text:", data: utf8)
-            guard !hasSeenAny([hash]) else { return }
-            recordSeen([hash])
-            onSendText?(hash, text)
+            if countChanged && !hasSeenAny([hash]) {
+                recordSeen([hash])
+                recordBroadcastHolds(dataHash: hash, imagePixelHash: nil)
+                onSendText?(hash, text)
+                return true
+            }
+            if let pasteTarget, !peerCurrentlyHolds(pasteTarget, dataHash: hash) {
+                recordSeen([hash])
+                recordPeerHolds(pasteTarget, dataHash: hash, imagePixelHash: nil)
+                pasteTarget.sendClipboardText(hash: hash, text: text)
+                return true
+            }
         }
+        return false
     }
 
-    private func emitImageIfNew(mimeType: String, data: Data) {
-        guard !data.isEmpty, data.count <= Self.maxImageBytes else { return }
+    private func emitImageIfNeeded(
+        mimeType: String,
+        data: Data,
+        countChanged: Bool,
+        inPostApplyWindow: Bool,
+        pasteTarget: OpenUUBridge?
+    ) -> Bool {
+        guard !data.isEmpty, data.count <= Self.maxImageBytes else { return false }
         let dataHash = sha256Hex(prefix: "image:", data: data)
         var hashes = [dataHash]
-        if let pxHash = computeCanonicalImagePixelHash(data: data) {
+        let pxHash = computeCanonicalImagePixelHash(data: data)
+        if let pxHash {
             hashes.append(pxHash)
         }
-        guard !hasSeenAny(hashes) else {
+        if countChanged && !hasSeenAny(hashes) && !(inPostApplyWindow && lastAppliedWasImage) {
             recordSeen(hashes)
-            return
+            recordBroadcastHolds(dataHash: dataHash, imagePixelHash: pxHash)
+            onSendImage?(dataHash, mimeType, data)
+            return true
+        }
+        if let pasteTarget, !peerCurrentlyHolds(pasteTarget, dataHash: dataHash, imagePixelHash: pxHash) {
+            recordSeen(hashes)
+            recordPeerHolds(pasteTarget, dataHash: dataHash, imagePixelHash: pxHash)
+            pasteTarget.sendClipboardImage(hash: dataHash, mimeType: mimeType, data: data)
+            return true
         }
         recordSeen(hashes)
-        onSendImage?(dataHash, mimeType, data)
+        return false
     }
 
     // MARK: - Ring-Buffer Hash Deduplication & Fingerprinting

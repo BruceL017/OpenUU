@@ -1032,6 +1032,11 @@ public static class L10n
             "默认跟随系统路由。开启后可能绕过本机代理或 VPN，向 STUN 服务器和对端公开真实公网 IP。探测失败会自动回退。保存后请重启 OpenUU 及其后台服务（如已启用）。",
             "預設跟隨系統路由。開啟後可能繞過本機代理或 VPN，向 STUN 伺服器和對端公開真實公網 IP。探測失敗會自動回退。儲存後請重新啟動 OpenUU 及其背景服務（如已啟用）。",
             "Uses system routing by default and if probing fails. Enabling this may bypass your proxy or VPN and reveal your public IP to STUN servers and peers. After saving, restart OpenUU and its background service if enabled."),
+        ["net.cross_subnet_lan"] = ("允许跨子网私网直连探测（多 VLAN / Site-to-Site 组网）", "允許跨子網私網直連探測（多 VLAN / Site-to-Site 組網）", "Allow cross-subnet private IP direct probing (multi-VLAN / Site-to-Site VPN)"),
+        ["net.cross_subnet_lan_hint"] = (
+            "默认仅探测同 /24 网段内网地址。开启后在设备码建连竞速时会并发探测对端其他 RFC1918 私网地址（需 TLS 证书指纹匹配），适用于企业多 VLAN、大子网或路由器级 ZeroTier / EasyTier / WireGuard 异地组网。",
+            "預設僅探測同 /24 網段內網位址。開啟後在設備碼建連競速時會並行探測對端其他 RFC1918 私網位址（需 TLS 憑證指紋匹配），適用於企業多 VLAN、大子網或路由器級 ZeroTier / EasyTier / WireGuard 異地組網。",
+            "Probes only the same /24 subnet by default. Enable to race certificate-pinned QUIC probes to other RFC1918 private IPs during device-code connections (for enterprise multi-VLANs, large subnets, or router-level ZeroTier / EasyTier / WireGuard Site-to-Site VPNs)."),
         ["net.use_public"] = ("使用公共服务域名", "使用公共服務網域", "Use Public Servers"),
         ["net.save_btn"] = ("保存网络配置", "儲存網路設定", "Save Network Config"),
         ["net.selfhost_title"] = ("🖧  自建专属机房 · AI 自动部署提示词", "🖧  自建專屬機房 · AI 自動部署提示詞", "🖧  Self-Host Relay · AI Deployment Prompt"),

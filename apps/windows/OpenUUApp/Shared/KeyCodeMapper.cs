@@ -215,4 +215,36 @@ public static class KeyCodeMapper
 
     public static bool IsPasteShortcut(int vk, uint protocolModifiers)
         => vk == 0x56 /* V */ && ((protocolModifiers & (ModCmd | ModCtrl)) != 0);
+
+    public static bool IsCopyOrCutShortcut(int vk, uint protocolModifiers)
+        => (vk == 0x43 /* C */ || vk == 0x58 /* X */) && ((protocolModifiers & (ModCmd | ModCtrl)) != 0);
+
+    public static bool IsModifierVk(int vk) => vk switch
+    {
+        0x10 or 0xA0 or 0xA1 or // Shift
+        0x11 or 0xA2 or 0xA3 or // Ctrl
+        0x12 or 0xA4 or 0xA5 or // Alt
+        0x5B or 0x5C => true,   // Win
+        _ => false
+    };
+
+    /// <summary>
+    /// Aligns a modifier key's wire <c>CGKeyCode</c> with <see cref="BuildClientModifiers"/> when
+    /// <paramref name="mapCtrlToMacCommand"/> is active so the macOS Host never sees a <c>Control</c>
+    /// keyCode paired with a <c>Command</c> modifier bitmask (or vice versa).
+    /// </summary>
+    public static uint ResolveWireKeyCode(int vk, uint mappedCgKeyCode, bool mapCtrlToMacCommand)
+    {
+        if (!mapCtrlToMacCommand)
+            return mappedCgKeyCode;
+
+        return vk switch
+        {
+            0x11 or 0xA2 => 55, // VK_CONTROL / VK_LCONTROL -> kVK_Command
+            0xA3 => 54,         // VK_RCONTROL -> kVK_RightCommand
+            0x5B => 59,         // VK_LWIN -> kVK_Control
+            0x5C => 62,         // VK_RWIN -> kVK_RightControl
+            _ => mappedCgKeyCode
+        };
+    }
 }

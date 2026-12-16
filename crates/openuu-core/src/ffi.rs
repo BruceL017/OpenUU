@@ -109,9 +109,10 @@ impl RelayBindKey {
     }
 }
 
-const STUN_REFRESH_INTERVAL: Duration = Duration::from_secs(180);
+const STUN_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 const IDLE_CLIENT_STUN_MAX_AGE: Duration = Duration::from_secs(60);
 const RELAY_REPROBE_MIN_INTERVAL: Duration = Duration::from_secs(15);
+const BACKGROUND_IDLE_IROH_GRACE: Duration = Duration::from_secs(60);
 
 fn host_refresh_allowed(cfg: &WanConfig, pinned: bool) -> bool {
     (!pinned || cfg.allow_direct_interface)
@@ -230,6 +231,8 @@ struct SharedIrohState {
     host_leases: AtomicUsize,
     client_leases: AtomicUsize,
     runtime_refs: AtomicUsize,
+    background_idle: AtomicBool,
+    idle_sleep_abort: Mutex<Option<tokio::task::AbortHandle>>,
     #[cfg(feature = "embedded-tsnet")]
     tsnet_warm: Mutex<Option<tokio::task::JoinHandle<std::io::Result<quinn::Endpoint>>>>,
     network_change: watch::Sender<Option<Instant>>,
@@ -243,9 +246,19 @@ impl SharedIrohState {
             host_leases: AtomicUsize::new(0),
             client_leases: AtomicUsize::new(0),
             runtime_refs: AtomicUsize::new(0),
+            background_idle: AtomicBool::new(false),
+            idle_sleep_abort: Mutex::new(None),
             #[cfg(feature = "embedded-tsnet")]
             tsnet_warm: Mutex::new(None),
             network_change: watch::channel(None).0,
+        }
+    }
+
+    fn cancel_idle_sleep_timer(&self) {
+        if let Ok(mut guard) = self.idle_sleep_abort.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
         }
     }
 
@@ -342,7 +355,19 @@ impl SharedIrohClientLease {
 
 impl Drop for SharedIrohClientLease {
     fn drop(&mut self) {
-        self.shared.client_leases.fetch_sub(1, Ordering::SeqCst);
+        let prev = self.shared.client_leases.fetch_sub(1, Ordering::SeqCst);
+        if prev == 1
+            && self.shared.host_leases.load(Ordering::SeqCst) == 0
+            && self.shared.background_idle.load(Ordering::SeqCst)
+        {
+            if let Some(tokio_rt) = shared_tokio_runtime() {
+                schedule_shared_iroh_idle_sleep(
+                    tokio_rt,
+                    &self.shared,
+                    BACKGROUND_IDLE_IROH_GRACE,
+                );
+            }
+        }
     }
 }
 
@@ -736,16 +761,75 @@ async fn refresh_or_reset_shared_iroh(shared: &Arc<SharedIrohState>, changed: Op
     }
 }
 
+fn schedule_shared_iroh_idle_sleep(
+    tokio_rt: &Runtime,
+    shared: &Arc<SharedIrohState>,
+    grace: Duration,
+) {
+    shared.cancel_idle_sleep_timer();
+    if shared.is_in_use() || !shared.has_live_endpoint() {
+        return;
+    }
+    let shared_clone = Arc::clone(shared);
+    let join = tokio_rt.spawn(async move {
+        if !grace.is_zero() {
+            tokio::time::sleep(grace).await;
+        }
+        if shared_clone.background_idle.load(Ordering::SeqCst) && !shared_clone.is_in_use() {
+            close_shared_iroh_if_idle(&shared_clone).await;
+        }
+    });
+    if let Ok(mut guard) = shared.idle_sleep_abort.lock() {
+        if let Some(prev) = guard.replace(join.abort_handle()) {
+            prev.abort();
+        }
+    }
+}
+
+fn apply_background_idle_with_grace(rt: &OpenUURuntime, is_idle: bool, grace: Duration) {
+    if is_idle {
+        rt.shared_iroh.background_idle.store(true, Ordering::SeqCst);
+        if let Ok(mut guard) = rt.discovery.lock() {
+            let should_drop = if let Some(d) = guard.as_ref() {
+                d.stop_browsing();
+                !d.is_advertising()
+                    && !rt.host_running.load(Ordering::SeqCst)
+                    && rt.shared_iroh.host_leases.load(Ordering::SeqCst) == 0
+            } else {
+                false
+            };
+            if should_drop {
+                *guard = None;
+            }
+        }
+        schedule_shared_iroh_idle_sleep(rt.tokio_rt, &rt.shared_iroh, grace);
+    } else {
+        rt.shared_iroh
+            .background_idle
+            .store(false, Ordering::SeqCst);
+        rt.shared_iroh.cancel_idle_sleep_timer();
+    }
+}
+
 fn spawn_shared_iroh_prewarm(rt: &OpenUURuntime) {
-    if rt.shared_iroh.has_live_endpoint() || rt.shared_iroh.host_leases.load(Ordering::SeqCst) > 0 {
+    if rt.shared_iroh.background_idle.load(Ordering::SeqCst)
+        || rt.shared_iroh.has_live_endpoint()
+        || rt.shared_iroh.host_leases.load(Ordering::SeqCst) > 0
+    {
         return;
     }
     let id_arc = Arc::clone(&rt.identity);
     let shared = Arc::clone(&rt.shared_iroh);
     rt.tokio_rt.spawn(async move {
+        if shared.background_idle.load(Ordering::SeqCst) {
+            return;
+        }
         if let Ok(ep) = prewarm_shared_iroh_endpoint(&shared, &id_arc).await {
             // Warm up Home Relay WebSocket + QAD/UPnP in background so first Connect has zero cold-start lag
             let _ = tokio::time::timeout(Duration::from_millis(2500), ep.online()).await;
+            if shared.background_idle.load(Ordering::SeqCst) && !shared.is_in_use() {
+                close_shared_iroh_if_idle(&shared).await;
+            }
         }
     });
 }
@@ -2679,6 +2763,10 @@ pub unsafe extern "C" fn openuu_start_discovery(rt: *mut OpenUURuntime) -> i32 {
             return -1;
         }
         let rt = &*rt;
+        rt.shared_iroh
+            .background_idle
+            .store(false, Ordering::SeqCst);
+        rt.shared_iroh.cancel_idle_sleep_timer();
         spawn_shared_iroh_prewarm(rt);
         let self_id = rt.snapshot_identity().device_id;
         let Ok(mut guard) = rt.discovery.lock() else {
@@ -2696,6 +2784,22 @@ pub unsafe extern "C" fn openuu_start_discovery(rt: *mut OpenUURuntime) -> i32 {
             }
         }
         -3
+    }))
+    .unwrap_or(-99)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn openuu_set_background_idle(
+    rt: *mut OpenUURuntime,
+    is_idle: bool,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if rt.is_null() {
+            return -1;
+        }
+        let rt = &*rt;
+        apply_background_idle_with_grace(rt, is_idle, BACKGROUND_IDLE_IROH_GRACE);
+        0
     }))
     .unwrap_or(-99)
 }
@@ -2873,6 +2977,69 @@ pub unsafe extern "C" fn openuu_connect_smart(
         )
     }))
     .unwrap_or(-99)
+}
+
+fn collect_ticket_quic_candidates(
+    cur_id: &DeviceIdentity,
+    resolved_ticket: Option<&OpenUUTicket>,
+    my_lan_v4s: &[std::net::Ipv4Addr],
+) -> (
+    Option<(SocketAddr, Option<String>)>,
+    Vec<(SocketAddr, String)>,
+) {
+    let Some(t) = resolved_ticket.filter(|t| t.lan_quic_port > 0) else {
+        return (None, Vec::new());
+    };
+
+    let expected_fp = cur_id
+        .trusted_peers
+        .get(&t.device_id)
+        .map(|tp| tp.cert_fingerprint.clone())
+        .filter(|s| !s.is_empty())
+        .or_else(|| Some(t.cert_fingerprint.clone()).filter(|s| !s.is_empty()));
+
+    let same_subnet_lan_sa = t
+        .direct_addrs
+        .iter()
+        .find_map(|sa| match sa.ip() {
+            std::net::IpAddr::V4(v4)
+                if my_lan_v4s
+                    .iter()
+                    .any(|mine| shares_ipv4_lan_subnet(*mine, v4)) =>
+            {
+                Some(v4)
+            }
+            _ => None,
+        })
+        .map(|lan_v4| {
+            (
+                SocketAddr::new(std::net::IpAddr::V4(lan_v4), t.lan_quic_port),
+                expected_fp.clone(),
+            )
+        });
+
+    let Some(fp) = expected_fp else {
+        return (same_subnet_lan_sa, Vec::new());
+    };
+
+    let mut direct_candidates: Vec<(SocketAddr, String)> = t
+        .public_quic_candidates()
+        .into_iter()
+        .map(|addr| (addr, fp.clone()))
+        .collect();
+
+    if cur_id.wan_config.allow_cross_subnet_lan
+        && fp.len() == 64
+        && fp.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        for addr in t.cross_subnet_private_quic_candidates(my_lan_v4s) {
+            if !direct_candidates.iter().any(|(existing, _)| *existing == addr) {
+                direct_candidates.push((addr, fp.clone()));
+            }
+        }
+    }
+
+    (same_subnet_lan_sa, direct_candidates)
 }
 
 // UDP can work in only one direction. After a failed mixed dial, avoid
@@ -3488,52 +3655,11 @@ unsafe fn openuu_connect_smart_inner(
             return;
         };
 
-        let same_subnet_lan_sa: Option<(SocketAddr, Option<String>)> = resolved_ticket
-            .as_ref()
-            .filter(|t| t.lan_quic_port > 0)
-            .and_then(|t| {
-                let my_lan_v4s = local_private_ipv4s();
-                let lan_v4 = t.direct_addrs.iter().find_map(|sa| match sa.ip() {
-                    std::net::IpAddr::V4(v4)
-                        if my_lan_v4s
-                            .iter()
-                            .any(|mine| shares_ipv4_lan_subnet(*mine, v4)) =>
-                    {
-                        Some(v4)
-                    }
-                    _ => None,
-                })?;
-                let expected_fp = cur_id
-                    .trusted_peers
-                    .get(&t.device_id)
-                    .map(|tp| tp.cert_fingerprint.clone())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| Some(t.cert_fingerprint.clone()).filter(|s| !s.is_empty()));
-                Some((
-                    SocketAddr::new(std::net::IpAddr::V4(lan_v4), t.lan_quic_port),
-                    expected_fp,
-                ))
-            });
-
-        let public_direct_candidates: Vec<(SocketAddr, String)> = resolved_ticket
-            .as_ref()
-            .filter(|t| t.lan_quic_port > 0)
-            .map(|t| {
-                let pinned_fp = cur_id
-                    .trusted_peers
-                    .get(&t.device_id)
-                    .map(|tp| tp.cert_fingerprint.clone())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| Some(t.cert_fingerprint.clone()).filter(|s| !s.is_empty()));
-                let Some(fp) = pinned_fp else {
-                    return Vec::new();
-                };
-                t.public_quic_candidates()
-                    .into_iter()
-                    .map(|addr| (addr, fp.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let (same_subnet_lan_sa, public_direct_candidates) = collect_ticket_quic_candidates(
+            &cur_id,
+            resolved_ticket.as_ref(),
+            &local_private_ipv4s(),
+        );
 
         // Phase 1: Race QUIC transport establishment ONLY (no `Hello` sent during the race).
         // Once the first transport connects, abort and drain all losing tasks so their
@@ -4764,32 +4890,11 @@ pub unsafe extern "C" fn openuu_diagnose_target(
             };
 
             // 3. Same-Subnet LAN check & Happy-Eyeballs race with `diagnostic_only = true`
-            let same_subnet_lan_sa: Option<(SocketAddr, Option<String>)> = resolved_ticket
-                .as_ref()
-                .filter(|t| t.lan_quic_port > 0)
-                .and_then(|t| {
-                    let my_lan_v4s = local_private_ipv4s();
-                    let lan_v4 = t.direct_addrs.iter().find_map(|sa| match sa.ip() {
-                        std::net::IpAddr::V4(v4)
-                            if my_lan_v4s
-                                .iter()
-                                .any(|mine| shares_ipv4_lan_subnet(*mine, v4)) =>
-                        {
-                            Some(v4)
-                        }
-                        _ => None,
-                    })?;
-                    let expected_fp = cur_id
-                        .trusted_peers
-                        .get(&t.device_id)
-                        .map(|tp| tp.cert_fingerprint.clone())
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| Some(t.cert_fingerprint.clone()).filter(|s| !s.is_empty()));
-                    Some((
-                        SocketAddr::new(std::net::IpAddr::V4(lan_v4), t.lan_quic_port),
-                        expected_fp,
-                    ))
-                });
+            let (same_subnet_lan_sa, pinned_direct_candidates) = collect_ticket_quic_candidates(
+                &cur_id,
+                resolved_ticket.as_ref(),
+                &local_private_ipv4s(),
+            );
             // Only local L2 mDNS multicast discovery (`lan_peer.is_some()`) proves two devices are physically
             // on the same LAN. Never treat matching RFC1918 subnets (e.g. two different homes both using
             // `192.168.1.x` or `192.168.31.x`) as proof of sharing a physical LAN!
@@ -4841,33 +4946,86 @@ pub unsafe extern "C" fn openuu_diagnose_target(
                 }
             }
 
-            let (client_ep, _client_lease) =
-                match acquire_shared_iroh_for_client(&shared_iroh, &identity_arc).await {
-                    Ok(pair) => pair,
-                    Err(e) => {
-                        emit_fail(resolved_ticket.as_ref(), format!("{e}"));
-                        return;
-                    }
-                };
+            let mut diag_race: tokio::task::JoinSet<
+                crate::error::Result<(PendingClientTransport, Option<SharedIrohClientLease>)>,
+            > = tokio::task::JoinSet::new();
 
-            let pending = match tokio::time::timeout(
-                Duration::from_secs(16),
-                dial_iroh_with_progress(&client_ep, ep_addr, |_| {}),
-            )
-            .await
+            for (direct_sa, fp) in pinned_direct_candidates {
+                diag_race.spawn(async move {
+                    match tokio::time::timeout(
+                        Duration::from_millis(2500),
+                        dial_host_pinned(direct_sa, Some(fp)),
+                    )
+                    .await
+                    {
+                        Ok(Ok(transport)) => Ok((transport, None)),
+                        Ok(Err(e)) => Err(e),
+                        Err(_) => Err(crate::error::OpenUUError::Wan(
+                            "direct diagnostic timeout".into(),
+                        )),
+                    }
+                });
+            }
+
             {
-                Ok(Ok(p)) => p,
-                Ok(Err(e)) => {
-                    emit_fail(resolved_ticket.as_ref(), format!("{e}"));
-                    return;
+                let shared_iroh_diag = Arc::clone(&shared_iroh);
+                let id_arc_diag = Arc::clone(&identity_arc);
+                diag_race.spawn(async move {
+                    let (client_ep, lease) =
+                        acquire_shared_iroh_for_client(&shared_iroh_diag, &id_arc_diag).await?;
+                    match tokio::time::timeout(
+                        Duration::from_secs(16),
+                        dial_iroh_with_progress(&client_ep, ep_addr, |_| {}),
+                    )
+                    .await
+                    {
+                        Ok(Ok(transport)) => Ok((transport, Some(lease))),
+                        Ok(Err(e)) => Err(e),
+                        Err(_) => Err(crate::error::OpenUUError::Wan(
+                            "连接超时：对方设备离线或中继/UDP 不可达".into(),
+                        )),
+                    }
+                });
+            }
+
+            let mut diag_winner: Option<(PendingClientTransport, Option<SharedIrohClientLease>)> =
+                None;
+            let mut diag_last_err: Option<crate::error::OpenUUError> = None;
+            while let Some(joined) = diag_race.join_next().await {
+                let Ok(outcome) = joined else { continue };
+                match outcome {
+                    Ok((transport, lease)) => {
+                        if transport
+                            .link_telemetry()
+                            .is_some_and(|t| t.mode == crate::wan::LinkMode::WanRelay)
+                        {
+                            while let Some(ready) = diag_race.try_join_next() {
+                                if let Ok(Ok((direct_transport, None))) = ready {
+                                    diag_winner = Some((direct_transport, None));
+                                    break;
+                                }
+                            }
+                        }
+                        if diag_winner.is_none() {
+                            diag_winner = Some((transport, lease));
+                        }
+                        break;
+                    }
+                    Err(e) => {
+                        diag_last_err = Some(e);
+                    }
                 }
-                Err(_) => {
-                    emit_fail(
-                        resolved_ticket.as_ref(),
-                        "连接超时：对方设备离线或中继/UDP 不可达".to_string(),
-                    );
-                    return;
-                }
+            }
+            diag_race.shutdown().await;
+
+            let Some((pending, _client_lease)) = diag_winner else {
+                emit_fail(
+                    resolved_ticket.as_ref(),
+                    diag_last_err
+                        .map(|e| format!("{e}"))
+                        .unwrap_or_else(|| "连接超时：对方设备离线或中继/UDP 不可达".to_string()),
+                );
+                return;
             };
 
             match tokio::time::timeout(
@@ -6667,6 +6825,73 @@ mod tests {
     }
 
     #[test]
+    fn ffi_cross_subnet_private_quic_candidates_are_strictly_opt_in_and_cert_pinned() {
+        let mut client_id = DeviceIdentity::ephemeral("Site-A-Client").unwrap();
+        let host_id = DeviceIdentity::ephemeral("Site-B-Host").unwrap();
+        let ticket = OpenUUTicket {
+            v: 1,
+            endpoint_id: host_id.endpoint_id_str(),
+            device_id: host_id.device_id.clone(),
+            device_name: host_id.device_name.clone(),
+            device_code: host_id.device_code.clone(),
+            relay_urls: Vec::new(),
+            direct_addrs: vec![
+                "192.168.50.100:39482".parse().unwrap(),
+                "10.20.30.40:39482".parse().unwrap(),
+                "203.113.0.2:39482".parse().unwrap(),
+            ],
+            lan_quic_port: 39481,
+            cert_fingerprint: host_id.cert_fingerprint.clone(),
+        };
+        let local_lan = ["192.168.31.100".parse().unwrap()];
+
+        // 1. Default (`allow_cross_subnet_lan == false`): ONLY public candidates are returned
+        let (same_lan, direct_default) =
+            collect_ticket_quic_candidates(&client_id, Some(&ticket), &local_lan);
+        assert!(same_lan.is_none());
+        assert_eq!(
+            direct_default,
+            vec![(
+                "203.113.0.2:39481".parse().unwrap(),
+                host_id.cert_fingerprint.clone()
+            )]
+        );
+
+        // 2. Opt-in (`allow_cross_subnet_lan == true`): cross-subnet RFC1918 candidates are appended
+        client_id.wan_config.allow_cross_subnet_lan = true;
+        let (same_lan_on, direct_on) =
+            collect_ticket_quic_candidates(&client_id, Some(&ticket), &local_lan);
+        assert!(same_lan_on.is_none());
+        assert_eq!(
+            direct_on,
+            vec![
+                (
+                    "203.113.0.2:39481".parse().unwrap(),
+                    host_id.cert_fingerprint.clone()
+                ),
+                (
+                    "192.168.50.100:39481".parse().unwrap(),
+                    host_id.cert_fingerprint.clone()
+                ),
+                (
+                    "10.20.30.40:39481".parse().unwrap(),
+                    host_id.cert_fingerprint.clone()
+                ),
+            ]
+        );
+
+        // 3. Unpinned / short fingerprint: never dial cross-subnet private IPs without 64-hex SHA-256 pin
+        let mut unpinned_ticket = ticket.clone();
+        unpinned_ticket.cert_fingerprint = "short".into();
+        let (_, direct_unpinned) =
+            collect_ticket_quic_candidates(&client_id, Some(&unpinned_ticket), &local_lan);
+        assert_eq!(
+            direct_unpinned,
+            vec![("203.113.0.2:39481".parse().unwrap(), "short".into())]
+        );
+    }
+
+    #[test]
     fn ffi_same_subnet_lan_fast_path_without_mdns() {
         let my_lan_v4s = crate::wan::local_private_ipv4s();
         let Some(&lan_v4) = my_lan_v4s.first() else {
@@ -7066,6 +7291,7 @@ mod tests {
     fn ffi_direct_interface_permission_participates_in_endpoint_reuse() {
         let legacy: WanConfig = serde_json::from_str("{}").unwrap();
         assert!(!legacy.allow_direct_interface);
+        assert!(!legacy.allow_cross_subnet_lan);
         assert!(host_refresh_allowed(&legacy, false));
         assert!(!host_refresh_allowed(&legacy, true));
         let mut enabled: WanConfig =
@@ -7073,6 +7299,13 @@ mod tests {
         assert_ne!(
             RelayBindKey::from_wan(&legacy),
             RelayBindKey::from_wan(&enabled)
+        );
+        let mut cross_subnet_only = legacy.clone();
+        cross_subnet_only.allow_cross_subnet_lan = true;
+        assert_eq!(
+            RelayBindKey::from_wan(&legacy),
+            RelayBindKey::from_wan(&cross_subnet_only),
+            "toggling allow_cross_subnet_lan must not force rebinding the host iroh endpoint"
         );
         assert!(host_refresh_allowed(&enabled, true));
         enabled.relay_url = "https://127.0.0.1:1".into();
@@ -8560,6 +8793,74 @@ mod tests {
             openuu_runtime_destroy(host_rt);
             let _ = std::fs::remove_dir_all(&tmp_h);
             let _ = std::fs::remove_dir_all(&tmp_c);
+        }
+    }
+
+    #[test]
+    fn ffi_background_idle_suspends_unused_discovery_and_prewarm_while_preserving_active_host() {
+        let _guard = FFI_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let suffix = now_epoch_ms();
+        let tmp_dir = std::env::temp_dir().join(format!("openuu-bg-idle-{suffix}"));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        unsafe {
+            let dir_c = CString::new(tmp_dir.to_string_lossy().as_ref()).unwrap();
+            let h_name = CString::new("Mac-Host-Idle").unwrap();
+            let p_name = CString::new("Mac-Probe-Idle").unwrap();
+            let host_rt = openuu_runtime_create_with_dir(h_name.as_ptr(), dir_c.as_ptr());
+            let probe_rt = openuu_runtime_create_with_dir(p_name.as_ptr(), dir_c.as_ptr());
+            assert!(!host_rt.is_null() && !probe_rt.is_null());
+
+            let offline_wan = CString::new(
+                r#"{"coord_url":"","relay_url":"https://127.0.0.1:1","relay_auth_token":"test","enable_public_fallback":false,"allow_insecure_tls":false}"#,
+            )
+            .unwrap();
+            assert_eq!(openuu_set_wan_config_json(host_rt, offline_wan.as_ptr()), 0);
+
+            // 1. Prewarmed idle endpoint + non-advertising mDNS discovery shut down when background idle
+            let ep = (*probe_rt)
+                .tokio_rt
+                .block_on(prewarm_shared_iroh_endpoint(
+                    &(*probe_rt).shared_iroh,
+                    &(*probe_rt).identity,
+                ))
+                .expect("prewarm should succeed");
+            assert!(!ep.is_closed());
+            let _ = openuu_start_discovery(probe_rt);
+
+            apply_background_idle_with_grace(&*probe_rt, true, Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(90));
+            assert!(
+                ep.is_closed(),
+                "unused prewarmed iroh endpoint must close after background idle grace"
+            );
+            assert!(
+                (*probe_rt).discovery.lock().unwrap().is_none(),
+                "non-advertising discovery daemon must shut down when background idle"
+            );
+
+            // 2. When Host is running, background idle must NEVER close the live Host endpoint
+            assert_eq!(openuu_set_background_idle(probe_rt, false), 0);
+            let _host_lease = SharedIrohHostLease::new(Arc::clone(&(*host_rt).shared_iroh));
+            let (host_ep, _, _) = (*host_rt)
+                .tokio_rt
+                .block_on(acquire_shared_iroh_for_host(
+                    &(*host_rt).shared_iroh,
+                    &(*host_rt).identity,
+                    0,
+                ))
+                .expect("host endpoint should bind");
+            apply_background_idle_with_grace(&*probe_rt, true, Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(90));
+            assert!(
+                !host_ep.is_closed(),
+                "active host endpoint must remain open while background idle"
+            );
+
+            drop(_host_lease);
+            openuu_runtime_destroy(probe_rt);
+            openuu_runtime_destroy(host_rt);
+            let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }
 }

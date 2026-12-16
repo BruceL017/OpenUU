@@ -405,7 +405,7 @@ public sealed unsafe class OpenUUBridge : IDisposable
     )
     {
         if (_disposed || _runtime == IntPtr.Zero) return;
-        OpenUUNativeMethods.openuu_send_stream_quality(
+        int rc = OpenUUNativeMethods.openuu_send_stream_quality(
             _runtime,
             qualityMode,
             maxLongEdge,
@@ -413,6 +413,10 @@ public sealed unsafe class OpenUUBridge : IDisposable
             maxBitrateKbps,
             preferHevc && !hevcUnsupported,
             hevcUnsupported
+        );
+        OpenUULogger.Shared.Debug(
+            "CLIENT",
+            $"stream_quality mode={qualityMode} maxLongEdge={maxLongEdge} maxFps={maxFps} preferHevc={preferHevc} hevcUnsupported={hevcUnsupported} rc={rc}"
         );
     }
 
