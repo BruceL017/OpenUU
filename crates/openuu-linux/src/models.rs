@@ -115,6 +115,10 @@ pub struct WanConfigModel {
     pub enable_public_fallback: bool,
     #[serde(default)]
     pub allow_insecure_tls: bool,
+    #[serde(default)]
+    pub allow_direct_interface: bool,
+    #[serde(default)]
+    pub allow_cross_subnet_lan: bool,
 }
 
 fn default_coord_url() -> String {
@@ -138,6 +142,8 @@ impl Default for WanConfigModel {
             relay_auth_token: default_relay_token(),
             enable_public_fallback: true,
             allow_insecure_tls: false,
+            allow_direct_interface: false,
+            allow_cross_subnet_lan: false,
         }
     }
 }

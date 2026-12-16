@@ -1301,8 +1301,11 @@ export class SessionStore {
         if (tw.title && tw.title.length > 0) {
           existing.title = tw.title;
         }
-        if (tw.width > 0) existing.logicalW = Math.round(tw.width);
-        if (tw.height > 0) existing.logicalH = Math.round(tw.height);
+        // Preserve frame-locked logical dimensions from `video_meta` once frames have decoded
+        if (existing.decodedFrames <= 0) {
+          if (tw.width > 0) existing.logicalW = Math.round(tw.width);
+          if (tw.height > 0) existing.logicalH = Math.round(tw.height);
+        }
         if (tw.icon_png_b64 && tw.icon_png_b64.length > 0) {
           existing.iconPngB64 = tw.icon_png_b64;
         }

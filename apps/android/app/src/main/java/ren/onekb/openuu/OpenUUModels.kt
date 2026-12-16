@@ -360,7 +360,8 @@ data class WanConfig(
     val relayUrl: String = OpenUUConstants.DEFAULT_RELAY_URL,
     val relayAuthToken: String = "",
     val enablePublicFallback: Boolean = true,
-    val allowInsecureTls: Boolean = false
+    val allowInsecureTls: Boolean = false,
+    val allowCrossSubnetLan: Boolean = false
 ) {
     fun toJson(): String = JSONObject().apply {
         put("coord_url", coordUrl.trim())
@@ -368,7 +369,25 @@ data class WanConfig(
         put("relay_auth_token", relayAuthToken.trim())
         put("enable_public_fallback", enablePublicFallback)
         put("allow_insecure_tls", allowInsecureTls)
+        put("allow_cross_subnet_lan", allowCrossSubnetLan)
     }.toString()
+
+    // Play accepts verified HTTPS only, including every entry of a relay list.
+    fun forPlay(): WanConfig {
+        fun validUrl(raw: String): Boolean = runCatching {
+            val uri = java.net.URI(raw.trim())
+            uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrEmpty() && uri.userInfo == null
+        }.getOrDefault(false)
+        val relays = relayUrl.split(',', ';', ' ', '\n', '\r', '\t').filter { it.isNotBlank() }
+        val validRelay = relayUrl.isBlank() || (relays.isNotEmpty() && relays.all(::validUrl))
+        return copy(
+            coordUrl = if (coordUrl.isBlank() || validUrl(coordUrl)) coordUrl else OpenUUConstants.DEFAULT_COORD_URL,
+            relayUrl = if (validRelay) relayUrl else OpenUUConstants.DEFAULT_RELAY_URL,
+            // Never forward a saved custom relay credential to a replacement server.
+            relayAuthToken = if (validRelay) relayAuthToken else "",
+            allowInsecureTls = false
+        )
+    }
 
     companion object {
         fun fromJson(obj: JSONObject?): WanConfig {
@@ -378,7 +397,8 @@ data class WanConfig(
                 relayUrl = obj.optString("relay_url", OpenUUConstants.DEFAULT_RELAY_URL),
                 relayAuthToken = obj.optString("relay_auth_token", ""),
                 enablePublicFallback = obj.optBoolean("enable_public_fallback", true),
-                allowInsecureTls = obj.optBoolean("allow_insecure_tls", false)
+                allowInsecureTls = obj.optBoolean("allow_insecure_tls", false),
+                allowCrossSubnetLan = obj.optBoolean("allow_cross_subnet_lan", false)
             )
         }
     }
@@ -699,6 +719,7 @@ data class DeviceProbeResult(
 }
 
 data class VideoTelemetry(
+    val generation: Long = 0L,
     val codec: String = "-",
     val fps: Int = 0,
     val bitrateMbps: Double = 0.0,

@@ -103,6 +103,21 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     private var e2eConfig: E2EConfig? = null
 
     private var lastSyncedClipHash: String = ""
+    private var controllerResumed = false
+    private var pendingFileSession: ConnectionPhase.Connected? = null
+
+    fun setControllerResumed(resumed: Boolean) {
+        controllerResumed = resumed
+    }
+
+    private fun activeController(): Boolean =
+        controllerResumed && _connectionPhase.value.isConnected && _selectedTab.value == MainTab.REMOTE
+
+    fun prepareFilePicker(): Boolean {
+        if (!activeController()) return false
+        pendingFileSession = _connectionPhase.value as? ConnectionPhase.Connected
+        return pendingFileSession != null
+    }
 
     private class BufferedVideoPacket(
         val codec: Int,
@@ -326,55 +341,73 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         hostPrefs.edit().putInt("tailscale_mode", mode).apply()
     }
 
-    val localHostState: StateFlow<LocalHostUiState> = AndroidHostService.hostState
-    val enhancedEngineState: StateFlow<EnhancedEngineState> = WirelessAdbActivator.state
+    // No host, accessibility, wireless debugging, or sideload updater initialization in Play builds.
+    private inner class StandaloneFeatures {
+        val localHostState: StateFlow<LocalHostUiState> = AndroidHostService.hostState
+        val enhancedEngineState: StateFlow<EnhancedEngineState> = WirelessAdbActivator.state
 
-    private val _preferredHostMode = MutableStateFlow(
-        WirelessAdbActivator.loadPreferredMode(appContext)
-    )
-    val preferredHostMode: StateFlow<AndroidHostMode> = _preferredHostMode.asStateFlow()
+        val _preferredHostMode = MutableStateFlow(
+            WirelessAdbActivator.loadPreferredMode(appContext)
+        )
+        val preferredHostMode: StateFlow<AndroidHostMode> = _preferredHostMode.asStateFlow()
 
-    private val _virtualWindowScale = MutableStateFlow(
-        WirelessAdbActivator.loadVirtualWindowScale(appContext)
-    )
-    val virtualWindowScale: StateFlow<VirtualWindowScalePreset> = _virtualWindowScale.asStateFlow()
+        val _virtualWindowScale = MutableStateFlow(
+            WirelessAdbActivator.loadVirtualWindowScale(appContext)
+        )
+        val virtualWindowScale: StateFlow<VirtualWindowScalePreset> = _virtualWindowScale.asStateFlow()
 
-    private val _hostQualityPreset = MutableStateFlow(
-        StreamQualityPreset.fromPref(hostPrefs.getString("host_quality_preset", "auto"))
-    )
-    val hostQualityPreset: StateFlow<StreamQualityPreset> = _hostQualityPreset.asStateFlow()
+        val _hostQualityPreset = MutableStateFlow(
+            StreamQualityPreset.fromPref(hostPrefs.getString("host_quality_preset", "auto"))
+        )
+        val hostQualityPreset: StateFlow<StreamQualityPreset> = _hostQualityPreset.asStateFlow()
 
-    private val _allowLanScreenOff = MutableStateFlow(
-        hostPrefs.getBoolean("allow_lan_screen_off", false)
-    )
-    val allowLanScreenOff: StateFlow<Boolean> = _allowLanScreenOff.asStateFlow()
+        val _allowLanScreenOff = MutableStateFlow(
+            hostPrefs.getBoolean("allow_lan_screen_off", false)
+        )
+        val allowLanScreenOff: StateFlow<Boolean> = _allowLanScreenOff.asStateFlow()
 
-    private val _isAccessibilityEnabled = MutableStateFlow(
-        OpenUURemoteInputService.isEnabledInSettings(appContext)
-    )
-    val isAccessibilityEnabled: StateFlow<Boolean> = _isAccessibilityEnabled.asStateFlow()
+        val _isAccessibilityEnabled = MutableStateFlow(
+            OpenUURemoteInputService.isEnabledInSettings(appContext)
+        )
+        val isAccessibilityEnabled: StateFlow<Boolean> = _isAccessibilityEnabled.asStateFlow()
 
-    private val _suppressHostAntiFraud = MutableStateFlow(
-        hostPrefs.getBoolean("suppress_host_antifraud", false)
-    )
-    val suppressHostAntiFraud: StateFlow<Boolean> = _suppressHostAntiFraud.asStateFlow()
+        val _suppressHostAntiFraud = MutableStateFlow(
+            hostPrefs.getBoolean("suppress_host_antifraud", false)
+        )
+        val suppressHostAntiFraud: StateFlow<Boolean> = _suppressHostAntiFraud.asStateFlow()
 
-    private val _savedHostPin = MutableStateFlow(
-        hostPrefs.getString("host_pin", "")?.trim().orEmpty()
-    )
-    val savedHostPin: StateFlow<String> = _savedHostPin.asStateFlow()
+        val _savedHostPin = MutableStateFlow(
+            hostPrefs.getString("host_pin", "")?.trim().orEmpty()
+        )
+        val savedHostPin: StateFlow<String> = _savedHostPin.asStateFlow()
 
-    val updater = AppUpdater(
-        appContext = appContext,
-        scope = viewModelScope,
-        coordUrlProvider = { _identity.value.wanConfig.coordUrl.ifBlank { "https://openuu.1kb.ren" } },
-        onLog = { msg -> appendLog(msg) }
-    )
+        val updater = AppUpdater(
+            appContext = appContext,
+            scope = viewModelScope,
+            coordUrlProvider = { _identity.value.wanConfig.coordUrl.ifBlank { "https://openuu.1kb.ren" } },
+            onLog = { msg -> appendLog(msg) }
+        )
+    }
 
-    val videoDecoder = VideoDecoderSurface(
+    private val standaloneFeatures = if (BuildConfig.OPENUU_PLAY) null else StandaloneFeatures()
+    private val standalone get() = checkNotNull(standaloneFeatures)
+    val localHostState: StateFlow<LocalHostUiState> get() = standalone.localHostState
+    val enhancedEngineState: StateFlow<EnhancedEngineState> get() = standalone.enhancedEngineState
+    val preferredHostMode: StateFlow<AndroidHostMode> get() = standalone.preferredHostMode
+    val virtualWindowScale: StateFlow<VirtualWindowScalePreset> get() = standalone.virtualWindowScale
+    val hostQualityPreset: StateFlow<StreamQualityPreset> get() = standalone.hostQualityPreset
+    val allowLanScreenOff: StateFlow<Boolean> get() = standalone.allowLanScreenOff
+    val isAccessibilityEnabled: StateFlow<Boolean> get() = standalone.isAccessibilityEnabled
+    val suppressHostAntiFraud: StateFlow<Boolean> get() = standalone.suppressHostAntiFraud
+    val savedHostPin: StateFlow<String> get() = standalone.savedHostPin
+    val updater: AppUpdater get() = standalone.updater
+
+    val videoDecoder: VideoDecoderSurface = VideoDecoderSurface(
         onTelemetry = { telemetry ->
-            _videoTelemetry.value = telemetry
-            checkAndRunE2EAutoTest(telemetry.decodedFrames)
+            if (telemetry.generation == videoDecoder.currentGeneration) {
+                _videoTelemetry.value = telemetry
+                checkAndRunE2EAutoTest(telemetry.decodedFrames)
+            }
         },
         onRequestKeyframe = {
             val winId = activeWindowIdAtomic
@@ -384,7 +417,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         }
     )
 
-    private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
+    private val clipboardListener = if (BuildConfig.OPENUU_PLAY) null else ClipboardManager.OnPrimaryClipChangedListener {
         if (!_connectionPhase.value.isConnected) return@OnPrimaryClipChangedListener
         pushLocalClipboardToHost(silent = true)
     }
@@ -394,15 +427,17 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         acquireMulticastLock()
         initNativeRuntime()
         runCatching {
-            clipboardManager?.addPrimaryClipChangedListener(clipboardListener)
+            clipboardListener?.let { clipboardManager?.addPrimaryClipChangedListener(it) }
         }.onFailure {
             Log.w(TAG, "Clipboard listener registration restricted by OEM", it)
         }
         startNsdDiscovery()
         startDiscoveryPollingLoop()
-        observeHostLogsAndAccessibility()
+        if (!BuildConfig.OPENUU_PLAY) observeHostLogsAndAccessibility()
         observeLanguageChanges()
-        WirelessAdbActivator.refreshStatusAsync(appContext, trySilentReconnect = true)
+        if (!BuildConfig.OPENUU_PLAY) {
+            WirelessAdbActivator.refreshStatusAsync(appContext, trySilentReconnect = true)
+        }
     }
 
     fun setAppLanguage(lang: AppLanguage) {
@@ -412,10 +447,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     private fun observeLanguageChanges() {
         viewModelScope.launch {
             L10n.resolvedFlow.collect {
-                updater.refreshLocalizedStatus()
+                if (!BuildConfig.OPENUU_PLAY) {
+                    updater.refreshLocalizedStatus()
+                    AndroidHostService.refreshLocalizedState()
+                    WirelessAdbActivator.refreshLocalizedStatus()
+                }
                 refreshLocalizedLinkBadge()
-                AndroidHostService.refreshLocalizedState()
-                WirelessAdbActivator.refreshLocalizedStatus()
                 if (_connectionPhase.value is ConnectionPhase.Idle) {
                     _statusMessage.value = L10n.t("vm.disconnected")
                 }
@@ -449,14 +486,14 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         }
         viewModelScope.launch {
             OpenUURemoteInputService.connectedFlow.collect { connected ->
-                _isAccessibilityEnabled.value =
+                standalone._isAccessibilityEnabled.value =
                     connected || OpenUURemoteInputService.isEnabledInSettings(appContext)
             }
         }
         viewModelScope.launch {
             AndroidHostService.hostState.collect { st ->
-                if (st.pin.isNotBlank() && st.pin != _savedHostPin.value) {
-                    _savedHostPin.value = st.pin
+                if (st.pin.isNotBlank() && st.pin != standalone._savedHostPin.value) {
+                    standalone._savedHostPin.value = st.pin
                 }
                 if (st.isRunning) {
                     refreshIdentityAndDeviceBook()
@@ -466,17 +503,17 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     }
 
     fun refreshAccessibilityStatus() {
-        _isAccessibilityEnabled.value =
+        standalone._isAccessibilityEnabled.value =
             OpenUURemoteInputService.instance != null ||
                 OpenUURemoteInputService.isEnabledInSettings(appContext)
-        _preferredHostMode.value = WirelessAdbActivator.loadPreferredMode(appContext)
-        _virtualWindowScale.value = WirelessAdbActivator.loadVirtualWindowScale(appContext)
+        standalone._preferredHostMode.value = WirelessAdbActivator.loadPreferredMode(appContext)
+        standalone._virtualWindowScale.value = WirelessAdbActivator.loadVirtualWindowScale(appContext)
         WirelessAdbActivator.refreshStatusAsync(appContext, trySilentReconnect = true)
     }
 
     fun setPreferredHostMode(mode: AndroidHostMode) {
         WirelessAdbActivator.savePreferredMode(appContext, mode)
-        _preferredHostMode.value = mode
+        standalone._preferredHostMode.value = mode
         if (mode == AndroidHostMode.ENHANCED_MULTI_WINDOW) {
             WirelessAdbActivator.refreshStatusAsync(appContext, trySilentReconnect = true)
         }
@@ -484,7 +521,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
 
     fun setVirtualWindowScale(preset: VirtualWindowScalePreset) {
         WirelessAdbActivator.saveVirtualWindowScale(appContext, preset)
-        _virtualWindowScale.value = preset
+        standalone._virtualWindowScale.value = preset
         if (localHostState.value.isRunning &&
             localHostState.value.hostMode == AndroidHostMode.ENHANCED_MULTI_WINDOW
         ) {
@@ -501,7 +538,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
 
     fun setHostQualityPreset(preset: StreamQualityPreset) {
         hostPrefs.edit().putString("host_quality_preset", preset.prefValue).apply()
-        _hostQualityPreset.value = preset
+        standalone._hostQualityPreset.value = preset
         if (localHostState.value.isRunning) {
             runCatching {
                 appContext.startService(
@@ -516,7 +553,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
 
     fun setAllowLanScreenOff(allowed: Boolean) {
         hostPrefs.edit().putBoolean("allow_lan_screen_off", allowed).apply()
-        _allowLanScreenOff.value = allowed
+        standalone._allowLanScreenOff.value = allowed
         if (localHostState.value.isRunning) {
             runCatching {
                 appContext.startService(
@@ -542,17 +579,17 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     }
 
     fun ensureInitialHostPin(): String {
-        val cur = _savedHostPin.value
+        val cur = standalone._savedHostPin.value
         if (cur.isNotBlank()) return cur
         val generated = OpenUUNativeBridge.nativeGenerateAccessCode(false).ifBlank { "123456" }
         hostPrefs.edit().putString("host_pin", generated).apply()
-        _savedHostPin.value = generated
+        standalone._savedHostPin.value = generated
         return generated
     }
 
     fun setSuppressHostAntiFraud(suppress: Boolean) {
         hostPrefs.edit().putBoolean("suppress_host_antifraud", suppress).apply()
-        _suppressHostAntiFraud.value = suppress
+        standalone._suppressHostAntiFraud.value = suppress
     }
 
     fun startLocalHostWithProjection(resultCode: Int, resultData: android.content.Intent) {
@@ -578,9 +615,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     ) {
         val cleanPin = pin.ifBlank { ensureInitialHostPin() }
         hostPrefs.edit().putString("host_pin", cleanPin).apply()
-        _savedHostPin.value = cleanPin
+        standalone._savedHostPin.value = cleanPin
         WirelessAdbActivator.savePreferredMode(appContext, AndroidHostMode.ENHANCED_MULTI_WINDOW)
-        _preferredHostMode.value = AndroidHostMode.ENHANCED_MULTI_WINDOW
+        standalone._preferredHostMode.value = AndroidHostMode.ENHANCED_MULTI_WINDOW
         val svcIntent = android.content.Intent(appContext, AndroidHostService::class.java).apply {
             action = AndroidHostService.ACTION_START_HOST
             putExtra(AndroidHostService.EXTRA_HOST_MODE, AndroidHostMode.ENHANCED_MULTI_WINDOW.prefValue)
@@ -618,9 +655,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     fun startLocalHostSyntheticE2E(port: Int, pin: String) {
         val cleanPin = pin.ifBlank { ensureInitialHostPin() }
         hostPrefs.edit().putString("host_pin", cleanPin).apply()
-        _savedHostPin.value = cleanPin
+        standalone._savedHostPin.value = cleanPin
         WirelessAdbActivator.savePreferredMode(appContext, AndroidHostMode.BASIC_FULLSCREEN)
-        _preferredHostMode.value = AndroidHostMode.BASIC_FULLSCREEN
+        standalone._preferredHostMode.value = AndroidHostMode.BASIC_FULLSCREEN
         val svcIntent = android.content.Intent(appContext, AndroidHostService::class.java).apply {
             action = AndroidHostService.ACTION_START_HOST
             putExtra(AndroidHostService.EXTRA_HOST_MODE, AndroidHostMode.BASIC_FULLSCREEN.prefValue)
@@ -658,7 +695,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         } else {
             val fresh = OpenUUNativeBridge.nativeGenerateAccessCode(false).ifBlank { "123456" }
             hostPrefs.edit().putString("host_pin", fresh).apply()
-            _savedHostPin.value = fresh
+            standalone._savedHostPin.value = fresh
             appendLog(L10n.t("vm.log_pin_gen"))
         }
     }
@@ -692,15 +729,30 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
             OpenUUNativeBridge.nativeSetAppDirs(cfgDir, cacheDir)
 
             val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "OpenUU-Android" }
-            runtimeHandle = OpenUUNativeBridge.nativeCreateRuntime(deviceName, this)
-            if (runtimeHandle == 0L) {
+            val handle = OpenUUNativeBridge.nativeCreateRuntime(deviceName, this)
+            if (handle == 0L) {
                 appendLog(L10n.t("vm.log_rt_fail"))
                 return
             }
-
+            // Keep the identity, trusted peers and device book during a same-package
+            // upgrade. Migrate just insecure WAN settings before any networking.
+            if (BuildConfig.OPENUU_PLAY) {
+                try {
+                    val raw = JSONObject(OpenUUNativeBridge.nativeGetIdentityJson(handle)).getJSONObject("wan_config")
+                    val saved = WanConfig.fromJson(raw)
+                    val secure = saved.forPlay()
+                    if (saved != secure || raw.optBoolean("allow_direct_interface", false)) {
+                        check(OpenUUNativeBridge.nativeSetWanConfigJson(handle, secure.toJson()) == 0)
+                    }
+                } catch (error: Exception) {
+                    OpenUUNativeBridge.nativeDestroyRuntime(handle)
+                    throw error
+                }
+            }
+            runtimeHandle = handle
             OpenUUNativeBridge.nativeStartDiscovery(runtimeHandle)
             registerNetworkChangeMonitor()
-            ensureInitialHostPin()
+            if (!BuildConfig.OPENUU_PLAY) ensureInitialHostPin()
             refreshIdentityAndDeviceBook()
             appendLog(L10n.t("vm.log_core_ready", deviceName))
         } catch (e: Throwable) {
@@ -1826,11 +1878,16 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
 
     fun currentLogicalSize(): Pair<Float, Float> {
         val winId = activeWindowIdAtomic
+        val tel = _videoTelemetry.value
+        // Prefer frame-locked logical dimensions (`reportedWidth / 2`) from the currently decoded VideoFrame
+        // header so asynchronous topology updates or in-place mobile window fitting never desync pointer coordinates.
+        if (winId != 0 && tel.decodedFrames > 0L && tel.width > 0 && tel.height > 0) {
+            return (tel.width / 2f) to (tel.height / 2f)
+        }
         val topo = _remoteWindows.value.firstOrNull { it.windowId == winId }
         if (topo != null && topo.width > 0f && topo.height > 0f) {
             return topo.width to topo.height
         }
-        val tel = _videoTelemetry.value
         val w = if (tel.width > 0) tel.width / 2f else 960f
         val h = if (tel.height > 0) tel.height / 2f else 600f
         return w to h
@@ -2178,6 +2235,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     }
 
     fun sendClipboardTextToHost(text: String) {
+        if (BuildConfig.OPENUU_PLAY && !activeController()) return
         if (runtimeHandle == 0L || text.isEmpty()) return
         val hash = sha256Hex(text.toByteArray(Charsets.UTF_8))
         lastSyncedClipHash = hash
@@ -2186,6 +2244,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     }
 
     fun pushLocalClipboardToHost(silent: Boolean = false) {
+        if (BuildConfig.OPENUU_PLAY && (silent || !activeController())) return
         if (runtimeHandle == 0L) return
         val text = runCatching {
             val clip = clipboardManager?.primaryClip ?: return
@@ -2203,6 +2262,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     }
 
     fun sendPickedFileUri(uri: Uri) {
+        val session = pendingFileSession
+        pendingFileSession = null
+        if (BuildConfig.OPENUU_PLAY && (session == null || session !== _connectionPhase.value)) return
         val winId = activeWindowIdAtomic
         if (runtimeHandle == 0L || winId == 0) {
             appendLog(L10n.t("vm.log_open_win_first"))
@@ -2212,7 +2274,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
             try {
                 val filename = resolveDisplayName(uri) ?: "openuu-upload-${System.currentTimeMillis()}"
                 val uploadDir = File(appContext.cacheDir, "uploads").apply { mkdirs() }
-                val destFile = File(uploadDir, filename)
+                val destFile = if (BuildConfig.OPENUU_PLAY) File.createTempFile("upload-", null, uploadDir)
+                    else File(uploadDir, filename)
                 appContext.contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(destFile).use { output ->
                         input.copyTo(output)
@@ -2223,6 +2286,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
                 }
                 val (lw, lh) = currentLogicalSize()
                 val blobId = UUID.randomUUID().toString()
+                if (BuildConfig.OPENUU_PLAY && (session !== _connectionPhase.value || winId != activeWindowIdAtomic)) {
+                    destFile.delete()
+                    return@launch
+                }
                 val rc = OpenUUNativeBridge.nativeSendFileBlob(
                     runtimeHandle,
                     winId,
@@ -2280,7 +2347,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     }
 
     fun saveWanConfig(config: WanConfig) {
-        if (runtimeHandle == 0L) return
+        if (runtimeHandle == 0L || (BuildConfig.OPENUU_PLAY && config.forPlay() != config)) return
         val rc = OpenUUNativeBridge.nativeSetWanConfigJson(runtimeHandle, config.toJson())
         if (rc == 0) {
             refreshIdentityAndDeviceBook()
@@ -2494,6 +2561,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
                     _cursorKind.value = evt.kind.ifBlank { "arrow" }
                 }
                 is ControlEvent.ClipboardSync -> {
+                    if (BuildConfig.OPENUU_PLAY && !activeController()) return@launch
                     if (evt.clipKind == 0 && evt.text.isNotEmpty() && evt.contentHash != lastSyncedClipHash) {
                         lastSyncedClipHash = evt.contentHash
                         runCatching {
@@ -2675,7 +2743,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     override fun onCleared() {
         super.onCleared()
         runCatching {
-            clipboardManager?.removePrimaryClipChangedListener(clipboardListener)
+            clipboardListener?.let { clipboardManager?.removePrimaryClipChangedListener(it) }
         }
         runCatching {
             networkCallback?.let { connectivityManager?.unregisterNetworkCallback(it) }

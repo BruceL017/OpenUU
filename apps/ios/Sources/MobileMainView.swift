@@ -117,6 +117,7 @@ struct MobileMainView: View {
             .sheet(isPresented: $showGlobalSettingsSheet) {
                 SettingsLogsSheet(viewModel: viewModel)
             }
+            #if !OPENUU_APP_STORE
             .sheet(isPresented: $viewModel.updater.showingUpdateSheet) {
                 MobileUpdateSheet(updater: viewModel.updater)
             }
@@ -125,6 +126,7 @@ struct MobileMainView: View {
                     showGlobalSettingsSheet = false
                 }
             }
+            #endif
         }
         .ignoresSafeArea(isImmersiveFromState ? .all : [])
     }
@@ -399,7 +401,7 @@ struct HostsHomeView: View {
         .onDisappear {
             copyResetTask?.cancel()
         }
-        .onChange(of: viewModel.phase) { newPhase in
+        .onChange(of: viewModel.phase) { _, newPhase in
             switch newPhase {
             case .error:
                 if viewModel.lastConnectWasAuthRejected, let host = pendingReauthHost {
@@ -477,11 +479,14 @@ struct HostsHomeView: View {
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
                             .foregroundStyle(OpenUUTheme.textMuted)
                             .lineLimit(1)
+                        #if !OPENUU_APP_STORE
                         if MobileAppVersion.isBeta {
                             MobileBetaVersionTag(compact: true)
                         }
+                        #endif
                     }
 
+                    #if !OPENUU_APP_STORE
                     if viewModel.updater.hasAvailableUpdate, let rel = viewModel.updater.releaseInfo {
                         Button {
                             viewModel.updater.showingUpdateSheet = true
@@ -493,6 +498,7 @@ struct HostsHomeView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    #endif
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -370,6 +370,7 @@ struct NetworkAndLogsView: View {
     // Connect and diagnostic actions also save their WAN configuration. Keep the
     // opt-in out of those requests until the user explicitly saves this page.
     @State private var directInterfaceDraft: Bool?
+    @State private var crossSubnetLanDraft: Bool?
 
     static let githubRepoURL = "https://github.com/onekb/OpenUU"
     static var selfHostAIPrompt: String {
@@ -428,6 +429,18 @@ struct NetworkAndLogsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.leading, 20)
                     }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Toggle(L10n.t("net.cross_subnet_lan"), isOn: Binding(
+                            get: { crossSubnetLanDraft ?? state.wanAllowCrossSubnetLan },
+                            set: { crossSubnetLanDraft = $0 }
+                        ))
+                        .toggleStyle(.checkbox)
+                        Text(L10n.t("net.cross_subnet_lan_hint"))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 20)
+                    }
                     HStack(spacing: 16) {
                         Toggle(L10n.t("net.public_fallback"), isOn: $state.wanEnablePublicFallback)
                             .toggleStyle(.checkbox)
@@ -442,12 +455,17 @@ struct NetworkAndLogsView: View {
                             state.wanAllowInsecureTLS = false
                             if state.saveWanSettings() {
                                 directInterfaceDraft = nil
+                                crossSubnetLanDraft = nil
                             }
                         }
                         .controlSize(.small)
                         Button(L10n.t("net.save_btn")) {
-                            if state.saveWanSettings(allowDirectInterface: directInterfaceDraft) {
+                            if state.saveWanSettings(
+                                allowDirectInterface: directInterfaceDraft,
+                                allowCrossSubnetLan: crossSubnetLanDraft
+                            ) {
                                 directInterfaceDraft = nil
+                                crossSubnetLanDraft = nil
                             }
                         }
                         .buttonStyle(.borderedProminent)

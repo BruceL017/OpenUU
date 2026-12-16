@@ -27,6 +27,7 @@
 		302F454C239F5B53D15F1CA3 /* OpenUUMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7242DC233F15C1F99FCCD36 /* OpenUUMobileApp.swift */; };
 		7CBEB91EF2B5DB3AE36B66D5 /* RemoteWorkspaceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B8A48CA86D293EFCB2858AC /* RemoteWorkspaceViews.swift */; };
 		7FD8A490824D6C5B1C23F3AB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 034EB524EA946A4000C74EBD /* Assets.xcassets */; };
+		224B442122445EEE2F528134 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 4E091FA4196040E9D7B262F1 /* PrivacyInfo.xcprivacy */; };
 		D8C0D0166AEDEEDC8CA9F6C9 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 9A2E05E0B25A1F43C7BE4911 /* InfoPlist.strings */; };
 		93FFAFE6BD46DA8C2AC3313D /* OpenUUCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 87255DAF551D5502C9B88220 /* OpenUUCore.xcframework */; };
 		B56F5DE331671B0BB7E2A0AC /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 603CCFC9A8F02DF2CAAE1D29 /* AVFoundation.framework */; };
@@ -41,6 +42,7 @@
 		6EE34F4F2B9658E4933CAA3A /* OpenUUMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenUUMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		334A3870CF146450CFF51650 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		034EB524EA946A4000C74EBD /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Resources/Assets.xcassets; sourceTree = "<group>"; };
+		4E091FA4196040E9D7B262F1 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = Resources/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		04FD9585E363E61DECDADFE6 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "en"; path = "Resources/en.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		1A8AFD8B0E175AA7783D772E /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "Resources/zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		1ABCB261C1A9D00733A9BC8A /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "Resources/zh-Hant.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
@@ -138,6 +140,7 @@
 			isa = PBXGroup;
 			children = (
 				034EB524EA946A4000C74EBD /* Assets.xcassets */,
+				4E091FA4196040E9D7B262F1 /* PrivacyInfo.xcprivacy */,
 				9A2E05E0B25A1F43C7BE4911 /* InfoPlist.strings */,
 			);
 			name = Resources;
@@ -228,6 +231,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				7FD8A490824D6C5B1C23F3AB /* Assets.xcassets in Resources */,
+				224B442122445EEE2F528134 /* PrivacyInfo.xcprivacy in Resources */,
 				D8C0D0166AEDEEDC8CA9F6C9 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -295,7 +299,7 @@
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				SDKROOT = iphoneos;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
 				SWIFT_VERSION = 6.0;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_TESTABILITY = YES;
@@ -318,7 +322,7 @@
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				SDKROOT = iphoneos;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
 				SWIFT_VERSION = 6.0;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -333,7 +337,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1201;
+				CURRENT_PROJECT_VERSION = 1203;
 				ENABLE_PREVIEWS = YES;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
@@ -346,15 +350,24 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.12.1;
+				MARKETING_VERSION = 0.12.3;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lc++",
 					"-lresolv",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = ren.onekb.openuu;
+				OPENUU_STORE_BUNDLE_ID = ren.1kb.openuu;
+				OPENUU_ID_archive = "$(OPENUU_STORE_BUNDLE_ID)";
+				OPENUU_ID_install = "$(OPENUU_STORE_BUNDLE_ID)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OPENUU_ID_$(ACTION):default=ren.onekb.openuu)";
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]" = "$(OPENUU_STORE_BUNDLE_ID)";
 				PRODUCT_NAME = OpenUUMobile;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = YES;
+				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = OpenUUCatalyst.entitlements;
+				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
+				"SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=macosx*]" = "$(inherited) OPENUU_APP_STORE";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -366,7 +379,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1201;
+				CURRENT_PROJECT_VERSION = 1203;
 				ENABLE_PREVIEWS = YES;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
@@ -379,18 +392,30 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.12.1;
+				MARKETING_VERSION = 0.12.3;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lc++",
 					"-lresolv",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = ren.onekb.openuu;
+				OPENUU_STORE_BUNDLE_ID = ren.1kb.openuu;
+				OPENUU_ID_archive = "$(OPENUU_STORE_BUNDLE_ID)";
+				OPENUU_ID_install = "$(OPENUU_STORE_BUNDLE_ID)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OPENUU_ID_$(ACTION):default=ren.onekb.openuu)";
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]" = "$(OPENUU_STORE_BUNDLE_ID)";
 				PRODUCT_NAME = OpenUUMobile;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = YES;
+				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = OpenUUCatalyst.entitlements;
+				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
+				"SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=macosx*]" = "$(inherited) OPENUU_APP_STORE";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+				OPENUU_FLAGS_archive = OPENUU_APP_STORE;
+				OPENUU_FLAGS_install = OPENUU_APP_STORE;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(OPENUU_FLAGS_$(ACTION))";
 			};
 			name = Release;
 		};

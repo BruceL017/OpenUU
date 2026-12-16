@@ -23,8 +23,9 @@ struct WanConfigModel: Codable, Equatable, Sendable {
     var relay_auth_token: String?
     var enable_public_fallback: Bool
     var allow_insecure_tls: Bool
-    // Older core snapshots omit this opt-in.
+    // Older core snapshots omit these opt-ins.
     var allow_direct_interface: Bool?
+    var allow_cross_subnet_lan: Bool?
 }
 
 struct TrustedPeerModel: Codable, Identifiable, Hashable, Sendable {

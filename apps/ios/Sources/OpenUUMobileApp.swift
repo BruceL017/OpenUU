@@ -1,6 +1,18 @@
 import SwiftUI
 import UIKit
 
+#if OPENUU_APP_STORE
+// Store builds omit MobileAppUpdater.swift and display the archived app version.
+enum MobileAppVersion {
+    static var display: String {
+        guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
+            return "OpenUU"
+        }
+        return "v\(version)"
+    }
+}
+#endif
+
 final class OpenUUAppDelegate: NSObject, UIApplicationDelegate {
     @MainActor
     static var forcedOrientationMask: UIInterfaceOrientationMask?

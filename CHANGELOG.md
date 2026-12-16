@@ -4,6 +4,32 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.3-exp.1] - 2026-12-15
+
+### English
+
+OpenUU v0.12.3-exp.1 is an opt-in Beta. The stable channel remains on v0.12.1.
+
+- **Mobile zoomed pointer & touch alignment ([#25](https://github.com/onekb/OpenUU/issues/25)).** Fixed cursor and click hit-point drift after pinch-zooming the remote canvas on mobile controllers:
+  - **iOS / iPadOS** replaces the scaled bitmap cursor with a screen-space vector `MacCursorOverlayView` anchored strictly at its tip/hotspot (`1.0x`–`5.0x` zoom without cursor distortion or hotspot shift).
+  - **Android** unifies the main remote video onto a GPU `TextureView` inside the same Compose `graphicsLayer` RenderNode matrix as floating popovers and the cursor overlay (eliminating `SurfaceView` hole-punching offset under zoom/pan), scales trackpad cursor sensitivity by `zoom * fillScale`, and locks active popover drag targets from `MOUSE_DOWN` through `MOUSE_UP`.
+  - **HarmonyOS** aligns zoomed canvas touch, cursor hotspot, and popover hit-testing coordinates across pinch-zoom and pan states.
+- **Opt-in cross-subnet private IP direct probing ([#42](https://github.com/onekb/OpenUU/issues/42)).** Added **Allow cross-subnet private IP direct probing (multi-VLAN / Site-to-Site VPN)** under **Network & Logs / WAN Settings** on macOS, Windows, Linux, iOS, Android, and HarmonyOS (off by default). When enabled, device-code connections and Link Diagnostics concurrently race SHA-256 certificate-pinned QUIC probes against cross-subnet RFC1918 private IPs (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) on `lan_quic_port`—enabling direct low-latency connections over enterprise multi-VLANs, large subnets, and router-level ZeroTier / EasyTier / WireGuard Site-to-Site VPNs while applying the safe WAN 1200-byte MTU transport profile (`P2P Direct`).
+- **Store controller build targets.** Added `./scripts/build-android.sh --play` (Google Play controller-only AAB/APK profile targeting Android 16) and `./scripts/build-ios.sh --store-archives` (App Store archives for iOS, iPadOS, and Mac Catalyst).
+- **Installation.** End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages and plugins are unsigned. Android uses build 1203. iOS and HarmonyOS packages require signing. Verify downloads with `SHA256SUMS.txt`.
+
+### 简体中文
+
+OpenUU v0.12.3-exp.1 为自愿试用的 Beta 版，稳定通道仍为 v0.12.1。
+
+- **修复移动端画面放大后的鼠标指针与点击落点偏移（[#25](https://github.com/onekb/OpenUU/issues/25)）。** 修复了手机与平板双指放大远程画面后光标指示位置与实际点击位置不一致的问题：
+  - **iOS / iPadOS** 改为在屏幕空间绘制独立矢量光标 `MacCursorOverlayView`，严格锚定箭头尖端/热点坐标，在 `1.0x`–`5.0x` 任意缩放倍率下光标不放大变形、落点 1:1 精准对齐；
+  - **Android** 将主画面渲染统一为与悬浮菜单及光标层共享同一 Compose `graphicsLayer` 变换矩阵的 GPU `TextureView`（消除 `SurfaceView` 独立合成层在缩放平移时的偏移），按 `zoom * fillScale` 联动校准触控板移动灵敏度，并在按下至抬起期间锁定右键菜单/弹窗拖拽目标；
+  - **HarmonyOS** 同步对齐缩放平移状态下的触控落点、光标热点与悬浮弹窗命中换算。
+- **新增跨子网私网直连探测开关（[#42](https://github.com/onekb/OpenUU/issues/42)）。** 在 macOS、Windows、Linux、iOS、Android 与 HarmonyOS 的网络设置中新增「允许跨子网私网直连探测（多 VLAN / Site-to-Site 组网）」（**默认关闭**）。开启后，使用设备码建连与链路检测时会并发向对端其他 RFC1918 私网地址（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）的 `lan_quic_port` 发起 64 位 SHA-256 TLS 证书指纹强钉扎的 QUIC 直连竞速，适用于企业多 VLAN、大子网及 OpenWrt 旁路由 ZeroTier / EasyTier / WireGuard 异地组网，并自动采用兼容隧道开销的 1200 安全 MTU 与自适应拥塞控制（定级为「P2P 直连」）。
+- **应用商店控制端构建支持。** 新增 `./scripts/build-android.sh --play`（面向 Google Play 的纯控制端构建）与 `./scripts/build-ios.sh --store-archives`（iOS、iPadOS 与 Mac Catalyst App Store 归档构建）。
+- **安装提示。** 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 安装包和插件未签名。Android 构建号为 1203。iOS 和鸿蒙包需自行签名。请用 `SHA256SUMS.txt` 校验下载文件。
+
 ## [v0.12.1] - 2026-12-15
 
 ### English

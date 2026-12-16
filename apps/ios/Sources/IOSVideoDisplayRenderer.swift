@@ -5,6 +5,7 @@ import UIKit
 
 /// Real-time hardware decode telemetry displayed in the Debug HUD overlay.
 struct VideoStreamTelemetry: Sendable, Equatable {
+    let windowID: UInt32
     let codecName: String
     let fps: Int
     let bitrateMbps: Double
@@ -17,6 +18,7 @@ struct VideoStreamTelemetry: Sendable, Equatable {
     let isLastKeyframe: Bool
 
     static let empty = VideoStreamTelemetry(
+        windowID: 0,
         codecName: "—",
         fps: 0,
         bitrateMbps: 0,
@@ -62,6 +64,11 @@ final class IOSVideoDisplayRenderer: @unchecked Sendable {
     private var statsDecodeMsSum: Double = 0
     private var lastPublishedFPS: Int = 0
     private var lastPublishedBitrateMbps: Double = 0
+    private var lastPublishedWindowID: UInt32 = 0
+    private var lastPublishedEncodedWidth: Int = 0
+    private var lastPublishedEncodedHeight: Int = 0
+    private var lastPublishedNominalWidth: Int = 0
+    private var lastPublishedNominalHeight: Int = 0
     private var lastKeyframeRequestAt: CFAbsoluteTime = 0
 
     var onTelemetryUpdated: (@Sendable (VideoStreamTelemetry) -> Void)?
@@ -70,7 +77,7 @@ final class IOSVideoDisplayRenderer: @unchecked Sendable {
 
     @MainActor
     init() {
-        displayLayer.videoGravity = .resizeAspect
+        displayLayer.videoGravity = .resize
         displayLayer.backgroundColor = UIColor.clear.cgColor
         displayLayer.minificationFilter = .trilinear
         displayLayer.magnificationFilter = .linear
@@ -103,11 +110,9 @@ final class IOSVideoDisplayRenderer: @unchecked Sendable {
 
     @MainActor
     func configureOnMainActor(videoFitMode: VideoFitMode = .fit, isPopover: Bool = false) {
-        if isPopover {
-            displayLayer.videoGravity = .resize
-        } else {
-            displayLayer.videoGravity = (videoFitMode == .fill) ? .resizeAspectFill : .resizeAspect
-        }
+        // `videoHostView` is already aspect-fitted / aspect-filled to the stream's frame-locked logical dimensions;
+        // `.resize` maps decoded pixels 1:1 across `videoHostView.bounds` with zero hidden internal letterbox bars.
+        displayLayer.videoGravity = .resize
         displayLayer.backgroundColor = UIColor.clear.cgColor
         nonisolated(unsafe) let renderer = displayLayer.sampleBufferRenderer
         if let tb = controlTimebase {
@@ -128,7 +133,7 @@ final class IOSVideoDisplayRenderer: @unchecked Sendable {
 
     @MainActor
     func setVideoFitMode(_ mode: VideoFitMode) {
-        displayLayer.videoGravity = (mode == .fill) ? .resizeAspectFill : .resizeAspect
+        displayLayer.videoGravity = .resize
     }
 
     func setWanJitterMode(_ enabled: Bool) {
@@ -222,6 +227,11 @@ final class IOSVideoDisplayRenderer: @unchecked Sendable {
             self.statsDecodeMsSum = 0
             self.lastPublishedFPS = 0
             self.lastPublishedBitrateMbps = 0
+            self.lastPublishedWindowID = 0
+            self.lastPublishedEncodedWidth = 0
+            self.lastPublishedEncodedHeight = 0
+            self.lastPublishedNominalWidth = 0
+            self.lastPublishedNominalHeight = 0
             if resetDecodedCounter {
                 self.decodedFramesTotal = 0
             }
@@ -453,8 +463,18 @@ final class IOSVideoDisplayRenderer: @unchecked Sendable {
         statsDecodeMsSum += decodeMs
 
         let elapsed = now - statsWindowStartAt
+        let dims = CMVideoFormatDescriptionGetDimensions(formatDesc)
+        let encW = dims.width > 0 ? Int(dims.width) : Int(packet.width)
+        let encH = dims.height > 0 ? Int(dims.height) : Int(packet.height)
+        let nomW = Int(packet.width)
+        let nomH = Int(packet.height)
+        let dimsChanged = packet.windowID != lastPublishedWindowID
+            || encW != lastPublishedEncodedWidth
+            || encH != lastPublishedEncodedHeight
+            || nomW != lastPublishedNominalWidth
+            || nomH != lastPublishedNominalHeight
         let isMilestone = (decodedFramesTotal == 1 || decodedFramesTotal == 5)
-        guard elapsed >= 0.45 || isMilestone else { return }
+        guard elapsed >= 0.45 || isMilestone || dimsChanged else { return }
 
         let safeElapsed = max(elapsed, 0.016)
         let fps: Int
@@ -472,18 +492,21 @@ final class IOSVideoDisplayRenderer: @unchecked Sendable {
         }
 
         let avgDecodeMs = statsFramesInWindow > 0 ? (statsDecodeMsSum / Double(statsFramesInWindow)) : decodeMs
-        let dims = CMVideoFormatDescriptionGetDimensions(formatDesc)
-        let encW = dims.width > 0 ? Int(dims.width) : Int(packet.width)
-        let encH = dims.height > 0 ? Int(dims.height) : Int(packet.height)
+        lastPublishedWindowID = packet.windowID
+        lastPublishedEncodedWidth = encW
+        lastPublishedEncodedHeight = encH
+        lastPublishedNominalWidth = nomW
+        lastPublishedNominalHeight = nomH
 
         let snapshot = VideoStreamTelemetry(
+            windowID: packet.windowID,
             codecName: packet.codec == 2 ? "HEVC" : "H.264",
             fps: fps,
             bitrateMbps: bitrateMbps,
             encodedWidth: encW,
             encodedHeight: encH,
-            nominalWidth: Int(packet.width),
-            nominalHeight: Int(packet.height),
+            nominalWidth: nomW,
+            nominalHeight: nomH,
             decodedFrames: decodedFramesTotal,
             avgDecodeMs: avgDecodeMs,
             isLastKeyframe: (packet.flags & 0x01) != 0

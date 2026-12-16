@@ -533,6 +533,7 @@ public partial class MainWindow : Window
                 WanFallbackCheck.IsChecked = _state.WanEnablePublicFallback;
                 WanInsecureCheck.IsChecked = _state.WanAllowInsecureTls;
                 WanDirectInterfaceCheck.IsChecked = _state.WanAllowDirectInterface;
+                WanCrossSubnetCheck.IsChecked = _state.WanAllowCrossSubnetLan;
             }
         }
         finally
@@ -2315,7 +2316,8 @@ public partial class MainWindow : Window
         // Switching servers must not change the user's saved routing consent.
         _wanFormDirty = !_state.SaveWanSettings(new WanConfigModel
         {
-            AllowDirectInterface = _state.WanAllowDirectInterface
+            AllowDirectInterface = _state.WanAllowDirectInterface,
+            AllowCrossSubnetLan = _state.WanAllowCrossSubnetLan
         });
         SyncAllFromState();
     }
@@ -2329,7 +2331,8 @@ public partial class MainWindow : Window
             RelayAuthToken = WanTokenBox.Text.Trim(),
             EnablePublicFallback = WanFallbackCheck.IsChecked == true,
             AllowInsecureTls = WanInsecureCheck.IsChecked == true,
-            AllowDirectInterface = WanDirectInterfaceCheck.IsChecked == true
+            AllowDirectInterface = WanDirectInterfaceCheck.IsChecked == true,
+            AllowCrossSubnetLan = WanCrossSubnetCheck.IsChecked == true
         });
         SyncAllFromState();
     }

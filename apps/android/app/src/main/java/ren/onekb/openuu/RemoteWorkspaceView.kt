@@ -10,8 +10,6 @@ import android.text.TextWatcher
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.Surface
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import android.view.TextureView
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
@@ -464,7 +462,7 @@ fun RemoteWorkspaceView(
             .imePadding()
     ) {
         // Keep RemoteVideoCanvas in the exact same Column slot across orientation/fullscreen changes
-        // so SurfaceView & hardware MediaCodec never re-initialize on rotation!
+        // so TextureView & hardware MediaCodec never re-initialize on rotation!
         Column(modifier = Modifier.fillMaxSize()) {
             if (dockTabStrip) {
                 if (isWideWorkspaceBar) {
@@ -3245,26 +3243,49 @@ private fun RemoteVideoCanvas(
             }
         }
 
+        var activePointerPopoverId by remember(activeWindowId) { mutableStateOf(0) }
+
         fun dispatchMouseEvent(n: Offset, eventType: Int, button: Int, clickCount: Int) {
-            if (eventType == MOUSE_MOVE || eventType == MOUSE_DOWN) {
-                val hit = currentPlacedPopovers.asReversed().firstOrNull { p ->
+            val popovers = currentPlacedPopovers
+            val hit: PlacedPopoverVisual? = when (eventType) {
+                MOUSE_DOWN -> {
+                    val found = popovers.asReversed().firstOrNull { p ->
+                        n.x >= p.normLeft && n.x <= p.normRight && n.y >= p.normTop && n.y <= p.normBottom
+                    }
+                    activePointerPopoverId = found?.item?.windowId ?: 0
+                    found
+                }
+                MOUSE_DRAG, MOUSE_UP -> {
+                    val lockedId = activePointerPopoverId
+                    if (eventType == MOUSE_UP) {
+                        activePointerPopoverId = 0
+                    }
+                    if (lockedId != 0) {
+                        popovers.firstOrNull { it.item.windowId == lockedId }
+                    } else {
+                        popovers.asReversed().firstOrNull { p ->
+                            n.x >= p.normLeft && n.x <= p.normRight && n.y >= p.normTop && n.y <= p.normBottom
+                        }
+                    }
+                }
+                else -> popovers.asReversed().firstOrNull { p ->
                     n.x >= p.normLeft && n.x <= p.normRight && n.y >= p.normTop && n.y <= p.normBottom
                 }
-                if (hit != null) {
-                    val lx = ((n.x - hit.normLeft) / (hit.normRight - hit.normLeft).coerceAtLeast(0.0001f)) * hit.item.width
-                    val ly = ((n.y - hit.normTop) / (hit.normBottom - hit.normTop).coerceAtLeast(0.0001f)) * hit.item.height
-                    viewModel.sendPopoverMouseDirect(
-                        popoverWindowId = hit.item.windowId,
-                        lx = lx,
-                        ly = ly,
-                        effectiveRelX = hit.effRelX,
-                        effectiveRelY = hit.effRelY,
-                        eventType = eventType,
-                        button = button,
-                        clickCount = clickCount
-                    )
-                    return
-                }
+            }
+            if (hit != null) {
+                val lx = (((n.x - hit.normLeft) / (hit.normRight - hit.normLeft).coerceAtLeast(0.0001f)).coerceIn(0f, 1f)) * hit.item.width
+                val ly = (((n.y - hit.normTop) / (hit.normBottom - hit.normTop).coerceAtLeast(0.0001f)).coerceIn(0f, 1f)) * hit.item.height
+                viewModel.sendPopoverMouseDirect(
+                    popoverWindowId = hit.item.windowId,
+                    lx = lx,
+                    ly = ly,
+                    effectiveRelX = hit.effRelX,
+                    effectiveRelY = hit.effRelY,
+                    eventType = eventType,
+                    button = button,
+                    clickCount = clickCount
+                )
+                return
             }
             viewModel.sendMouseNormalized(n.x, n.y, eventType, button, clickCount)
         }
@@ -3393,7 +3414,10 @@ private fun RemoteVideoCanvas(
         val fittedWDp = with(density) { fittedW.toDp() }
         val fittedHDp = with(density) { fittedH.toDp() }
 
-        // Main SurfaceView + Floating kind == 2 Right-Click Menu / Popover TextureView Overlays
+        // Main GPU TextureView + Floating kind == 2 Right-Click Menu / Popover TextureView Overlays.
+        // Rendering the main video via TextureView (rather than a window-hole-punching SurfaceView) keeps the
+        // decoded frame inside the exact same Compose graphicsLayer RenderNode matrix as popovers and MacCursorOverlay
+        // across all zoom/pan levels with zero SurfaceFlinger offset.
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -3408,20 +3432,34 @@ private fun RemoteVideoCanvas(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    SurfaceView(ctx).apply {
-                        holder.addCallback(object : SurfaceHolder.Callback {
-                            override fun surfaceCreated(holder: SurfaceHolder) = viewModel.attachVideoSurface(holder.surface)
-                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
-                                viewModel.attachVideoSurface(holder.surface)
-                            override fun surfaceDestroyed(holder: SurfaceHolder) = viewModel.attachVideoSurface(null)
-                        })
+                    TextureView(ctx).apply {
+                        isOpaque = true
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            private var boundSurface: Surface? = null
+
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                boundSurface?.release()
+                                val s = Surface(st)
+                                boundSurface = s
+                                viewModel.attachVideoSurface(s)
+                            }
+
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                viewModel.attachVideoSurface(null)
+                                boundSurface?.release()
+                                boundSurface = null
+                                return true
+                            }
+
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                        }
                     }
                 }
             )
 
             // Floating Popover / Context Menu GPU TextureView overlays (kind == 2).
-            // Using TextureView instead of a nested SurfaceView renders directly inside the Compose UI layer
-            // above the main SurfaceView (zero SurfaceFlinger Z-order punch-through holes!) and scales/pans cleanly.
             for (placed in placedPopovers) {
                 val pop = placed.item
                 val isPopReady = pop.windowId in popoverReadyIds
@@ -3831,7 +3869,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
 
     fun trackpadNextCursor(delta: Offset): Offset {
         val rect = getBaseRect()
-        val sens = 1.35f / (1f + (getZoom() - 1f).coerceAtLeast(0f) * 0.45f)
+        val sens = 1.35f / (getZoom() * getFillScale()).coerceAtLeast(1f)
         val cur = getCursor()
         return Offset(
             (cur.x + (delta.x * sens) / rect.width.coerceAtLeast(1f)).coerceIn(0f, 1f),
@@ -4261,10 +4299,22 @@ private fun MacCursorOverlay(
                 drawLine(Color.Black, Offset(x - s, y + h / 2f), Offset(x + s, y + h / 2f), strokeWidth = 2f)
             }
             "pointing_hand", "hand", "pointer" -> {
-                val r = 5.5.dp.toPx()
-                drawCircle(Color.White.copy(alpha = 0.3f), radius = r * 1.9f, center = Offset(x, y))
-                drawCircle(Color.White, radius = r, center = Offset(x, y))
-                drawCircle(WsOnline, radius = r * 0.6f, center = Offset(x, y))
+                val s = 17.5.dp.toPx()
+                val path = Path().apply {
+                    moveTo(x, y)
+                    lineTo(x, y + s)
+                    lineTo(x + s * 0.32f, y + s * 0.72f)
+                    lineTo(x + s * 0.56f, y + s * 1.08f)
+                    lineTo(x + s * 0.74f, y + s * 0.96f)
+                    lineTo(x + s * 0.50f, y + s * 0.62f)
+                    lineTo(x + s * 0.85f, y + s * 0.58f)
+                    close()
+                }
+                drawPath(path, Color.Black)
+                drawPath(path, Color.White, style = Stroke(width = 2.2f, join = StrokeJoin.Round))
+                val dotR = 2.6.dp.toPx()
+                drawCircle(Color.White, radius = dotR + 1.dp.toPx(), center = Offset(x, y))
+                drawCircle(WsOnline, radius = dotR, center = Offset(x, y))
             }
             else -> {
                 val s = 18.dp.toPx()

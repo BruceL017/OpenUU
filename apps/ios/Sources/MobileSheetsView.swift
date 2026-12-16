@@ -208,6 +208,7 @@ struct SettingsLogsSheet: View {
     @State private var relayToken = ""
     @State private var enablePublicFallback = true
     @State private var allowInsecureTLS = false
+    @State private var allowCrossSubnetLan = false
     @State private var wanSaveMessage: String?
     @State private var copiedDeployPrompt = false
 
@@ -223,6 +224,27 @@ struct SettingsLogsSheet: View {
                     Picker(L10n.t("lang.picker_label"), selection: $lang.selection) {
                         ForEach(AppLanguage.allCases) { option in
                             Text(option.displayName).tag(option)
+                        }
+                    }
+                }
+                .listRowBackground(OpenUUTheme.surface)
+
+                Section("OpenUU") {
+                    LabeledContent(L10n.t("settings.current_ver")) {
+                        HStack(spacing: 6) {
+                            Text(MobileAppVersion.display)
+                                .font(.system(.subheadline, design: .monospaced))
+                                .foregroundStyle(OpenUUTheme.textSecondary)
+                            #if !OPENUU_APP_STORE
+                            if MobileAppVersion.isBeta {
+                                MobileBetaVersionTag()
+                            }
+                            #endif
+                        }
+                    }
+                    if let url = URL(string: "https://openuu.1kb.ren/privacy.html") {
+                        Link(destination: url) {
+                            Label(L10n.t("settings.privacy_policy"), systemImage: "hand.raised")
                         }
                     }
                 }
@@ -290,6 +312,8 @@ struct SettingsLogsSheet: View {
                         .autocorrectionDisabled()
                     Toggle(L10n.t("settings.public_fallback"), isOn: $enablePublicFallback)
                         .tint(OpenUUTheme.liveDot)
+                    Toggle(L10n.t("settings.cross_subnet_lan"), isOn: $allowCrossSubnetLan)
+                        .tint(OpenUUTheme.liveDot)
                     Toggle(L10n.t("settings.insecure_tls"), isOn: $allowInsecureTLS)
                         .tint(OpenUUTheme.liveDot)
 
@@ -300,7 +324,8 @@ struct SettingsLogsSheet: View {
                                 relay_url: relayURL.trimmingCharacters(in: .whitespacesAndNewlines),
                                 relay_auth_token: relayToken.trimmingCharacters(in: .whitespacesAndNewlines),
                                 enable_public_fallback: enablePublicFallback,
-                                allow_insecure_tls: allowInsecureTLS
+                                allow_insecure_tls: allowInsecureTLS,
+                                allow_cross_subnet_lan: allowCrossSubnetLan
                             )
                             viewModel.saveWanConfig(cfg)
                             wanSaveMessage = L10n.t("settings.saved")
@@ -445,17 +470,8 @@ struct SettingsLogsSheet: View {
                     .listRowBackground(OpenUUTheme.surface)
                 }
 
+                #if !OPENUU_APP_STORE
                 Section(L10n.t("settings.section_update")) {
-                    LabeledContent(L10n.t("settings.current_ver")) {
-                        HStack(spacing: 6) {
-                            Text(MobileAppVersion.display)
-                                .font(.system(.subheadline, design: .monospaced))
-                                .foregroundStyle(OpenUUTheme.textSecondary)
-                            if MobileAppVersion.isBeta {
-                                MobileBetaVersionTag()
-                            }
-                        }
-                    }
                     LabeledContent(L10n.t("settings.update_status"), value: viewModel.updater.statusSummary)
                     Picker(L10n.t("settings.update_policy"), selection: $viewModel.updater.policy) {
                         ForEach(MobileUpdatePolicy.allCases) { p in
@@ -490,6 +506,7 @@ struct SettingsLogsSheet: View {
                     }
                 }
                 .listRowBackground(OpenUUTheme.surface)
+                #endif
 
                 Section(L10n.t("settings.section_selfhost")) {
                     Button {
@@ -569,6 +586,7 @@ struct SettingsLogsSheet: View {
                 relayToken = cfg.relay_auth_token ?? ""
                 enablePublicFallback = cfg.enable_public_fallback
                 allowInsecureTLS = cfg.allow_insecure_tls
+                allowCrossSubnetLan = cfg.allow_cross_subnet_lan ?? false
             }
         }
     }

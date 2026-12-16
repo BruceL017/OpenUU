@@ -4,6 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val playBuild = providers.gradleProperty("openuuPlay").orNull?.toBooleanStrict() ?: false
 val openuuAbis: List<String> = (project.findProperty("openuuAbis") as? String)
     ?.split(",")
     ?.map { it.trim() }
@@ -12,15 +13,16 @@ val openuuAbis: List<String> = (project.findProperty("openuuAbis") as? String)
 
 android {
     namespace = "ren.onekb.openuu"
-    compileSdk = 35
+    compileSdk = if (playBuild) 36 else 35
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "ren.onekb.openuu"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 1201
-        versionName = "0.12.1"
+        targetSdk = if (playBuild) 36 else 35
+        buildConfigField("boolean", "OPENUU_PLAY", playBuild.toString())
+        versionCode = 1203
+        versionName = "0.12.3"
 
         ndk {
             abiFilters += openuuAbis
@@ -30,16 +32,23 @@ android {
             cmake {
                 cppFlags += listOf("-std=c++17", "-O2")
                 arguments += listOf("-DANDROID_STL=c++_shared")
+                arguments += if (playBuild) "-DOPENUU_PLAY=ON" else "-DOPENUU_PLAY=OFF"
             }
         }
     }
 
+    if (playBuild) {
+        sourceSets.getByName("release").manifest.srcFile("src/play/AndroidManifest.xml")
+        sourceSets.getByName("debug").manifest.srcFile("src/play/AndroidManifest.xml")
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = playBuild
+            isShrinkResources = playBuild
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
+                if (playBuild) "src/play/proguard-rules.pro" else "proguard-rules.pro"
             )
         }
         debug {

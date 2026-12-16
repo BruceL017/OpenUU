@@ -259,7 +259,9 @@ impl SessionBackend {
         match self {
             Self::Quinn(c) => {
                 let addr = c.remote_address();
-                let mode = if is_lan_or_private_ip(addr.ip()) {
+                let physical_lan =
+                    is_lan_or_private_ip(addr.ip()) && is_verified_physical_lan_peer(addr.ip());
+                let mode = if physical_lan {
                     LinkMode::Lan
                 } else {
                     LinkMode::WanDirect
@@ -272,7 +274,7 @@ impl SessionBackend {
                 #[cfg(any(target_os = "macos", windows))]
                 let (mode, link_transport) =
                     crate::tailscale::path(addr.ip()).unwrap_or((mode, link_transport));
-                let physical_lan = mode == LinkMode::Lan && is_verified_physical_lan_peer(addr.ip());
+                let physical_lan = mode == LinkMode::Lan && physical_lan;
                 let rtt_ms = c.rtt().as_millis().min(9999) as u32;
                 LinkTelemetry {
                     link_transport,
@@ -1756,7 +1758,9 @@ pub(crate) async fn dial_quinn(
     let quic_client_cfg = QuicClientConfig::try_from(client_crypto)
         .map_err(|e| OpenUUError::Crypto(format!("quic client config failed: {e}")))?;
     let mut client_config = quinn::ClientConfig::new(Arc::new(quic_client_cfg));
-    let transport_cfg = if is_lan_or_private_ip(host_addr.ip()) {
+    let transport_cfg = if is_lan_or_private_ip(host_addr.ip())
+        && is_verified_physical_lan_peer(host_addr.ip())
+    {
         lan_transport_config()
     } else {
         wan_transport_config()

@@ -52,6 +52,7 @@ protoc-bin-vendored = "3"
 
 [features]
 embedded-tsnet = []
+google-play = []
 
 [[example]]
 name = "nat-peer"

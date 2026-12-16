@@ -625,6 +625,13 @@ public sealed class AppState : ObservableBase, IDisposable
         private set => SetField(ref _wanAllowDirectInterface, value);
     }
 
+    private bool _wanAllowCrossSubnetLan;
+    public bool WanAllowCrossSubnetLan
+    {
+        get => _wanAllowCrossSubnetLan;
+        private set => SetField(ref _wanAllowCrossSubnetLan, value);
+    }
+
     private string? _selectedSessionId;
     public string? SelectedSessionId
     {
@@ -1149,7 +1156,8 @@ public sealed class AppState : ObservableBase, IDisposable
         RelayAuthToken = WanRelayAuthToken.Trim(),
         EnablePublicFallback = WanEnablePublicFallback,
         AllowInsecureTls = WanAllowInsecureTls,
-        AllowDirectInterface = WanAllowDirectInterface
+        AllowDirectInterface = WanAllowDirectInterface,
+        AllowCrossSubnetLan = WanAllowCrossSubnetLan
     };
 
     public RemotePeerSession? GetSession(string deviceId)
@@ -1491,6 +1499,7 @@ public sealed class AppState : ObservableBase, IDisposable
         WanEnablePublicFallback = cfg.EnablePublicFallback;
         WanAllowInsecureTls = cfg.AllowInsecureTls;
         WanAllowDirectInterface = cfg.AllowDirectInterface;
+        WanAllowCrossSubnetLan = cfg.AllowCrossSubnetLan;
     }
 
     public void ProbeAllSavedDevicesNow()
@@ -1516,6 +1525,7 @@ public sealed class AppState : ObservableBase, IDisposable
     public bool SaveWanSettings(WanConfigModel cfg)
     {
         bool directChanged = cfg.AllowDirectInterface != WanAllowDirectInterface;
+        bool serverChanged = !cfg.HasSameServerSettings(CurrentWanConfigModel());
         if (!HostBridge.SetWanConfig(cfg))
         {
             StatusLog = L10n.T("state.wan_save_failed");
@@ -1533,7 +1543,7 @@ public sealed class AppState : ObservableBase, IDisposable
         RefreshIdentitySnapshot(syncWanFields: !IsServiceModeActive);
         ProbeAllSavedDevicesNow();
         StatusLog = L10n.T(directChanged ? "state.direct_interface_saved"
-            : IsHostRunning ? "state.wan_saved_restart" : "state.wan_saved");
+            : (IsHostRunning && serverChanged) ? "state.wan_saved_restart" : "state.wan_saved");
         return true;
     }
 

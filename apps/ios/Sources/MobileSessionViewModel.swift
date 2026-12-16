@@ -414,10 +414,12 @@ final class MobileSessionViewModel: ObservableObject {
 
     let bridge: OpenUUBridge
     let deviceBook: DeviceBookStore
+    #if !OPENUU_APP_STORE
     var updater = MobileAppUpdater()
+    #endif
     let videoRenderer = IOSVideoDisplayRenderer()
     let audioPlayer = IOSAudioStreamPlayer()
-    private var updaterCancellables: Set<AnyCancellable> = []
+    private var observationCancellables: Set<AnyCancellable> = []
 
     private let activeWindowIDBox = LockedValue<UInt32>(0)
     private let popoverRenderersBox = LockedValue<[UInt32: IOSVideoDisplayRenderer]>([:])
@@ -490,6 +492,7 @@ final class MobileSessionViewModel: ObservableObject {
         startDiscoveryPolling()
         appendLog(L10n.f("vm.core_ready", finalDeviceName, MobileAppVersion.display))
 
+        #if !OPENUU_APP_STORE
         updater.coordURLProvider = { [weak self] in
             self?.wanConfig.coord_url ?? OpenUUConstants.defaultCoordURL
         }
@@ -498,10 +501,11 @@ final class MobileSessionViewModel: ObservableObject {
         }
         updater.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
-        }.store(in: &updaterCancellables)
+        }.store(in: &observationCancellables)
+        #endif
         AppLanguageManager.shared.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
-        }.store(in: &updaterCancellables)
+        }.store(in: &observationCancellables)
         NotificationCenter.default.addObserver(
             forName: .openuuLanguageDidChange,
             object: nil,
@@ -511,7 +515,9 @@ final class MobileSessionViewModel: ObservableObject {
                 self?.refreshLocalizedLinkBadge()
             }
         }
+        #if !OPENUU_APP_STORE
         updater.startScheduledChecks()
+        #endif
 
         checkAndStartE2EIfConfigured()
     }
@@ -609,6 +615,7 @@ final class MobileSessionViewModel: ObservableObject {
         videoRenderer.onTelemetryUpdated = { [weak self] telemetry in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                guard telemetry.windowID == 0 || telemetry.windowID == self.activeWindowIDBox.value else { return }
                 self.videoTelemetry = telemetry
                 self.handleDecodedFramesProgress(telemetry)
             }
@@ -1295,6 +1302,19 @@ final class MobileSessionViewModel: ObservableObject {
 
     func currentLogicalSize() -> CGSize {
         let winID = activeWindowIDBox.value
+        // Prefer frame-locked logical dimensions (`reportedWidth / 2`) from the currently decoded VideoFrame
+        // header so asynchronous topology updates or in-place mobile window fitting never desync pointer coordinates.
+        if winID != 0 && (videoTelemetry.windowID == winID || videoTelemetry.windowID == 0),
+           videoTelemetry.decodedFrames > 0 {
+            let nomW = videoTelemetry.nominalWidth > 0 ? videoTelemetry.nominalWidth : videoTelemetry.encodedWidth
+            let nomH = videoTelemetry.nominalHeight > 0 ? videoTelemetry.nominalHeight : videoTelemetry.encodedHeight
+            if nomW > 0 && nomH > 0 {
+                return CGSize(
+                    width: CGFloat(nomW) / 2.0,
+                    height: CGFloat(nomH) / 2.0
+                )
+            }
+        }
         if let topo = remoteWindows.first(where: { $0.window_id == winID }),
            topo.width > 0, topo.height > 0 {
             return CGSize(width: CGFloat(topo.width), height: CGFloat(topo.height))

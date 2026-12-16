@@ -10,6 +10,8 @@ export class WanConfigModel {
   relay_auth_token: string = 'openuu-public-relay-fair-use';
   enable_public_fallback: boolean = true;
   allow_insecure_tls: boolean = false;
+  allow_direct_interface: boolean = false;
+  allow_cross_subnet_lan: boolean = false;
 }
 
 export class TrustedPeerModel {

@@ -640,6 +640,7 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendHostScreenPowerReq(
     return openuu_send_host_screen_power_req(entry->rt, screen_off == JNI_TRUE);
 }
 
+#ifndef OPENUU_PLAY
 extern "C" JNIEXPORT jint JNICALL
 Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendHostScreenPowerState(
     JNIEnv *env,
@@ -663,6 +664,8 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendHostScreenPowerState(
         hint.c_str()
     );
 }
+
+#endif
 
 extern "C" JNIEXPORT jint JNICALL
 Java_ren_onekb_openuu_OpenUUNativeBridge_nativeStartRemoteSession(
@@ -948,6 +951,7 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendFileBlob(
     return rc;
 }
 
+#ifndef OPENUU_PLAY
 extern "C" JNIEXPORT jstring JNICALL
 Java_ren_onekb_openuu_OpenUUNativeBridge_nativeGenerateAccessCode(
     JNIEnv *env,
@@ -1183,3 +1187,4 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeAdbExecShellJson(
     openuu_free_string(raw);
     return out;
 }
+#endif // OPENUU_PLAY

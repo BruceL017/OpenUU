@@ -163,6 +163,9 @@ public sealed class WanConfigModel : IEquatable<WanConfigModel>
     [JsonPropertyName("allow_direct_interface")]
     public bool AllowDirectInterface { get; set; }
 
+    [JsonPropertyName("allow_cross_subnet_lan")]
+    public bool AllowCrossSubnetLan { get; set; }
+
     internal bool HasSameServerSettings(WanConfigModel? other)
     {
         if (other is null) return false;
@@ -174,11 +177,14 @@ public sealed class WanConfigModel : IEquatable<WanConfigModel>
     }
 
     public bool Equals(WanConfigModel? other) =>
-        other != null && HasSameServerSettings(other) && AllowDirectInterface == other.AllowDirectInterface;
+        other != null &&
+        HasSameServerSettings(other) &&
+        AllowDirectInterface == other.AllowDirectInterface &&
+        AllowCrossSubnetLan == other.AllowCrossSubnetLan;
 
     public override bool Equals(object? obj) => Equals(obj as WanConfigModel);
     public override int GetHashCode() =>
-        HashCode.Combine(CoordUrl, RelayUrl, RelayAuthToken ?? "", EnablePublicFallback, AllowInsecureTls, AllowDirectInterface);
+        HashCode.Combine(CoordUrl, RelayUrl, RelayAuthToken ?? "", EnablePublicFallback, AllowInsecureTls, AllowDirectInterface, AllowCrossSubnetLan);
 }
 
 public sealed class TrustedPeerModel

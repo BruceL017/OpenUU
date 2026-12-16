@@ -356,12 +356,34 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 # Output: ./build/OpenUU-Android.apk (pass --all-abis for arm64-v8a + x86_64)
 ```
 
+**Google Play controller build**
+
+Install Android SDK 36 and configure the release keystore locally using `OPENUU_ANDROID_KEYSTORE`, `OPENUU_ANDROID_KEY_ALIAS`, `OPENUU_ANDROID_STORE_PASS` and, if different, `OPENUU_ANDROID_KEY_PASS`. Keep keys and passwords outside version control.
+
+```bash
+./scripts/build-android.sh --play
+# build/play-<version>/ contains the signed AAB, a local QA APK and R8 mapping.
+```
+
+The Play build targets Android 16 and includes arm64-v8a and x86_64. It uses OpenUU's own STUN service and sends local clipboard text on request. Hosting, wireless ADB, the accessibility service and the APK updater are excluded. Both builds use `ren.onekb.openuu`. They cannot be installed side by side. A compatible, higher-version Play update can replace the full APK and remove hosting. Older Android 8 installations signed with the legacy key may be unable to update across channels.
+
 **iOS / iPadOS Client**
 ```bash
 ./scripts/build-ios.sh
 # Output: ./build/OpenUUMobile-iOS.app and ./build/OpenUUMobile-Sim.app
 # Pass --sim-only to build only the Simulator app
 ```
+
+**App Store archives for iOS, iPadOS and Mac Catalyst**
+
+Use an Apple Silicon Mac with Xcode, a development signing identity for your team, and a registered bundle ID shared by both platforms. Install the iOS Rust targets first. The script adds both Mac Catalyst Rust targets.
+
+```bash
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+APPLE_TEAM_ID=YOUR_TEAM_ID APPLE_BUNDLE_ID=com.example.openuu ./scripts/build-ios.sh --store-archives
+```
+
+The official store builds share `ren.1kb.openuu`. Set `APPLE_BUNDLE_ID` to your own ID for a fork. The command produces two signed archives under `build/store-*` for distribution through Xcode Organizer. It does not upload them. Both are controllers with updates managed by the store. The sandboxed Mac Catalyst build supports Apple Silicon and Intel on macOS 14 or later. To host sessions, build the native desktop app with `./scripts/build-macos.sh`.
 
 **Web Client (WASM core)**
 ```bash

@@ -203,6 +203,39 @@ impl OpenUUTicket {
             .collect()
     }
 
+    /// Cross-subnet RFC1918 private IPv4 QUIC candidates (`lan_quic_port`) probed only when
+    /// `WanConfig::allow_cross_subnet_lan` is enabled (multi-VLAN intranet, `/16`–`/22` subnets,
+    /// or router-level Site-to-Site WireGuard / ZeroTier / EasyTier subnet routing).
+    /// Excludes addresses already covered by the same-`/24` physical LAN fast-path.
+    pub(crate) fn cross_subnet_private_quic_candidates(
+        &self,
+        local_lan_v4s: &[Ipv4Addr],
+    ) -> Vec<SocketAddr> {
+        if self.lan_quic_port == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for sa in &self.direct_addrs {
+            if let IpAddr::V4(v4) = sa.ip().to_canonical() {
+                if v4.is_private()
+                    && !is_unusable_direct_ip(IpAddr::V4(v4))
+                    && !local_lan_v4s
+                        .iter()
+                        .any(|mine| shares_ipv4_lan_subnet(*mine, v4))
+                {
+                    let cand = SocketAddr::new(IpAddr::V4(v4), self.lan_quic_port);
+                    if !out.contains(&cand) {
+                        out.push(cand);
+                        if out.len() >= 4 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn to_endpoint_addr(&self, extra_relays: &[RelayUrl]) -> Result<EndpointAddr> {
         let pk = PublicKey::from_str(&self.endpoint_id)
             .map_err(|e| OpenUUError::Wan(format!("invalid endpoint_id in ticket: {e}")))?;
@@ -1255,10 +1288,9 @@ async fn probe_reachable_relay_configs(
     if relays.is_empty() {
         return Vec::new();
     }
-    let Ok(client) = reqwest::Client::builder()
+    let Ok(client) = wan_http_builder(allow_insecure_tls)
         .timeout(Duration::from_millis(3500))
         .connect_timeout(Duration::from_millis(2500))
-        .danger_accept_invalid_certs(allow_insecure_tls)
         .build()
     else {
         return relays
@@ -1550,12 +1582,13 @@ pub fn inspect_iroh_connection(conn: &iroh::endpoint::Connection) -> LinkTelemet
             };
         }
         if let TransportAddr::Ip(sa) = p.remote_addr() {
-            let mode = if is_lan_or_private_ip(sa.ip()) {
+            let physical_lan =
+                is_lan_or_private_ip(sa.ip()) && is_verified_physical_lan_peer(sa.ip());
+            let mode = if physical_lan {
                 LinkMode::Lan
             } else {
                 LinkMode::WanDirect
             };
-            let physical_lan = mode == LinkMode::Lan && is_verified_physical_lan_peer(sa.ip());
             return LinkTelemetry {
                 link_transport: LinkTransport::Iroh,
                 mode,
@@ -1786,11 +1819,21 @@ pub fn build_coord_signing_message(
     }
 }
 
+fn wan_http_builder(allow_insecure_tls: bool) -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    if cfg!(feature = "google-play") {
+        // Native requests bypass Android's network security configuration.
+        // Never forward a pairing proof or a device query to another origin.
+        builder.https_only(true).redirect(reqwest::redirect::Policy::none())
+    } else {
+        builder.danger_accept_invalid_certs(allow_insecure_tls)
+    }
+}
+
 fn build_http_client(allow_insecure_tls: bool) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    wan_http_builder(allow_insecure_tls)
         .timeout(Duration::from_secs(6))
         .connect_timeout(Duration::from_secs(4))
-        .danger_accept_invalid_certs(allow_insecure_tls)
         .build()
         .map_err(|e| OpenUUError::Wan(format!("http client init failed: {e}")))
 }
@@ -2038,6 +2081,14 @@ impl Default for CoordResolveResp {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "google-play")]
+    #[tokio::test]
+    async fn play_rejects_plain_http_even_with_legacy_tls_preference() {
+        let client = build_http_client(true).unwrap();
+        let error = client.get("http://127.0.0.1:1/").send().await.unwrap_err();
+        assert!(error.is_builder(), "must reject HTTP before connecting");
+    }
+
     #[test]
     fn isolated_relays_do_not_trigger_public_probes() {
         let local = parse_custom_relay_urls("http://127.0.0.1 http://[::1] http://localhost");
@@ -2176,6 +2227,45 @@ mod tests {
         assert_eq!(ticket.public_quic_candidates(), vec![v6, v4]);
         ticket.lan_quic_port = 0;
         assert!(ticket.public_quic_candidates().is_empty());
+        assert!(ticket.cross_subnet_private_quic_candidates(&[]).is_empty());
+    }
+
+    #[test]
+    fn cross_subnet_private_quic_candidates_filters_same_subnet_and_non_rfc1918() {
+        let id = DeviceIdentity::ephemeral("site-to-site").unwrap();
+        let ticket = OpenUUTicket {
+            v: 1,
+            endpoint_id: id.endpoint_id_str(),
+            device_id: id.device_id,
+            device_name: id.device_name,
+            device_code: id.device_code,
+            relay_urls: vec![],
+            direct_addrs: [
+                "192.168.31.20:39482",
+                "192.168.50.100:39482",
+                "192.168.50.100:51234",
+                "10.10.2.8:39482",
+                "172.16.8.9:39482",
+                "100.64.1.2:39482",
+                "198.18.0.5:39482",
+                "203.113.0.2:39482",
+                "[fd00::1]:39482",
+            ]
+            .map(|a| a.parse().unwrap())
+            .to_vec(),
+            lan_quic_port: 39481,
+            cert_fingerprint: id.cert_fingerprint,
+        };
+        let local_lan = ["192.168.31.100".parse().unwrap()];
+        let cands = ticket.cross_subnet_private_quic_candidates(&local_lan);
+        assert_eq!(
+            cands,
+            vec![
+                "192.168.50.100:39481".parse().unwrap(),
+                "10.10.2.8:39481".parse().unwrap(),
+                "172.16.8.9:39481".parse().unwrap(),
+            ]
+        );
     }
 
     #[test]

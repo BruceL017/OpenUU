@@ -763,6 +763,8 @@ object L10n {
         "editor.pin_toggle" to Entry("置顶显示", "置頂顯示", "Pin to top"),
 
         // Settings & Logs Sheet
+        "settings.https_required" to Entry("请使用 HTTPS 协调和中继地址。", "請使用 HTTPS 協調和中繼位址。", "Use HTTPS addresses for coordination and relay servers."),
+        "settings.privacy_policy" to Entry("隐私政策", "隱私權政策", "Privacy Policy"),
         "settings.title" to Entry("网络配置与运行日志", "網路設定與執行日誌", "Settings & Logs"),
         "settings.device_code" to Entry("本机设备码", "本機裝置碼", "Local Device Code"),
         "settings.device_code_clip" to Entry("设备码", "裝置碼", "Device Code"),
@@ -789,6 +791,8 @@ object L10n {
         "settings.relay_token" to Entry("Relay Auth Token（可选）", "Relay Auth Token（選填）", "Relay Auth Token (optional)"),
         "settings.public_fallback" to Entry("允许回退公共中继", "允許回退公共中繼", "Allow Public Relay Fallback"),
         "settings.public_fallback_sub" to Entry("自建节点不可达时自动回退", "自建節點無法連線時自動回退", "Automatically fall back if self-hosted node is unreachable"),
+        "settings.cross_subnet_lan" to Entry("允许跨子网私网直连探测", "允許跨子網私網直連探測", "Allow Cross-Subnet Private IP Direct Probing"),
+        "settings.cross_subnet_lan_sub" to Entry("适用于企业多 VLAN 或路由器级 ZeroTier / EasyTier / WireGuard 异地组网", "適用於企業多 VLAN 或路由器級 ZeroTier / EasyTier / WireGuard 異地組網", "For enterprise multi-VLANs or router-level Site-to-Site VPNs"),
         "settings.insecure_tls" to Entry("允许自签名 HTTPS 证书", "允許自簽 HTTPS 憑證", "Allow Self-Signed HTTPS"),
         "settings.insecure_tls_sub" to Entry("仅用于内网自建节点测试", "僅用於內網自建節點測試", "For private self-hosted testing only"),
         "settings.saved_wan" to Entry("已保存 WAN 配置", "已儲存 WAN 設定", "WAN Config Saved"),

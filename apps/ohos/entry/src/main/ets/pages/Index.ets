@@ -306,6 +306,7 @@ struct Index {
   @State private relayUrlEdit: string = '';
   @State private relayTokenEdit: string = '';
   @State private publicFallbackEdit: boolean = true;
+  @State private crossSubnetLanEdit: boolean = false;
 
   // Community group chat & announcements reactive mirror
   @State private communityFeed: CommunityFeedModel | null = null;
@@ -325,6 +326,7 @@ struct Index {
     this.relayUrlEdit = store.identity.wan_config.relay_url;
     this.relayTokenEdit = store.identity.wan_config.relay_auth_token;
     this.publicFallbackEdit = store.identity.wan_config.enable_public_fallback;
+    this.crossSubnetLanEdit = store.identity.wan_config.allow_cross_subnet_lan ?? false;
   }
 
   private syncStoreState(): void {
@@ -1984,18 +1986,39 @@ struct Index {
         .width('100%')
 
         Row() {
+          Column({ space: 2 }) {
+            Text('允许跨子网私网直连探测（多 VLAN / 异地组网）')
+              .fontSize(13)
+              .fontColor(C_TEXT_PRI)
+            Text('开启后并发探测其他 RFC1918 私网地址（适用于多 VLAN 或旁路由 Site-to-Site VPN）')
+              .fontSize(11.5)
+              .fontColor(C_TEXT_SEC)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.crossSubnetLanEdit })
+            .selectedColor(C_ACCENT)
+            .onChange((val: boolean) => { this.crossSubnetLanEdit = val; })
+        }
+        .width('100%')
+
+        Row() {
           Blank()
           Button('保存并应用配置')
             .btnPrimary(34)
             .padding({ left: 18, right: 18 })
             .onClick(() => {
+              const store = SessionStore.getInstance();
               const cfg = new WanConfigModel();
               cfg.coord_url = this.coordUrlEdit.trim();
               cfg.relay_url = this.relayUrlEdit.trim();
               cfg.relay_auth_token = this.relayTokenEdit.trim();
               cfg.enable_public_fallback = this.publicFallbackEdit;
-              const ok = SessionStore.getInstance().updateWanConfig(cfg);
-              SessionStore.getInstance().toast(ok ? 'WAN 网络配置已保存' : '配置保存失败');
+              cfg.allow_insecure_tls = store.identity.wan_config.allow_insecure_tls ?? false;
+              cfg.allow_direct_interface = store.identity.wan_config.allow_direct_interface ?? false;
+              cfg.allow_cross_subnet_lan = this.crossSubnetLanEdit;
+              const ok = store.updateWanConfig(cfg);
+              store.toast(ok ? 'WAN 网络配置已保存' : '配置保存失败');
             })
         }
         .width('100%')

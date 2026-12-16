@@ -379,6 +379,7 @@ final class AppState: ObservableObject {
     @Published var wanEnablePublicFallback: Bool = true
     @Published var wanAllowInsecureTLS: Bool = false
     @Published private(set) var wanAllowDirectInterface = false
+    @Published private(set) var wanAllowCrossSubnetLan = false
     @Published private(set) var hostLink: SessionLink?
 
     private var discoveryTimer: Timer?
@@ -1043,7 +1044,8 @@ final class AppState: ObservableObject {
             relay_auth_token: wanRelayAuthToken.trimmingCharacters(in: .whitespacesAndNewlines),
             enable_public_fallback: wanEnablePublicFallback,
             allow_insecure_tls: wanAllowInsecureTLS,
-            allow_direct_interface: wanAllowDirectInterface
+            allow_direct_interface: wanAllowDirectInterface,
+            allow_cross_subnet_lan: wanAllowCrossSubnetLan
         )
     }
 
@@ -1367,6 +1369,7 @@ final class AppState: ObservableObject {
             wanEnablePublicFallback = snap.wan_config.enable_public_fallback
             wanAllowInsecureTLS = snap.wan_config.allow_insecure_tls
             wanAllowDirectInterface = snap.wan_config.allow_direct_interface ?? false
+            wanAllowCrossSubnetLan = snap.wan_config.allow_cross_subnet_lan ?? false
         }
     }
 
@@ -1389,11 +1392,17 @@ final class AppState: ObservableObject {
     }
 
     @discardableResult
-    func saveWanSettings(allowDirectInterface: Bool? = nil) -> Bool {
+    func saveWanSettings(
+        allowDirectInterface: Bool? = nil,
+        allowCrossSubnetLan: Bool? = nil
+    ) -> Bool {
         var cfg = currentWanConfigModel()
         let requestedDirect = allowDirectInterface ?? wanAllowDirectInterface
+        let requestedCrossSubnet = allowCrossSubnetLan ?? wanAllowCrossSubnetLan
         let directChanged = requestedDirect != wanAllowDirectInterface
+        let crossSubnetChanged = requestedCrossSubnet != wanAllowCrossSubnetLan
         cfg.allow_direct_interface = requestedDirect
+        cfg.allow_cross_subnet_lan = requestedCrossSubnet
         guard hostBridge.setWanConfig(cfg) else {
             statusLog = L10n.t("log.wan_save_failed")
             return false
@@ -1407,6 +1416,8 @@ final class AppState: ObservableObject {
         probeAllSavedDevicesNow()
         if directChanged {
             statusLog = L10n.t("log.direct_interface_saved")
+        } else if crossSubnetChanged {
+            statusLog = L10n.t("log.wan_saved")
         } else {
             statusLog = isHostRunning
                 ? L10n.t("log.wan_saved_restart")

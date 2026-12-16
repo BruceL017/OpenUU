@@ -49,7 +49,7 @@
                                    FontWeight="Bold"
                                    Foreground="{StaticResource TextPrimary}" />
                         <TextBlock x:Name="SidebarVersionText"
-                                   Text="v0.12.1"
+                                   Text="v0.12.3"
                                    FontSize="10"
                                    FontFamily="Consolas"
                                    Foreground="{StaticResource TextSecondary}"
@@ -1619,6 +1619,22 @@
                                           VerticalAlignment="Center" Margin="0,0,16,0" FontSize="12"
                                           Checked="WanFormCheck_Changed" Unchecked="WanFormCheck_Changed" />
                                 <TextBlock Grid.Column="1" Text="{DynamicResource L_net_direct_interface_hint}"
+                                           TextWrapping="Wrap" VerticalAlignment="Center" FontSize="11.5"
+                                           Foreground="{StaticResource TextSecondary}" />
+                            </Grid>
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <CheckBox x:Name="WanCrossSubnetCheck"
+                                          Style="{StaticResource ModernToggleSwitchStyle}"
+                                          Content="{DynamicResource L_net_cross_subnet_lan}"
+                                          AutomationProperties.HelpText="{DynamicResource L_net_cross_subnet_lan_hint}"
+                                          VerticalAlignment="Center" Margin="0,0,16,0" FontSize="12"
+                                          Checked="WanFormCheck_Changed" Unchecked="WanFormCheck_Changed" />
+                                <TextBlock Grid.Column="1" Text="{DynamicResource L_net_cross_subnet_lan_hint}"
                                            TextWrapping="Wrap" VerticalAlignment="Center" FontSize="11.5"
                                            Foreground="{StaticResource TextSecondary}" />
                             </Grid>

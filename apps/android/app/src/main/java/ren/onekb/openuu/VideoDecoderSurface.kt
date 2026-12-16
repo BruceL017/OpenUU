@@ -13,6 +13,7 @@ import android.view.Surface
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** Decoder-thread only. Dropping even one reference requires a successfully queued IDR. */
 internal class DecoderRecovery(
@@ -117,6 +118,10 @@ class VideoDecoderSurface(
     ).apply { start() }
     private val handler = Handler(handlerThread.looper)
     private val released = AtomicBoolean(false)
+    private val streamGeneration = AtomicLong(0L)
+
+    val currentGeneration: Long
+        get() = streamGeneration.get()
 
     private val inbox = DecoderInbox<PendingEncodedPacket>(
         capacity = MAX_PENDING_QUEUE_FRAMES,
@@ -167,6 +172,10 @@ class VideoDecoderSurface(
     private var lastTelemetryEmitMs: Long = 0L
     private var currentFps: Int = 0
     private var currentBitrateMbps: Double = 0.0
+    private var lastEmittedNominalW: Int = 0
+    private var lastEmittedNominalH: Int = 0
+    private var lastEmittedActualW: Int = 0
+    private var lastEmittedActualH: Int = 0
 
     private val drainOutput: Runnable = object : Runnable {
         override fun run() {
@@ -234,6 +243,7 @@ class VideoDecoderSurface(
 
     fun resetStream() {
         if (released.get()) return
+        streamGeneration.incrementAndGet()
         inbox.reset {
             stopAndReleaseCodec()
             cachedVps = null
@@ -251,8 +261,13 @@ class VideoDecoderSurface(
             statsWindowStartMs = 0L
             statsFramesInWindow = 0
             statsBytesInWindow = 0L
+            lastTelemetryEmitMs = 0L
             currentFps = 0
             currentBitrateMbps = 0.0
+            lastEmittedNominalW = 0
+            lastEmittedNominalH = 0
+            lastEmittedActualW = 0
+            lastEmittedActualH = 0
         }
     }
 
@@ -551,12 +566,21 @@ class VideoDecoderSurface(
             statsFramesInWindow = 0
             statsBytesInWindow = 0L
         }
-        val shouldEmit = totalDecodedFrames <= 5L || (now - lastTelemetryEmitMs) >= 500L
+        val dimsChanged = width != lastEmittedNominalW ||
+            height != lastEmittedNominalH ||
+            actualDecodedWidth != lastEmittedActualW ||
+            actualDecodedHeight != lastEmittedActualH
+        val shouldEmit = totalDecodedFrames <= 5L || dimsChanged || (now - lastTelemetryEmitMs) >= 500L
         if (shouldEmit) {
             lastTelemetryEmitMs = now
+            lastEmittedNominalW = width
+            lastEmittedNominalH = height
+            lastEmittedActualW = actualDecodedWidth
+            lastEmittedActualH = actualDecodedHeight
             val codecLabel = if (codecType == CODEC_HEVC) "HEVC" else "H.264"
             onTelemetry(
                 VideoTelemetry(
+                    generation = streamGeneration.get(),
                     codec = codecLabel,
                     fps = if (currentFps > 0) currentFps else statsFramesInWindow,
                     bitrateMbps = currentBitrateMbps,

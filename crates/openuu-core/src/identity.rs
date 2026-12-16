@@ -65,6 +65,10 @@ pub struct WanConfig {
     /// Old profiles must not start sending traffic outside a VPN on upgrade.
     #[serde(default)]
     pub allow_direct_interface: bool,
+    /// Opt in to probing cross-subnet RFC1918 private IPs on `lan_quic_port`
+    /// (enterprise multi-VLAN, `/16`–`/22` subnets, or router Site-to-Site VPN).
+    #[serde(default)]
+    pub allow_cross_subnet_lan: bool,
 }
 
 impl Default for WanConfig {
@@ -76,6 +80,7 @@ impl Default for WanConfig {
             enable_public_fallback: true,
             allow_insecure_tls: false,
             allow_direct_interface: false,
+            allow_cross_subnet_lan: false,
         }
     }
 }
@@ -684,8 +689,11 @@ mod tests {
     fn physical_route_permission_is_opt_in_and_failed_saves_roll_back() {
         let mut cfg: WanConfig = serde_json::from_str("{}").unwrap();
         assert!(!cfg.allow_direct_interface);
+        assert!(!cfg.allow_cross_subnet_lan);
         assert!(!WanConfig::default().allow_direct_interface);
+        assert!(!WanConfig::default().allow_cross_subnet_lan);
         cfg.allow_direct_interface = true;
+        cfg.allow_cross_subnet_lan = true;
         let dir = std::env::temp_dir().join(format!("openuu-route-{}", Uuid::new_v4()));
         let mut id = DeviceIdentity::load_or_create(Some(&dir), None).unwrap();
         id.set_wan_config(cfg.clone()).unwrap();
@@ -695,6 +703,7 @@ mod tests {
         loaded.config_path = dir.join("identity.json").join("invalid");
         assert!(loaded.set_wan_config(cfg).is_err());
         assert!(!loaded.wan_config.allow_direct_interface);
+        assert!(!loaded.wan_config.allow_cross_subnet_lan);
         fs::remove_dir_all(dir).unwrap();
     }
 
