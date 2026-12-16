@@ -70,6 +70,7 @@
       "tail.system": "已在电脑上登录 Tailscale？打开 OpenUU「设置 → Tailscale」，选择「系统客户端」即可，无需安装插件。",
       "tail.install": "也可以在设置里直接下载安装独立插件。若下载较慢，请按系统与芯片选择与 OpenUU 版本一致的文件，在设置里点「从文件安装」，选择「独立插件」并在 Tailscale 官网登录。",
       "tail.mirrors": "切换下载线路",
+      "tail.link": "Tailscale 接入与下载",
       "hero.h1": "把另一台电脑上的软件，<br />直接拉到眼前用。",
       "hero.sub": "免费开源的远程控制。只把远端电脑的<strong>某一个窗口</strong>拉到本机并排用，也能在电脑上操控<strong>安卓手机</strong>。",
       "hero.dl.macos": "免费下载 Mac 版",
@@ -129,6 +130,7 @@
       "hm.modal_view": "显示方式",
       "hm.modal_view_rich": "排版",
       "hm.modal_view_raw": "纯文本",
+      "hm.verify": "官方鸿蒙应用标识：包名 <code>ren.onekb.openuu</code> · 华为 AppGallery APP ID <code>6917624071734714463</code> · 官方支持邮箱 <a href=\"mailto:1@1kb.ren\">1@1kb.ren</a>",
       "hm_sign_prompt": `你是我的鸿蒙（HarmonyOS NEXT）开发助手。请一步步帮我把 OpenUU 的未签名安装包自签名，并安装到我已连接的鸿蒙设备（PC / 平板 / 手机）上。
 
 背景信息：
@@ -571,6 +573,7 @@
       "tail.system": "已在電腦上登入 Tailscale？開啟 OpenUU「設定 → Tailscale」，選擇「系統用戶端」即可，無需安裝外掛程式。",
       "tail.install": "也可以在設定直接下載安裝獨立外掛程式。若下載較慢，請依系統與晶片選擇與 OpenUU 版本相符的檔案，在設定點選「從檔案安裝」，選擇「獨立外掛程式」並在 Tailscale 官網登入。",
       "tail.mirrors": "切換下載來源",
+      "tail.link": "Tailscale 接入與下載",
       "hero.h1": "把另一台電腦上的軟體，<br />直接拉到眼前用。",
       "hero.sub": "免費開源的遠端控制。只把遠端電腦的<strong>某一個視窗</strong>拉到本機並排用，也能在電腦上操控 <strong>Android 手機</strong>。",
       "hero.dl.macos": "免費下載 Mac 版",
@@ -630,6 +633,7 @@
       "hm.modal_view": "顯示方式",
       "hm.modal_view_rich": "排版",
       "hm.modal_view_raw": "純文字",
+      "hm.verify": "官方鴻蒙應用標識：套件名 <code>ren.onekb.openuu</code> · 華為 AppGallery APP ID <code>6917624071734714463</code> · 官方支援信箱 <a href=\"mailto:1@1kb.ren\">1@1kb.ren</a>",
       "hm_sign_prompt": `你是我的鴻蒙（HarmonyOS NEXT）開發助手。請一步步幫我把 OpenUU 的未簽名安裝包自簽名，並安裝到我已連接的鴻蒙裝置（PC / 平板 / 手機）上。
 
 背景資訊：
@@ -1072,6 +1076,7 @@
       "tail.system": "Already signed in to Tailscale on your Mac or Windows PC? In OpenUU, go to Settings → Tailscale and select System client. You can skip the plugin.",
       "tail.install": "You can also install the standalone plugin in Settings. If the download is slow, get the file matching your OS, chip, and OpenUU version here. Choose Install from file in Settings, select Plugin and sign in on the Tailscale website.",
       "tail.mirrors": "Change download mirror",
+      "tail.link": "Tailscale setup & downloads",
       "hero.h1": "Pull any app from another computer<br />straight onto your screen.",
       "hero.sub": "Free, open-source remote control. Pull a <strong>single app window</strong> from another computer next to your local apps, or control your <strong>Android phone</strong> from your desktop.",
       "hero.dl.macos": "Download for Mac",
@@ -1131,6 +1136,7 @@
       "hm.modal_view": "View mode",
       "hm.modal_view_rich": "Formatted",
       "hm.modal_view_raw": "Plain text",
+      "hm.verify": "Official HarmonyOS App Attribution: Package <code>ren.onekb.openuu</code> · Huawei AppGallery APP ID <code>6917624071734714463</code> · Official Support <a href=\"mailto:1@1kb.ren\">1@1kb.ren</a>",
       "hm_sign_prompt": `You are my HarmonyOS NEXT development assistant. Please walk me through self-signing the unsigned OpenUU package and installing it on my connected HarmonyOS device (PC / tablet / phone), one step at a time.
 
 Context:
@@ -1549,7 +1555,7 @@ Requirements:
     }
   };
 
-  const I18N_ASSET_VER = "20261215-4";
+  const I18N_ASSET_VER = "20261215-2";
   let currentLang = detectInitialLang();
   const pendingLoads = {};
 

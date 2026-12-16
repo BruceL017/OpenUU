@@ -22,6 +22,7 @@ export function setEventCallback(cb: (kind: string, payload: string) => void): v
 
 export function getCoreVersion(): string;
 export function getIdentityJson(): string;
+export function setTailscaleMode(mode: number): number;
 export function setWanConfigJson(wanJson: string): number;
 export function removeTrustedPeer(deviceId: string): number;
 

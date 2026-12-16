@@ -2986,11 +2986,11 @@ unsafe fn openuu_connect_smart_inner(
         let cur_id = identity_arc.lock().unwrap().clone();
         // Strict mode may look up a numeric code, but only the local tailnet
         // supplies a dial address. Never send private names to public DNS.
-        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android", target_env = "ohos"))]
         let (raw_target, tail_route, tail_pin, tail_code) = {
             #[cfg(any(target_os = "macos", windows))]
             let mut net = crate::tailscale::current();
-            #[cfg(any(target_os = "ios", target_os = "android"))]
+            #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
             let mut net = match crate::tailscale::mobile::for_target(&cur_id, &raw_target, fallback_port).await {
                 Ok(net) => net,
                 Err(reason) => {
@@ -3021,9 +3021,9 @@ unsafe fn openuu_connect_smart_inner(
                 (raw_target, None, None, None)
             }
         };
-        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android", target_env = "ohos"))]
         let tail_only = tail_route.is_some();
-        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android", target_env = "ohos")))]
         let (tail_only, tail_pin) = (false, None);
         let norm_code = normalize_device_code(&raw_target);
 
@@ -3401,7 +3401,7 @@ unsafe fn openuu_connect_smart_inner(
                 Ok(addr) => {
                     emit_step(&format!("正在向 {addr} 发起 QUIC 加密握手与身份验证..."));
                     let connect = async {
-                        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+                        #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android", target_env = "ohos"))]
                         if let Some(route) = tail_route {
                             let endpoint = route.endpoint(addr.ip()).await?;
                             return crate::transport::dial_quinn(addr, tail_pin, Some(&cur_id), Some(endpoint))
@@ -3415,7 +3415,7 @@ unsafe fn openuu_connect_smart_inner(
                                 session.close();
                                 return;
                             }
-                            #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+                            #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android", target_env = "ohos"))]
                             if let Some(target) = &tail_code {
                                 if ack.device_id != target.device_id
                                     || (!target.endpoint_id.is_empty()
@@ -3428,9 +3428,9 @@ unsafe fn openuu_connect_smart_inner(
                             }
                             if let Ok(mut guard) = identity_arc.lock() {
                                 let old = guard.trusted_peers.get(&ack.device_id).cloned();
-                                #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+                                #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android", target_env = "ohos"))]
                                 let code_and_ticket = tail_code.map(|t| (t.code, t.ticket));
-                                #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android")))]
+                                #[cfg(not(any(target_os = "macos", windows, target_os = "ios", target_os = "android", target_env = "ohos")))]
                                 let code_and_ticket: Option<(String, Option<String>)> = None;
                                 let (device_code, ticket) = code_and_ticket.unwrap_or_default();
                                 let _ = guard.trust_peer(TrustedPeer {
@@ -3654,7 +3654,7 @@ unsafe fn openuu_connect_smart_inner(
         }
 
         // Mobile MagicDNS lookups run inside the race and never delay the normal routes.
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         if let Some(ticket) = resolved_ticket.as_ref().filter(|_| crate::tailscale::mobile::enabled()) {
             let ticket = ticket.clone();
             let fp = cur_id.trusted_peers.get(&ticket.device_id)
@@ -3852,7 +3852,7 @@ unsafe fn openuu_connect_smart_inner(
                         #[cfg(any(target_os = "macos", windows))]
                         let overlay = overlay || link.remote_addr.parse::<SocketAddr>()
                             .is_ok_and(|a| crate::tailscale::path(a.ip()).is_some());
-                        #[cfg(any(target_os = "ios", target_os = "android"))]
+                        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
                         let overlay = overlay || link.link_transport == crate::wan::LinkTransport::TailscaleSystem;
                         let conn_msg = if overlay {
                             format!("connected to host: {} (Tailscale {}ms)", ack.device_name, link.rtt_ms)

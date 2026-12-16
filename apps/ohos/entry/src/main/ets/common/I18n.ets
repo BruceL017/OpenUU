@@ -66,8 +66,10 @@ const ZH_CN: Record<string, string> = {
   'settings.mute_host': '远控期间被控端自动静音',
   'settings.ctrl_to_cmd': '控制 Mac 时自动将 Ctrl 映射为 ⌘ Command',
   'settings.clipboard_sync': '双向剪贴板文本自动同步',
-  'settings.updates': '软件更新',
-  'settings.check_update': '检查更新',
+  'settings.about': '关于 OpenUU',
+  'settings.website': '官方网站',
+  'settings.copy_url': '复制网址',
+  'settings.copied_url': '已复制官方网站地址',
   'session.full_desktop': '整屏桌面',
   'session.full_desktop_sub': '传输远端整块显示器画面',
   'session.running_tab': '运行中',
@@ -119,6 +121,18 @@ const ZH_CN: Record<string, string> = {
   'net.public_fallback': '启用公共节点兜底',
   'net.save': '保存并生效',
   'net.logs_title': '运行日志',
+  'tail.subtitle': '复用系统已连接的 Tailscale 组网直连同网设备',
+  'tail.enable': '启用系统 Tailscale',
+  'tail.only': '仅通过 Tailscale 连接',
+  'tail.hint': '请先在系统 Tailscale 应用中登录并连接。开启 MagicDNS 后，可用 9 位设备码和访问密码匹配同一网络的设备，也可直接输入 Tailscale IP。',
+  'tail.auto': '自动模式：同时尝试常规线路，连接后显示实际使用的线路。',
+  'tail.strict': '仅 Tailscale 模式：必要时通过 OpenUU 寻址服务核对身份，远控和音视频仅走 Tailscale，失败时不切换线路。',
+  'tail.vpn': '未检测到 Tailscale 网络。请先在 Tailscale 应用中连接，并允许 OpenUU 使用该网络。',
+  'tail.dns': '无法解析 Tailscale 设备。请检查 MagicDNS 和网络连接。',
+  'tail.peer': '未匹配到唯一设备。请确认两端在同一 Tailscale 网络，或直接输入对方的 Tailscale IP。',
+  'tail.mismatch': 'Tailscale 设备身份不符，已停止连接。',
+  'tail.lookup': '设备码查询失败，请检查寻址服务或直接输入 Tailscale IP。',
+  'tail.checking': '正在匹配 Tailscale 设备…',
   'set.lang': '界面语言',
   'set.ui_mode': '界面形态模式',
   'set.ui_auto': '自动（手机自适应 / 电脑多窗口）',
@@ -135,11 +149,7 @@ const ZH_CN: Record<string, string> = {
   'set.mute_host': '远控期间被控端自动静音',
   'set.ctrl_cmd': '控制 Mac 时自动将 Ctrl 映射为 ⌘ Command',
   'set.clipboard': '双向剪贴板文本自动同步',
-  'set.spawn_win': '鸿蒙电脑默认以独立任务栏窗口打开远端软件',
-  'set.channel': '软件更新通道',
-  'set.ch_stable': '稳定版（推荐）',
-  'set.ch_beta': '测试版（Beta）',
-  'set.check_update': '检查更新'
+  'set.spawn_win': '鸿蒙电脑默认以独立任务栏窗口打开远端软件'
 };
 
 const ZH_TW: Record<string, string> = {
@@ -172,8 +182,23 @@ const ZH_TW: Record<string, string> = {
   'snug.touch_scroll': '單指捲動',
   'snug.touch_trackpad': '虛擬觸控板',
   'snug.touch_direct': '直接觸控',
-  'set.lang': '介面語言',
-  'set.check_update': '檢查更新'
+  'settings.about': '關於 OpenUU',
+  'settings.website': '官方網站',
+  'settings.copy_url': '複製網址',
+  'settings.copied_url': '已複製官方網站位址',
+  'tail.subtitle': '複用系統已連線的 Tailscale 組網直連同網裝置',
+  'tail.enable': '啟用系統 Tailscale',
+  'tail.only': '僅透過 Tailscale 連線',
+  'tail.hint': '請先在系統 Tailscale App 登入並連線。開啟 MagicDNS 後，可用 9 位裝置碼與存取密碼配對同一網路的裝置，也可輸入 Tailscale IP。',
+  'tail.auto': '自動模式：同時嘗試一般線路，連線後顯示實際使用的線路。',
+  'tail.strict': '僅 Tailscale 模式：必要時透過 OpenUU 尋址服務核對身分，遠端控制與影音僅走 Tailscale，失敗時不切換線路。',
+  'tail.vpn': '未偵測到 Tailscale 網路。請先在 Tailscale App 連線並允許 OpenUU 使用該網路。',
+  'tail.dns': '無法解析 Tailscale 裝置。請檢查 MagicDNS 與網路連線。',
+  'tail.peer': '找不到唯一裝置。請確認兩端在同一 Tailscale 網路，或直接輸入對方的 Tailscale IP。',
+  'tail.mismatch': 'Tailscale 裝置身分不符，已停止連線。',
+  'tail.lookup': '裝置碼查詢失敗，請檢查尋址服務或輸入 Tailscale IP。',
+  'tail.checking': '正在比對 Tailscale 裝置…',
+  'set.lang': '介面語言'
 };
 
 const EN: Record<string, string> = {
@@ -218,8 +243,10 @@ const EN: Record<string, string> = {
   'settings.mute_host': 'Mute Remote Host Speakers While Connected',
   'settings.ctrl_to_cmd': 'Map Ctrl to ⌘ Command When Controlling macOS',
   'settings.clipboard_sync': 'Bidirectional Clipboard Text Sync',
-  'settings.updates': 'Software Updates',
-  'settings.check_update': 'Check for Updates',
+  'settings.about': 'About OpenUU',
+  'settings.website': 'Official Website',
+  'settings.copy_url': 'Copy URL',
+  'settings.copied_url': 'Copied official website URL',
   'session.full_desktop': 'Full Desktop',
   'session.full_desktop_sub': 'Stream the entire remote monitor',
   'session.running_tab': 'Running',
@@ -271,6 +298,18 @@ const EN: Record<string, string> = {
   'net.public_fallback': 'Enable Public Fallback Relay',
   'net.save': 'Save & Apply',
   'net.logs_title': 'Runtime Logs',
+  'tail.subtitle': 'Route remote sessions over your active system Tailscale VPN',
+  'tail.enable': 'Use System Tailscale',
+  'tail.only': 'Tailscale Only',
+  'tail.hint': 'Connect in the Tailscale app first. With MagicDNS, use your 9-digit code and password to find a device on the same tailnet, or enter its Tailscale IP.',
+  'tail.auto': 'Automatic: OpenUU also tries its usual routes and shows which one connected.',
+  'tail.strict': 'Tailscale only: OpenUU may look up device identity; control, audio, and video stay on Tailscale with no fallback.',
+  'tail.vpn': 'Connect the Tailscale app and allow OpenUU to use its VPN.',
+  'tail.dns': 'Check MagicDNS and the connection in the Tailscale app.',
+  'tail.peer': 'No unique match. Check that both devices are on the same tailnet or enter the remote Tailscale IP.',
+  'tail.mismatch': 'Tailscale identity mismatch. Connection stopped.',
+  'tail.lookup': 'Device lookup failed. Check the coordinator or enter the Tailscale IP.',
+  'tail.checking': 'Matching Tailscale device…',
   'set.lang': 'Language',
   'set.ui_mode': 'Workspace Form Factor',
   'set.ui_auto': 'Auto (Mobile Adaptive / PC Multi-Window)',
@@ -287,11 +326,7 @@ const EN: Record<string, string> = {
   'set.mute_host': 'Mute Remote Host Speakers While Connected',
   'set.ctrl_cmd': 'Map Ctrl to ⌘ Command When Controlling macOS',
   'set.clipboard': 'Bidirectional Clipboard Text Sync',
-  'set.spawn_win': 'Open Remote Apps as Native Taskbar Windows on PC',
-  'set.channel': 'Update Channel',
-  'set.ch_stable': 'Stable (Recommended)',
-  'set.ch_beta': 'Beta (Experimental)',
-  'set.check_update': 'Check for Updates'
+  'set.spawn_win': 'Open Remote Apps as Native Taskbar Windows on PC'
 };
 
 const JA: Record<string, string> = {
@@ -466,11 +501,28 @@ export function tr(langPref: string, key: string): string {
   return key;
 }
 
-export function formatLinkModeLabel(raw: string): string {
+export function translateCoreStatus(langPref: string, raw: string): string {
+  const clean = raw.indexOf('connect failed: ') === 0 ? raw.substring(16) : raw;
+  if (clean === 'Tailscale VPN unavailable') return tr(langPref, 'tail.vpn');
+  if (clean === 'Tailscale MagicDNS unavailable') return tr(langPref, 'tail.dns');
+  if (clean === 'Tailscale peer unavailable' ||
+      clean === 'Tailscale device not visible' ||
+      clean === 'Tailscale device match ambiguous') {
+    return tr(langPref, 'tail.peer');
+  }
+  if (clean === 'Tailscale device identity mismatch') return tr(langPref, 'tail.mismatch');
+  if (clean === 'Tailscale device code lookup failed') return tr(langPref, 'tail.lookup');
+  if (clean === 'Matching Tailscale device code') return tr(langPref, 'tail.checking');
+  return raw;
+}
+
+export function formatLinkModeLabel(raw: string, linkTransport: string = ''): string {
+  if (linkTransport.trim().toLowerCase() === 'tailscale_system') return 'Tailscale';
   const lower = raw.trim().toLowerCase();
   if (lower.length === 0) return '--';
+  if (lower === 'tailscale' || lower === 'tailscale_system' || lower.indexOf('tailscale') >= 0) return 'Tailscale';
   if (lower === 'lan' || lower.indexOf('lan') >= 0) return '局域网直连';
-  if (lower === 'wan_p2p' || lower.indexOf('p2p') >= 0) return 'P2P 直连';
+  if (lower === 'wan_p2p' || lower === 'wan_direct' || lower.indexOf('p2p') >= 0) return 'P2P 直连';
   if (lower === 'wan_relay' || lower.indexOf('relay') >= 0) return '公网中继';
   if (lower.indexOf('quic') >= 0) return 'QUIC 直连';
   if (lower.indexOf('coord') >= 0) return '云端在线';

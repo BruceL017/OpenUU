@@ -8,6 +8,7 @@ import {
   formatLinkModeLabel,
   formatNatTypeLabel,
   LanguageOption,
+  resolveEffectiveLang,
   SUPPORTED_LANGUAGES,
   tr
 } from '../common/I18n';
@@ -17,7 +18,6 @@ import {
   AnnouncementItemModel,
   CommunityFeedModel,
   DiscoveredPeer,
-  DownloadMirrorItem,
   FileTransferStatus,
   FULL_DESKTOP_WINDOW_ID,
   GroupChatTabModel,
@@ -231,16 +231,17 @@ struct Index {
   @State private autoOpenDesktopAfterConnect: boolean = false;
 
   // Reactive mirrors from SessionStore (guarantees fine-grained ArkUI re-render on every update)
-  @State private coreVersion: string = '0.10.5';
+  @State private coreVersion: string = '0.12.1';
   @State private localDeviceName: string = 'OpenUU-HarmonyPC';
   @State private localDeviceCode: string = '';
   @State private isPcMode: boolean = false;
-  @State private isTabletMode: boolean = false;
+  @State private isTabletWidth: boolean = false;
   @State private connecting: boolean = false;
   @State private connected: boolean = false;
   @State private activeTarget: string = '';
   @State private statusText: string = '就绪';
   @State private linkMode: string = '';
+  @State private linkTransport: string = '';
   @State private rttMs: number = 0;
   @State private peerOs: string = '';
   @State private hostScreenSupported: boolean = false;
@@ -272,14 +273,6 @@ struct Index {
   @State private diagAdvice: string = '';
   @State private diagAiPrompt: string = '';
 
-  // Update check reactive mirror
-  @State private updateChecked: boolean = false;
-  @State private updateHasUpdate: boolean = false;
-  @State private updateTag: string = '';
-  @State private updateAsset: string = '';
-  @State private updateLatest: string = '';
-  @State private updateMirrors: Array<DownloadMirrorItem> = [];
-
   // Preferences reactive mirror
   @State private prefLang: string = 'auto';
   @State private prefLayoutMode: string = 'auto';
@@ -290,7 +283,7 @@ struct Index {
   @State private prefCtrlToCmd: boolean = true;
   @State private prefClipboardSync: boolean = true;
   @State private prefDefaultSpawnWin: boolean = true;
-  @State private prefUpdateChannel: string = 'stable';
+  @State private prefTailscaleMode: number = 0;
   @State private prefSnugEnabled: boolean = true;
   @State private prefSnugDensityPct: number = 100;
   @State private prefSnugHeightPolicy: number = 0;
@@ -343,12 +336,13 @@ struct Index {
       ? s.identity.formatted_code
       : formatDeviceCodeDisplay(s.identity.device_code);
     this.isPcMode = s.isPcFormFactor();
-    this.isTabletMode = s.isTabletWidth();
+    this.isTabletWidth = s.isTabletWidth();
     this.connecting = s.connecting;
     this.connected = s.connected;
     this.activeTarget = s.activeTarget;
     this.statusText = s.statusText;
     this.linkMode = s.linkMode;
+    this.linkTransport = s.linkTransport;
     this.rttMs = s.rttMs;
     this.peerOs = s.peerOs;
     this.hostScreenSupported = s.hostScreenPower.supported;
@@ -379,13 +373,6 @@ struct Index {
     this.diagAdvice = s.diag.advice;
     this.diagAiPrompt = s.diag.aiPrompt;
 
-    this.updateChecked = s.updateInfo.checked;
-    this.updateHasUpdate = s.updateInfo.has_update;
-    this.updateTag = s.updateInfo.tag_name;
-    this.updateAsset = s.updateInfo.asset_name;
-    this.updateLatest = s.updateInfo.latest_version;
-    this.updateMirrors = s.updateInfo.download_urls.slice();
-
     this.prefLang = s.prefs.language;
     this.prefLayoutMode = s.prefs.layoutMode;
     this.prefQualityMode = s.prefs.qualityMode;
@@ -395,7 +382,7 @@ struct Index {
     this.prefCtrlToCmd = s.prefs.mapCtrlToMacCmd;
     this.prefClipboardSync = s.prefs.clipboardSync;
     this.prefDefaultSpawnWin = s.prefs.defaultSpawnIndependentWindow;
-    this.prefUpdateChannel = s.prefs.updateChannel;
+    this.prefTailscaleMode = s.prefs.tailscaleMode;
     this.prefSnugEnabled = s.prefs.snugEnabled;
     this.prefSnugDensityPct = s.prefs.snugDensityPct;
     this.prefSnugHeightPolicy = s.prefs.snugHeightPolicy;
@@ -445,12 +432,23 @@ struct Index {
     return this.t('nav.settings');
   }
 
+  private mobileTabTitle(idx: number): string {
+    if (resolveEffectiveLang(this.prefLang) === 'en') {
+      if (idx === 0) return 'Remote';
+      if (idx === 1) return 'Devices';
+      if (idx === 2) return 'Link Test';
+      if (idx === 3) return 'Network';
+      return 'Settings';
+    }
+    return this.tabTitle(idx);
+  }
+
   private tabSubtitle(idx: number): string {
     if (idx === 0) return '跨端无感窗口流控 · 支持独立鸿蒙窗口、动态应用图标与文件拖拽';
     if (idx === 1) return '管理常用远端主机，实时探测局域网与广域网在线状态';
     if (idx === 2) return '5 层链路竞速诊断：P2P 直连、IPv6、NAT 类型、延迟与丢包分析';
-    if (idx === 3) return '配置协调 / 中继服务器、可信设备白名单与运行诊断日志';
-    return '界面语言、视频画质、硬件解码、音频协同与客户端更新';
+    if (idx === 3) return '配置 Tailscale 组网、协调 / 中继服务器、可信设备白名单与运行诊断日志';
+    return '界面语言、视频画质、硬件解码、音频协同与关于信息';
   }
 
   private navTint(idx: number): string {
@@ -474,8 +472,7 @@ struct Index {
   private segLabels(kind: string): Array<string> {
     if (kind === 'apps') return [this.t('apps.running'), this.t('apps.installed')];
     if (kind === 'layout') return ['自动适配', '桌面多窗口', '移动自适应'];
-    if (kind === 'quality') return QUALITY_MODES.map((mode: number) => this.t(qualityKey(mode)));
-    return ['Stable', 'Beta'];
+    return QUALITY_MODES.map((mode: number) => this.t(qualityKey(mode)));
   }
 
   private segSelected(kind: string): number {
@@ -485,8 +482,7 @@ struct Index {
       if (this.prefLayoutMode === 'mobile') return 2;
       return 0;
     }
-    if (kind === 'quality') return QUALITY_MODES.indexOf(this.prefQualityMode);
-    return this.prefUpdateChannel === 'beta' ? 1 : 0;
+    return QUALITY_MODES.indexOf(this.prefQualityMode);
   }
 
   private onSegment(kind: string, idx: number): void {
@@ -502,9 +498,6 @@ struct Index {
       s.prefs.qualityMode = QUALITY_MODES[idx];
       s.savePreferences();
       s.applyStreamAndAudioPreferences();
-    } else {
-      s.prefs.updateChannel = idx === 1 ? 'beta' : 'stable';
-      s.savePreferences();
     }
   }
 
@@ -877,7 +870,7 @@ struct Index {
 
         if (this.connected) {
           this.StatusPill({
-            label: `${formatLinkModeLabel(this.linkMode.length > 0 ? this.linkMode : 'quic')} · ${this.rttMs}ms`,
+            label: `${this.linkTransport === 'tailscale_system' ? 'Tailscale' : formatLinkModeLabel(this.linkMode.length > 0 ? this.linkMode : 'quic', this.linkTransport)} · ${this.rttMs}ms`,
             tone: 'green',
             mono: false
           })
@@ -1875,6 +1868,67 @@ struct Index {
   @Builder
   private NetworkLogsTabView() {
     Column({ space: 14 }) {
+      // System Tailscale Integration
+      Column({ space: 12 }) {
+        this.CardTitle({
+          icon: $r('sys.symbol.checkmark_shield'),
+          title: 'Tailscale',
+          subtitle: this.t('tail.subtitle'),
+          tone: 'violet'
+        })
+
+        Row({ space: 10 }) {
+          Text(this.t('tail.enable'))
+            .fontSize(13)
+            .fontColor(C_TEXT_PRI)
+            .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.prefTailscaleMode !== 0 })
+            .selectedColor(C_ACCENT)
+            .onChange((val: boolean) => {
+              const cur = SessionStore.getInstance().prefs.tailscaleMode;
+              if (val && cur === 0) {
+                SessionStore.getInstance().setTailscaleMode(1);
+              } else if (!val && cur !== 0) {
+                SessionStore.getInstance().setTailscaleMode(0);
+              }
+            })
+        }
+        .width('100%')
+
+        Text(this.t('tail.hint'))
+          .fontSize(12)
+          .fontColor(C_TEXT_SEC)
+          .lineHeight(18)
+          .width('100%')
+
+        if (this.prefTailscaleMode !== 0) {
+          Divider().strokeWidth(0.8).color(C_BORDER)
+
+          Row({ space: 10 }) {
+            Text(this.t('tail.only'))
+              .fontSize(13)
+              .fontColor(C_TEXT_PRI)
+              .layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.prefTailscaleMode === 2 })
+              .selectedColor(C_ACCENT)
+              .onChange((val: boolean) => {
+                const target = val ? 2 : 1;
+                if (SessionStore.getInstance().prefs.tailscaleMode !== target) {
+                  SessionStore.getInstance().setTailscaleMode(target);
+                }
+              })
+          }
+          .width('100%')
+
+          Text(this.t(this.prefTailscaleMode === 2 ? 'tail.strict' : 'tail.auto'))
+            .fontSize(12)
+            .fontColor(C_TEXT_SEC)
+            .lineHeight(18)
+            .width('100%')
+        }
+      }
+      .cardSurface()
+
       Column({ space: 14 }) {
         this.CardTitle({
           icon: $r('sys.symbol.wifi'),
@@ -2066,11 +2120,11 @@ struct Index {
   @Builder
   private SettingsTabView() {
     Column({ space: 14 }) {
-      // Language & Layout
+      // Language (& Layout on Tablet / PC only)
       Column({ space: 14 }) {
         this.CardTitle({
           icon: $r('sys.symbol.translate'),
-          title: this.t('settings.language'),
+          title: this.isTabletWidth ? this.t('settings.language') : this.t('set.lang'),
           subtitle: '',
           tone: 'blue'
         })
@@ -2103,16 +2157,18 @@ struct Index {
         .align(Alignment.TopStart)
         .width('100%')
 
-        Divider().strokeWidth(0.8).color(C_BORDER)
+        if (this.isTabletWidth) {
+          Divider().strokeWidth(0.8).color(C_BORDER)
 
-        Row({ space: 10 }) {
-          Text(this.t('settings.layout'))
-            .fontSize(13)
-            .fontColor(C_TEXT_PRI)
-            .layoutWeight(1)
-          this.Segmented('layout')
+          Row({ space: 10 }) {
+            Text(this.t('settings.layout'))
+              .fontSize(13)
+              .fontColor(C_TEXT_PRI)
+              .layoutWeight(1)
+            this.Segmented('layout')
+          }
+          .width('100%')
         }
-        .width('100%')
       }
       .cardSurface()
 
@@ -2155,90 +2211,45 @@ struct Index {
         this.PrefToggleRow('clip', false)
       }
       .cardSurface()
-      .padding({ left: 18, right: 18, top: 18, bottom: 8 })
+      .padding({ left: 18, right: 18, top: 18, bottom: 12 })
 
-      // Software update
+      // About OpenUU
       Column({ space: 12 }) {
+        this.CardTitle({
+          icon: $r('sys.symbol.checkmark_shield'),
+          title: this.t('settings.about'),
+          subtitle: `OpenUU for HarmonyOS · v0.12.1 (Core v${this.coreVersion})`,
+          tone: 'green'
+        })
+
+        Divider().strokeWidth(0.8).color(C_BORDER)
+
         Row({ space: 10 }) {
-          Row() {
-            this.CardTitle({
-              icon: $r('sys.symbol.arrow_clockwise'),
-              title: this.t('settings.updates'),
-              subtitle: `OpenUU for HarmonyOS · Core v${this.coreVersion}`,
-              tone: 'green'
-            })
+          Column({ space: 2 }) {
+            Text(this.t('settings.website'))
+              .fontSize(12)
+              .fontColor(C_TEXT_SEC)
+            Text('https://openuu.1kb.ren')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontFamily('monospace')
+              .fontColor(C_TEXT_PRI)
           }
+          .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
 
-          this.Segmented('channel')
-
-          Button(this.t('settings.check_update'))
-            .btnPrimary(30)
+          Button(this.t('settings.copy_url'))
+            .btnTinted(30)
             .fontSize(12)
             .onClick(() => {
-              SessionStore.getInstance().triggerUpdateCheck();
+              SessionStore.getInstance().copyTextToLocalClipboard(
+                'https://openuu.1kb.ren',
+                this.t('settings.copied_url')
+              );
             })
         }
         .width('100%')
-
-        if (this.updateChecked) {
-          Row({ space: 8 }) {
-            if (this.updateHasUpdate) {
-              SymbolGlyph($r('sys.symbol.circle_and_arrow_down_fill'))
-                .fontSize(15)
-                .fontColor([C_GREEN])
-            } else {
-              SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
-                .fontSize(15)
-                .fontColor([C_TEXT_MUTED])
-            }
-            Text(this.updateHasUpdate
-              ? `发现新版本：${this.updateTag} (${this.updateAsset})`
-              : `当前已是最新版本 (v${this.updateLatest || this.coreVersion})`)
-              .fontSize(12.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.updateHasUpdate ? C_GREEN_TEXT : C_TEXT_SEC)
-              .layoutWeight(1)
-          }
-          .width('100%')
-          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-          .backgroundColor(this.updateHasUpdate ? toneBg('green') : C_SUBTLE_BG)
-          .borderRadius(10)
-          .border({ width: 0.8, color: this.updateHasUpdate ? toneBorder('green') : C_BORDER })
-
-          if (this.updateHasUpdate && this.updateMirrors.length > 0) {
-            Column() {
-              ForEach(this.updateMirrors, (m: DownloadMirrorItem, idx: number) => {
-                Column() {
-                  if (idx > 0) {
-                    Divider().strokeWidth(0.8).color(C_BORDER)
-                  }
-                  Row() {
-                    Text(m.label)
-                      .fontSize(12.5)
-                      .fontColor(C_TEXT_PRI)
-                      .layoutWeight(1)
-                    Button('复制下载链接')
-                      .btnTinted(26)
-                      .fontSize(11.5)
-                      .borderRadius(7)
-                      .onClick(() => {
-                        SessionStore.getInstance().copyTextToLocalClipboard(m.url, `已复制 ${m.label} 链接`);
-                      })
-                  }
-                  .width('100%')
-                  .height(42)
-                }
-                .width('100%')
-              }, (m: DownloadMirrorItem) => m.id)
-            }
-            .width('100%')
-            .padding({ left: 12, right: 10 })
-            .backgroundColor(C_SUBTLE_BG)
-            .borderRadius(10)
-            .border({ width: 0.8, color: C_BORDER })
-          }
-        }
+        .padding({ top: 2, bottom: 2 })
       }
       .cardSurface()
     }
@@ -2427,7 +2438,7 @@ struct Index {
 
           if (this.connected) {
             this.StatusPill({
-              label: `${formatDeviceCodeDisplay(this.activeTarget)} · ${this.rttMs}ms`,
+              label: `${formatDeviceCodeDisplay(this.activeTarget)} · ${this.linkTransport === 'tailscale_system' ? 'Tailscale · ' : ''}${this.rttMs}ms`,
               tone: 'green',
               mono: true
             })
@@ -2477,7 +2488,7 @@ struct Index {
             }
           }
           .width('100%')
-          .padding({ left: 24, right: 24, top: 20, bottom: 28 })
+          .padding({ left: 24, right: 24, top: 20, bottom: 44 })
           .alignItems(HorizontalAlign.Start)
         }
         .align(Alignment.TopStart)
@@ -2677,7 +2688,7 @@ struct Index {
           }
         }
         .width('100%')
-        .padding({ left: 14, right: 14, top: 14, bottom: 24 })
+        .padding({ left: 14, right: 14, top: 14, bottom: 44 })
         .alignItems(HorizontalAlign.Start)
       }
       .align(Alignment.TopStart)
@@ -2685,38 +2696,47 @@ struct Index {
       .width('100%')
       .backgroundColor(C_CANVAS)
 
-      // Bottom navigation bar
-      Row() {
-        ForEach([0, 1, 2, 3, 4], (idx: number) => {
-          Column({ space: 3 }) {
-            Column() {
-              this.NavGlyph(idx, 18)
-            }
-            .width(44)
-            .height(26)
-            .borderRadius(13)
-            .justifyContent(FlexAlign.Center)
-            .backgroundColor(this.currentTab === idx ? C_ACCENT_SOFT : Color.Transparent)
-
-            Text(this.tabTitle(idx))
-              .fontSize(10.5)
-              .fontWeight(this.currentTab === idx ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.currentTab === idx ? C_ACCENT : C_TEXT_SEC)
-              .maxLines(1)
-          }
-          .layoutWeight(1)
-          .padding({ top: 6, bottom: 8 })
-          .onClick(() => { this.currentTab = idx; })
-        }, (i: number) => `${i}`)
-      }
-      .width('100%')
-      .backgroundColor('rgba(255, 255, 255, 0.94)')
-      .backdropBlur(20)
-      .border({ width: { top: 0.8 }, color: C_BORDER })
+      this.MobileBottomBar()
     }
     .width('100%')
     .height('100%')
     .backgroundColor(C_CANVAS)
+  }
+
+  @Builder
+  private MobileBottomBar() {
+    Row() {
+      ForEach([0, 1, 2, 3, 4], (idx: number) => {
+        Column({ space: 3 }) {
+          Column() {
+            this.NavGlyph(idx, 18)
+          }
+          .width(44)
+          .height(26)
+          .borderRadius(13)
+          .justifyContent(FlexAlign.Center)
+          .backgroundColor(this.currentTab === idx ? C_ACCENT_SOFT : Color.Transparent)
+
+          Text(this.mobileTabTitle(idx))
+            .width('100%')
+            .textAlign(TextAlign.Center)
+            .fontSize(10.5)
+            .fontWeight(this.currentTab === idx ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.currentTab === idx ? C_ACCENT : C_TEXT_SEC)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .padding({ left: 2, right: 2 })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+        .padding({ top: 6, bottom: 8 })
+        .onClick(() => { this.selectTab(idx); })
+      }, (i: number) => `${i}_${this.prefLang}_${this.currentTab === i}`)
+    }
+    .width('100%')
+    .backgroundColor('rgba(255, 255, 255, 0.94)')
+    .backdropBlur(20)
+    .border({ width: { top: 0.8 }, color: C_BORDER })
   }
 
   @Builder

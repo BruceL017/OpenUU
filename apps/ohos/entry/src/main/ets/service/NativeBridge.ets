@@ -39,11 +39,17 @@ export function setEventCallback(cb: (kind: string, payload: string) => void): v
 }
 
 export function getCoreVersion(): string {
-  return hasNative() ? RawNative.getCoreVersion() : '0.10.5';
+  const raw = hasNative() ? RawNative.getCoreVersion() : '0.12.1';
+  const clean = raw.split('-')[0].trim();
+  return clean.length > 0 ? clean : '0.12.1';
 }
 
 export function getIdentityJson(): string {
   return hasNative() ? RawNative.getIdentityJson() : '{}';
+}
+
+export function setTailscaleMode(mode: number): number {
+  return hasNative() ? RawNative.setTailscaleMode(mode) : 0;
 }
 
 export function setWanConfigJson(wanJson: string): number {

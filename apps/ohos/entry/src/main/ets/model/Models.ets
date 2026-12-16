@@ -221,6 +221,8 @@ export class AppPreferences {
   clipboardSync: boolean = true;
   defaultSpawnIndependentWindow: boolean = true;
   updateChannel: string = 'stable';
+  // 0 = off, 1 = automatic, 2 = Tailscale only
+  tailscaleMode: number = 0;
 
   // Snug Mobile & Touch Workbench parameters
   snugEnabled: boolean = true;
@@ -262,6 +264,7 @@ export class GroupChatConfigModel {
 export class AnnouncementItemModel {
   id: string = '';
   title: string = '';
+  tag: string = '';
   summary: string = '';
   body: string = '';
   image_url: string = '';

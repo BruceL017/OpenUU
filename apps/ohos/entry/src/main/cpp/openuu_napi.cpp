@@ -1151,6 +1151,17 @@ napi_value NapiGetIdentityJson(napi_env env, napi_callback_info /*info*/) {
     return MakeString(env, TakeRustString(openuu_get_identity_json(g_rt)));
 }
 
+napi_value NapiSetTailscaleMode(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int32_t mode = (argc > 0) ? NapiGetInt32(env, argv[0], 0) : 0;
+    if (mode < 0 || mode > 2) {
+        return MakeInt32(env, -1);
+    }
+    return MakeInt32(env, openuu_set_mobile_tailscale(static_cast<uint8_t>(mode)));
+}
+
 napi_value NapiSetWanConfigJson(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1] = {};
@@ -1624,6 +1635,7 @@ napi_value InitModule(napi_env env, napi_value exports) {
         {"setEventCallback", nullptr, NapiSetEventCallback, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getCoreVersion", nullptr, NapiGetCoreVersion, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getIdentityJson", nullptr, NapiGetIdentityJson, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setTailscaleMode", nullptr, NapiSetTailscaleMode, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setWanConfigJson", nullptr, NapiSetWanConfigJson, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"removeTrustedPeer", nullptr, NapiRemoveTrustedPeer, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"startDiscovery", nullptr, NapiStartDiscovery, nullptr, nullptr, nullptr, napi_default, nullptr},

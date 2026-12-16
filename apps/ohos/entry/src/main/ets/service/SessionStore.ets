@@ -5,7 +5,7 @@ import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
 import { normalizeTargetForConnect } from '../common/DeviceCodeFormatter';
-import { formatLinkModeLabel, resolveEffectiveLang } from '../common/I18n';
+import { formatLinkModeLabel, resolveEffectiveLang, translateCoreStatus } from '../common/I18n';
 import * as OpenUUNative from './NativeBridge';
 
 import {
@@ -52,6 +52,7 @@ interface ControlWirePayload {
   apps?: Array<RemoteAppSummary>;
   windows?: Array<WindowTopologyItem>;
   link_mode?: string;
+  link_transport?: string;
   rtt_ms?: number;
   remote_addr?: string;
   peer_os?: string;
@@ -175,7 +176,7 @@ export class SessionStore {
   densityPixels: number = 3.0;
 
   // Core runtime & preferences
-  coreVersion: string = '0.10.5';
+  coreVersion: string = '0.12.1';
   prefs: AppPreferences = new AppPreferences();
   identity: IdentitySnapshot = new IdentitySnapshot();
   discoveredPeers: Array<DiscoveredPeer> = [];
@@ -188,6 +189,7 @@ export class SessionStore {
   activePin: string = '';
   statusText: string = '就绪';
   linkMode: string = '';
+  linkTransport: string = '';
   rttMs: number = 0;
   remoteAddr: string = '';
   peerOs: string = '';
@@ -245,14 +247,16 @@ export class SessionStore {
     this.loadCommunityCache();
 
     const devLabel = this.isPcFormFactor() ? 'OpenUU-HarmonyPC' : 'OpenUU-HarmonyMobile';
+    OpenUUNative.setTailscaleMode(this.prefs.tailscaleMode);
     OpenUUNative.initRuntime(ctx.filesDir, ctx.cacheDir, devLabel);
     OpenUUNative.setEventCallback((kind: string, payload: string) => {
       this.onNativeEvent(kind, payload);
     });
 
-    const ver = OpenUUNative.getCoreVersion();
-    if (ver.length > 0) {
-      this.coreVersion = ver;
+    const rawVersion = OpenUUNative.getCoreVersion();
+    const cleanVersion = rawVersion.split('-')[0].trim();
+    if (cleanVersion.length > 0) {
+      this.coreVersion = cleanVersion;
     }
     this.refreshIdentity();
     OpenUUNative.startDiscovery();
@@ -294,6 +298,9 @@ export class SessionStore {
   }
 
   isPcFormFactor(): boolean {
+    if (this.deviceType === 'phone' || this.windowWidthVp < 600) {
+      return false;
+    }
     if (this.prefs.layoutMode === 'desktop') {
       return true;
     }
@@ -307,7 +314,7 @@ export class SessionStore {
   }
 
   isTabletWidth(): boolean {
-    return this.windowWidthVp >= 600;
+    return this.deviceType !== 'phone' && this.windowWidthVp >= 600;
   }
 
   isTouchDevice(): boolean {
@@ -319,7 +326,27 @@ export class SessionStore {
     return lower.indexOf('mac') >= 0 || lower.indexOf('darwin') >= 0;
   }
 
+  activeRouteModeLabel(): string {
+    if (this.linkTransport === 'tailscale_system') {
+      return 'Tailscale';
+    }
+    return formatLinkModeLabel(this.linkMode.length > 0 ? this.linkMode : 'quic', this.linkTransport);
+  }
+
+  setTailscaleMode(mode: number): void {
+    const clamped = (mode >= 0 && mode <= 2) ? Math.round(mode) : 0;
+    const rc = OpenUUNative.setTailscaleMode(clamped);
+    if (rc === 0) {
+      this.prefs.tailscaleMode = clamped;
+      this.savePreferences();
+      this.appendLog(`Updated system Tailscale mode -> ${clamped}`);
+    }
+  }
+
   updateHostWindowMetrics(widthPx: number, heightPx: number): void {
+    if (widthPx <= 0 || heightPx <= 0) {
+      return;
+    }
     const dpr = this.densityPixels > 0 ? this.densityPixels : 2.0;
     const wVp = Math.max(280, Math.round(widthPx / dpr));
     const hVp = Math.max(320, Math.round(heightPx / dpr));
@@ -346,6 +373,19 @@ export class SessionStore {
     return this.uiContext ? `${this.uiContext.filesDir}/community_read_ids.json` : '';
   }
 
+  private filterStableAnnouncements(items: Array<AnnouncementItemModel>): Array<AnnouncementItemModel> {
+    const filtered: Array<AnnouncementItemModel> = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const hay = `${item.id ?? ''} ${item.title ?? ''} ${item.tag ?? ''} ${item.summary ?? ''} ${item.link_url ?? ''}`.toLowerCase();
+      if (hay.indexOf('beta') >= 0 || hay.indexOf('-exp.') >= 0) {
+        continue;
+      }
+      filtered.push(item);
+    }
+    return filtered;
+  }
+
   private loadCommunityCache(): void {
     const rawRead = readTextFileSafe(this.communityReadIdsPath());
     if (rawRead.length > 0) {
@@ -361,7 +401,11 @@ export class SessionStore {
     const rawFeed = readTextFileSafe(this.communityCachePath());
     if (rawFeed.length > 0) {
       try {
-        this.communityFeed = JSON.parse(rawFeed) as CommunityFeedModel;
+        const cached = JSON.parse(rawFeed) as CommunityFeedModel;
+        if (cached.announcements && Array.isArray(cached.announcements.items)) {
+          cached.announcements.items = this.filterStableAnnouncements(cached.announcements.items);
+        }
+        this.communityFeed = cached;
       } catch (_) {
         this.communityFeed = null;
       }
@@ -453,11 +497,13 @@ export class SessionStore {
           }
           if (!Array.isArray(parsed.announcements.items)) {
             parsed.announcements.items = [] as Array<AnnouncementItemModel>;
+          } else {
+            parsed.announcements.items = this.filterStableAnnouncements(parsed.announcements.items);
           }
           this.communityFeed = parsed;
           const cp = this.communityCachePath();
           if (cp.length > 0) {
-            writeTextFileSafe(cp, resp.result);
+            writeTextFileSafe(cp, JSON.stringify(parsed));
           }
           this.appendLog(`Community feed refreshed (tabs=${parsed.group_chat.tabs.length}, announcements=${parsed.announcements.items.length})`);
         } catch (_) {
@@ -494,7 +540,11 @@ export class SessionStore {
       if (parsed.defaultSpawnIndependentWindow !== undefined) {
         this.prefs.defaultSpawnIndependentWindow = parsed.defaultSpawnIndependentWindow;
       }
-      if (parsed.updateChannel) this.prefs.updateChannel = parsed.updateChannel;
+      this.prefs.updateChannel = 'stable';
+      if (parsed.tailscaleMode !== undefined) {
+        const tm = Math.round(parsed.tailscaleMode);
+        this.prefs.tailscaleMode = (tm >= 0 && tm <= 2) ? tm : 0;
+      }
       if (parsed.snugEnabled !== undefined) this.prefs.snugEnabled = parsed.snugEnabled;
       if (parsed.snugDensityPct !== undefined) this.prefs.snugDensityPct = parsed.snugDensityPct;
       if (parsed.snugHeightPolicy !== undefined) this.prefs.snugHeightPolicy = parsed.snugHeightPolicy;
@@ -737,6 +787,8 @@ export class SessionStore {
     }
     this.userInitiatedDisconnect = false;
     this.connecting = true;
+    this.linkMode = '';
+    this.linkTransport = '';
     this.activeTarget = cleanTarget;
     this.activePin = pin.trim();
     this.statusText = `正在连接 ${cleanTarget}...`;
@@ -788,6 +840,7 @@ export class SessionStore {
     this.topologyWindows = [];
     this.activeWindows = [];
     this.linkMode = '';
+    this.linkTransport = '';
     this.rttMs = 0;
     this.statusText = '已断开连接';
     this.appendLog('Disconnected remote session');
@@ -1509,10 +1562,11 @@ export class SessionStore {
   }
 
   triggerUpdateCheck(): void {
+    this.prefs.updateChannel = 'stable';
     this.updateInfo = new UpdateCheckModel();
-    this.updateInfo.channel = this.prefs.updateChannel;
+    this.updateInfo.channel = 'stable';
     this.bumpRevision();
-    OpenUUNative.checkUpdate(this.prefs.updateChannel);
+    OpenUUNative.checkUpdate('stable');
   }
 
   toggleHostPrivacyScreen(): void {
@@ -1525,7 +1579,7 @@ export class SessionStore {
 
   private onNativeEvent(kind: string, payload: string): void {
     if (kind === 'status') {
-      this.statusText = payload;
+      this.statusText = translateCoreStatus(this.prefs.language, payload);
       this.appendLog(`[Status] ${payload}`);
       const lower = payload.toLowerCase();
       if (lower.indexOf('disconnected from host') >= 0 || lower === 'disconnected') {
@@ -1764,6 +1818,7 @@ export class SessionStore {
 
       if (t === 'link_quality') {
         this.linkMode = evt.link_mode ?? this.linkMode;
+        this.linkTransport = evt.link_transport ?? '';
         this.rttMs = evt.rtt_ms ?? this.rttMs;
         this.remoteAddr = evt.remote_addr ?? this.remoteAddr;
         this.peerOs = evt.peer_os ?? this.peerOs;

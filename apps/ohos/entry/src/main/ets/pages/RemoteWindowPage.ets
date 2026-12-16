@@ -68,7 +68,8 @@ struct RemoteWindowPage {
             return;
           }
           const store = SessionStore.getInstance();
-          const link = store.linkMode.length > 0 ? `${store.linkMode} ${store.rttMs}ms` : store.statusText;
+          const routeMode = store.linkTransport === 'tailscale_system' ? 'Tailscale' : store.linkMode;
+          const link = routeMode.length > 0 ? `${routeMode} ${store.rttMs}ms` : store.statusText;
           const errPart = (st.err && st.err.length > 0) ? ` · ${st.err}` : '';
           this.diagLine = `收包 ${rx} · 解码 ${df} · Surface:${st.surface ? 'OK' : 'NO'} · ${link}${errPart}`;
         } catch (_) {
