@@ -166,11 +166,8 @@ final class CommunityFeedManager: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                let interval = self.effectiveRefreshIntervalSec
-                if let last = self.lastFetchMonotonic, Date().timeIntervalSince(last) >= interval {
-                    await self.refresh(force: false)
-                }
+                guard let self, MenuBarAndDockCoordinator.hasOpenUserWindows() else { return }
+                await self.refreshIfStale()
             }
         }
     }
@@ -236,6 +233,13 @@ final class CommunityFeedManager: ObservableObject {
         }
     }
 
+    func refreshIfStale() async {
+        if let last = lastFetchMonotonic {
+            guard Date().timeIntervalSince(last) >= effectiveRefreshIntervalSec else { return }
+        }
+        await refresh(force: false)
+    }
+
     /// Starts the per-launch relative 30-minute refresh countdown.
     /// Each client counts down from its own launch time (with a small random startup delay),
     /// ensuring global clients do not refresh at the same wall-clock second.
@@ -247,13 +251,17 @@ final class CommunityFeedManager: ObservableObject {
             try? await Task.sleep(for: .milliseconds(startupDelayMs))
             guard !Task.isCancelled, let self else { return }
 
-            await self.refresh(force: false)
+            if MenuBarAndDockCoordinator.hasOpenUserWindows() {
+                await self.refresh(force: false)
+            }
 
             while !Task.isCancelled {
                 let waitSec = self.effectiveRefreshIntervalSec
                 try? await Task.sleep(for: .seconds(waitSec))
                 guard !Task.isCancelled else { break }
-                await self.refresh(force: false)
+                if MenuBarAndDockCoordinator.hasOpenUserWindows() {
+                    await self.refresh(force: false)
+                }
             }
         }
     }

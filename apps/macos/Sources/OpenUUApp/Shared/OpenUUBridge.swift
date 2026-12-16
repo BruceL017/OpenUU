@@ -400,6 +400,10 @@ final class OpenUUBridge: @unchecked Sendable {
         _ = openuu_start_discovery(runtime)
     }
 
+    func setBackgroundIdle(_ isIdle: Bool) {
+        _ = openuu_set_background_idle(runtime, isIdle)
+    }
+
     func listPeers() -> [DiscoveredPeer] {
         guard let cstr = openuu_list_peers_json(runtime) else { return [] }
         defer { openuu_free_string(cstr) }

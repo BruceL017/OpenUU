@@ -647,6 +647,7 @@ public sealed class EncodedVideoPacket
     public ushort Width { get; init; }
     public ushort Height { get; init; }
     public byte[] Data { get; init; } = Array.Empty<byte>();
+    public long ArrivalUnixUs { get; set; }
 }
 
 public sealed class EncodedAudioPacket
@@ -674,7 +675,8 @@ public sealed record VideoStreamTelemetry(
     int LastFrameBytes,
     bool IsLastKeyframe,
     int SkippedBurstFrames,
-    long UpdatedAtTicks
+    long UpdatedAtTicks,
+    bool IsHardwareDecode = false
 );
 
 public sealed class LinkDiagReportModel

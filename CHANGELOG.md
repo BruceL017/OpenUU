@@ -4,6 +4,36 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.3-exp.2] - 2026-12-16
+
+### English
+
+OpenUU v0.12.3-exp.2 is an opt-in Beta. The stable channel remains on v0.12.1.
+
+- **Windows → macOS clipboard catch-up, modifier alignment, and titlebar double-click ([#57](https://github.com/onekb/OpenUU/issues/57)).**
+  - Text or images copied before opening a remote session are now pushed on demand solely to the active session when pressing Paste (preserving password-manager concealed markers, local invite-code exclusions, pre-existing `FileDrop` exclusions, and in-flight remote copy protection), paired with a deterministic Host-side clipboard commit barrier on macOS and Windows so `⌘V` / `Ctrl+V` waits for clipboard commits without artificial client-side keystroke delays.
+  - Aligned `Ctrl ↔ Command` wire `CGKeyCode` values with modifier bitmasks and fixed modifier `KeyUp` / window-deactivation release ordering so tapping `Ctrl` or switching windows no longer asserts `⌃⌘` together or leaves modifiers stuck.
+  - Preserved per-button `MouseDown` click counts across paired `MouseUp` events in WPF `ProxyWindow` (restoring macOS titlebar double-click zoom/fill) and accumulated sub-notch smooth wheel deltas.
+- **Windows D3D11VA hardware decode, AVX2 color conversion, and display-matched stream sizing ([#56](https://github.com/onekb/OpenUU/issues/56)).** `openuu_win_media.dll` adds D3D11VA hardware H.264/HEVC decoding (with automatic software fallback) and AVX2 SIMD `NV12 → BGRA` conversion; `VideoDisplayRenderer` switches to non-blocking buffered `WriteableBitmap` presentation with render-tier-aware scaling, and Auto/preset quality modes negotiate `maxLongEdge` from the physical pixel dimensions of open proxy windows.
+- **macOS and core background idle power reductions ([#55](https://github.com/onekb/OpenUU/issues/55)).** Closing all OpenUU windows on macOS now signals `openuu_set_background_idle`, stopping active mDNS query browsing and suspending unused prewarmed relay endpoints after 60 seconds while keeping active Host listeners and live sessions intact. `mdns-sd` excludes virtual/tunnel/Apple P2P interfaces (`utun*`, `awdl*`, `llw*`, `anpi*`, `lo*`) when physical LAN interfaces are present, `iroh` disables false-positive HTTP `captive_portal_check` probe loops behind HTTPS relays, HTTP clients are pooled, and Cloudflare STUN DoH lookups are cached for 30 minutes.
+- **Linux / KDE Wayland Host startup fix ([#54](https://github.com/onekb/OpenUU/issues/54)).** Omitted `persist_mode` and `restore_token` from `ScreenCast.SelectSources` when attached to a `RemoteDesktop` portal session (preventing `xdg-desktop-portal-kde` rejection while keeping persistence on `RemoteDesktop.SelectDevices`).
+- Includes all v0.12.3-exp.1 changes (mobile zoomed cursor alignment [#25](https://github.com/onekb/OpenUU/issues/25) and opt-in cross-subnet private IP direct probing [#42](https://github.com/onekb/OpenUU/issues/42)).
+- **Installation.** End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages and plugins are unsigned. Android uses build 1203. iOS and HarmonyOS packages require signing. Verify downloads with `SHA256SUMS.txt`.
+
+### 简体中文
+
+OpenUU v0.12.3-exp.2 为自愿试用的 Beta 版，稳定通道仍为 v0.12.1。
+
+- **跨系统连接前剪贴板补发、修饰键对齐与双击标题栏修复（[#57](https://github.com/onekb/OpenUU/issues/57)）。**
+  - 连接建立前已在本地复制的文字或图片，现会在按下粘贴快捷键时按需向当前活动会话单播补发（保留密码管理器隐私剪贴板过滤、本机邀请码/设备码排除、连接前 `FileDrop` 不误触发文件传输，以及远端刚复制时的防覆盖保护），并在 macOS 与 Windows 被控端加入主线程剪贴板落盘栅栏，无需客户端延迟发键即可确保落盘后再注入 `⌘V` / `Ctrl+V`。
+  - 对齐 `Ctrl ↔ Command` 映射下的线上 `CGKeyCode` 与修饰位掩码，修正修饰键松开与窗口失焦时的释放顺序，避免单按 `Ctrl` 误触发 `⌃⌘` 或切走窗口后卡修饰键。
+  - 在 Windows WPF 代理窗口中按鼠标按钮保持 `MouseDown` 与配对 `MouseUp` 的点击次数一致（恢复 macOS 窗口双击标题栏缩放/填充响应），并对高精度平滑滚轮微步做余数累加。
+- **Windows D3D11VA 硬件解码、AVX2 色彩转换与按窗口尺寸协商分辨率（[#56](https://github.com/onekb/OpenUU/issues/56)）。** `openuu_win_media.dll` 新增 D3D11VA 硬件解码（自动软解兜底）与 AVX2 SIMD `NV12 → BGRA` 转换；`VideoDisplayRenderer` 改为非阻塞多缓冲 `WriteableBitmap` 呈现并按渲染层级动态选择缩放算法，自动与预设画质模式下按客户端代理窗口实际物理像素长边协商编码上限。
+- **macOS 与核心层后台待机能耗优化（[#55](https://github.com/onekb/OpenUU/issues/55)）。** macOS 关闭全部用户窗口驻留菜单栏时自动进入后台空闲态（`openuu_set_background_idle`），停止主动 mDNS 局域网轮询并在 60 秒后休眠未使用的预热中继端点（不影响被控监听与活动远控会话）；有物理网卡时自动排除 `utun*`、`awdl*`、`llw*`、`anpi*`、`lo*` 等虚拟接口上的多余 `:5353` 套接字，关闭 HTTPS 中继下误判导致的 `iroh` `captive_portal_check` 高频 TLS 探测，复用 HTTP 连接池并缓存 Cloudflare STUN DoH 解析 30 分钟。
+- **Linux / KDE Wayland 被控端启动修复（[#54](https://github.com/onekb/OpenUU/issues/54)）。** 在 `RemoteDesktop` 会话下调用 `ScreenCast.SelectSources` 时不再附带 `persist_mode` 与 `restore_token`（避免被 `xdg-desktop-portal-kde` 拒绝，授权持久化继续由 `RemoteDesktop.SelectDevices` 承担）。
+- 包含 v0.12.3-exp.1 的全部改动（移动端画面放大光标与落点对齐 [#25](https://github.com/onekb/OpenUU/issues/25)、跨子网私网直连探测开关 [#42](https://github.com/onekb/OpenUU/issues/42)）。
+- **安装提示。** 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 安装包和插件未签名。Android 构建号为 1203。iOS 和鸿蒙包需自行签名。请用 `SHA256SUMS.txt` 校验下载文件。
+
 ## [v0.12.3-exp.1] - 2026-12-15
 
 ### English

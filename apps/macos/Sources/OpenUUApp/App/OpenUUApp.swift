@@ -385,6 +385,7 @@ final class AppState: ObservableObject {
     private var discoveryTimer: Timer?
     private var presenceTickCounter: Int = 0
     private var didStartBackgroundServices = false
+    private var hasOpenUserWindows = false
     private var updaterCancellables: Set<AnyCancellable> = []
 
     var connectedSessions: [RemotePeerSession] {
@@ -426,7 +427,7 @@ final class AppState: ObservableObject {
         UserDefaults.standard.set(hostPIN, forKey: PrefKey.hostPIN)
 
         OpenUULogger.shared.onEntryAppended = { [weak self] entry in
-            guard let self else { return }
+            guard let self, self.hasOpenUserWindows else { return }
             self.logEntries.append(entry)
             if self.logEntries.count > 400 {
                 self.logEntries.removeFirst(self.logEntries.count - 400)
@@ -555,6 +556,15 @@ final class AppState: ObservableObject {
         )
     }
 
+    func reconcileClipboardSyncState() {
+        let shouldRun = (isHostRunning && hasActiveHostClient) || connectedHostCount > 0
+        if shouldRun {
+            clipboardSync.start()
+        } else {
+            clipboardSync.stop()
+        }
+    }
+
     private func syncHostAudioPreferences() {
         let effectiveEnabled = remoteAudioEnabled && clientRequestedAudioEnabled
         let effectiveMuteHost = clientRequestedMuteHost ?? muteHostAudioDuringRemote
@@ -590,7 +600,7 @@ final class AppState: ObservableObject {
                         self.clientRequestedMuteHost = nil
                         self.syncHostAudioPreferences()
                         self.refreshIdentitySnapshot()
-                        self.clipboardSync.start()
+                        self.reconcileClipboardSyncState()
                         self.notificationMonitor.start()
                         Task { @MainActor in
                             _ = await self.sleepPreventer.ensureDisplayAwake()
@@ -607,9 +617,7 @@ final class AppState: ObservableObject {
                         self.clientRequestedMuteHost = nil
                         self.hostLink = nil
                         self.notificationMonitor.stop()
-                        if self.connectedHostCount == 0 {
-                            self.clipboardSync.stop()
-                        }
+                        self.reconcileClipboardSyncState()
                         self.stopAllHostStreams()
                     }
                 }
@@ -798,13 +806,16 @@ final class AppState: ObservableObject {
                     self.syncHostAudioPreferences()
                 }
             case "clipboard_sync":
+                let commitToken = self.inputInjector.beginPendingClipboardCommit()
                 Task { @MainActor in
+                    defer { commitToken.complete() }
                     self.clipboardSync.applyRemoteClipboard(
                         hash: evt.content_hash ?? "",
                         clipKind: evt.clip_kind ?? 0,
                         text: evt.text,
                         mimeType: evt.mime_type,
-                        imageBase64: evt.image_b64
+                        imageBase64: evt.image_b64,
+                        sourceBridge: self.hostBridge
                     )
                 }
             case "file_drop":
@@ -1149,9 +1160,7 @@ final class AppState: ObservableObject {
         if selectedSessionID == id {
             selectedSessionID = connectedSessions.first?.id
         }
-        if connectedHostCount == 0 && !isHostRunning {
-            clipboardSync.stop()
-        }
+        reconcileClipboardSyncState()
         objectWillChange.send()
     }
 
@@ -1160,9 +1169,7 @@ final class AppState: ObservableObject {
             sess.disconnect()
         }
         selectedSessionID = nil
-        if !isHostRunning {
-            clipboardSync.stop()
-        }
+        reconcileClipboardSyncState()
         statusLog = L10n.t("log.disconnected_all")
         objectWillChange.send()
     }
@@ -1204,7 +1211,9 @@ final class AppState: ObservableObject {
         sess.showDebugHUD = showDebugHUD
         sess.qualityMode = defaultQualityMode
         sess.onStateMutated = { [weak self] in
-            self?.objectWillChange.send()
+            guard let self else { return }
+            self.reconcileClipboardSyncState()
+            self.objectWillChange.send()
         }
         sess.onStatusLog = { [weak self] msg in
             self?.statusLog = msg
@@ -1218,7 +1227,8 @@ final class AppState: ObservableObject {
         }
         sess.onConnected = { [weak self] connectedSess, remoteName, remoteDevID in
             guard let self else { return }
-            self.clipboardSync.start()
+            self.reconcileClipboardSyncState()
+            self.clipboardSync.resetPeerState(connectedSess.bridge)
             self.clientNotificationManager.requestPermissionIfNeeded()
             let saved = self.deviceBook.recordConnectedHost(
                 existingID: connectedSess.id,
@@ -1236,20 +1246,22 @@ final class AppState: ObservableObject {
             self.refreshIdentitySnapshot()
             self.objectWillChange.send()
         }
-        sess.onRemoteClipboard = { [weak self] hash, kind, text, mime, imgB64 in
+        sess.onRemoteClipboard = { [weak self, weak sess] hash, kind, text, mime, imgB64 in
             self?.clipboardSync.applyRemoteClipboard(
                 hash: hash,
                 clipKind: kind,
                 text: text,
                 mimeType: mime,
-                imageBase64: imgB64
+                imageBase64: imgB64,
+                sourceBridge: sess?.bridge
             )
         }
         sess.onRemoteClipboardFile = { [weak self] url in
             self?.enqueueClipboardFile(url)
         }
-        sess.onBeforePasteShortcut = { [weak self] in
-            self?.clipboardSync.syncNowIfChanged()
+        sess.onBeforePasteShortcut = { [weak self, weak sess] in
+            guard let self, let sess, sess.phase.isConnected else { return }
+            self.clipboardSync.syncNowIfChanged(target: sess.bridge)
         }
         sess.onPresentNotification = { [weak self] srcSess, bid, appTitle, title, subtitle, body, icon in
             guard let self else { return }
@@ -1334,42 +1346,55 @@ final class AppState: ObservableObject {
 
     func refreshIdentitySnapshot(syncWanFields: Bool = false) {
         guard let snap = hostBridge.getIdentitySnapshot() else { return }
-        myFormattedDeviceCode = snap.formatted_code
-        myRawDeviceCode = snap.device_code
-        myHostTicket = snap.host_ticket
-        if isHostRunning {
+        if myFormattedDeviceCode != snap.formatted_code {
+            myFormattedDeviceCode = snap.formatted_code
+        }
+        if myRawDeviceCode != snap.device_code {
+            myRawDeviceCode = snap.device_code
+        }
+        if myHostTicket != snap.host_ticket {
+            myHostTicket = snap.host_ticket
+        }
+        if isHostRunning && rawCoordStatus != snap.coord_status {
             rawCoordStatus = snap.coord_status
-            coordStatusText = L10n.translateCoreMessage(snap.coord_status)
-        }
-        var byID: [String: TrustedPeerModel] = [:]
-        for p in snap.trusted_peers {
-            byID[p.device_id] = p
-        }
-        for sess in sessions.values {
-            if let sSnap = sess.bridge.getIdentitySnapshot() {
-                for p in sSnap.trusted_peers {
-                    if let ex = byID[p.device_id] {
-                        if p.last_connected_ms >= ex.last_connected_ms {
-                            byID[p.device_id] = p
-                        }
-                    } else {
-                        byID[p.device_id] = p
-                    }
-                }
+            let translated = L10n.translateCoreMessage(snap.coord_status)
+            if coordStatusText != translated {
+                coordStatusText = translated
             }
         }
-        let mergedTrusted = byID.values.sorted { $0.last_connected_ms > $1.last_connected_ms }
-        trustedPeers = mergedTrusted
-        deviceBook.syncFromTrustedPeers(mergedTrusted)
+        // `SHARED_IDENTITIES` in openuu-core shares the same `DeviceIdentity` across `hostBridge`
+        // and all `RemotePeerSession` bridges, so `snap.trusted_peers` is already authoritative.
+        let mergedTrusted = snap.trusted_peers.sorted { $0.last_connected_ms > $1.last_connected_ms }
+        if trustedPeers != mergedTrusted {
+            trustedPeers = mergedTrusted
+            deviceBook.syncFromTrustedPeers(mergedTrusted)
+        }
 
         if syncWanFields {
-            wanCoordURL = snap.wan_config.coord_url
-            wanRelayURL = snap.wan_config.relay_url
-            wanRelayAuthToken = snap.wan_config.relay_auth_token ?? ""
-            wanEnablePublicFallback = snap.wan_config.enable_public_fallback
-            wanAllowInsecureTLS = snap.wan_config.allow_insecure_tls
-            wanAllowDirectInterface = snap.wan_config.allow_direct_interface ?? false
-            wanAllowCrossSubnetLan = snap.wan_config.allow_cross_subnet_lan ?? false
+            if wanCoordURL != snap.wan_config.coord_url {
+                wanCoordURL = snap.wan_config.coord_url
+            }
+            if wanRelayURL != snap.wan_config.relay_url {
+                wanRelayURL = snap.wan_config.relay_url
+            }
+            let nextToken = snap.wan_config.relay_auth_token ?? ""
+            if wanRelayAuthToken != nextToken {
+                wanRelayAuthToken = nextToken
+            }
+            if wanEnablePublicFallback != snap.wan_config.enable_public_fallback {
+                wanEnablePublicFallback = snap.wan_config.enable_public_fallback
+            }
+            if wanAllowInsecureTLS != snap.wan_config.allow_insecure_tls {
+                wanAllowInsecureTLS = snap.wan_config.allow_insecure_tls
+            }
+            let nextDirect = snap.wan_config.allow_direct_interface ?? false
+            if wanAllowDirectInterface != nextDirect {
+                wanAllowDirectInterface = nextDirect
+            }
+            let nextCross = snap.wan_config.allow_cross_subnet_lan ?? false
+            if wanAllowCrossSubnetLan != nextCross {
+                wanAllowCrossSubnetLan = nextCross
+            }
         }
     }
 
@@ -1707,10 +1732,17 @@ final class AppState: ObservableObject {
         inputInjector.setVirtualDisplayID(0)
         virtualDisplayManager.destroyVirtualDisplay()
         isHostRunning = false
+        notificationMonitor.stop()
+        reconcileClipboardSyncState()
         updateHostPowerAssertions()
         rawCoordStatus = ""
         coordStatusText = L10n.t("host.not_listening")
         statusLog = L10n.t("log.host_stopped")
+        if !hasOpenUserWindows {
+            probeBridge.setBackgroundIdle(true)
+        } else {
+            probeBridge.startDiscovery()
+        }
     }
 
     private func stopAllHostStreams() {
@@ -1774,7 +1806,12 @@ final class AppState: ObservableObject {
     func startBackgroundServicesIfNeeded() {
         guard !didStartBackgroundServices else { return }
         didStartBackgroundServices = true
-        startDiscovery()
+        refreshIdentitySnapshot(syncWanFields: true)
+        if hasOpenUserWindows {
+            startDiscovery()
+        } else {
+            probeBridge.setBackgroundIdle(true)
+        }
         updater.startScheduledChecks()
         communityFeed.startScheduledRefresh()
 
@@ -2069,15 +2106,59 @@ final class AppState: ObservableObject {
         statusLog = diagOptimizationFeedback
     }
 
+    /// Suspends UI polling timers, LAN mDNS browsing, and unused prewarmed relay endpoints
+    /// whenever all OpenUU windows are closed (#55), and immediately resumes them on window open.
+    func handleUserWindowVisibilityChanged(hasOpenWindows: Bool) {
+        let changed = (hasOpenUserWindows != hasOpenWindows)
+        hasOpenUserWindows = hasOpenWindows
+
+        if hasOpenWindows {
+            logEntries = OpenUULogger.shared.recentEntries(minLevel: .debug, limit: 400)
+            probeBridge.setBackgroundIdle(false)
+            if didStartBackgroundServices && (changed || discoveryTimer == nil) {
+                startDiscovery()
+                Task { @MainActor [weak self] in
+                    await self?.communityFeed.refreshIfStale()
+                }
+            }
+        } else {
+            discoveryTimer?.invalidate()
+            discoveryTimer = nil
+            if didStartBackgroundServices {
+                probeBridge.setBackgroundIdle(true)
+            }
+        }
+    }
+
     func startDiscovery() {
-        refreshIdentitySnapshot(syncWanFields: true)
+        refreshIdentitySnapshot(syncWanFields: false)
+        guard hasOpenUserWindows else {
+            discoveryTimer?.invalidate()
+            discoveryTimer = nil
+            probeBridge.setBackgroundIdle(true)
+            return
+        }
         probeBridge.startDiscovery()
+        let initialPeers = probeBridge.listPeers()
+        if discoveredPeers != initialPeers {
+            discoveredPeers = initialPeers
+        }
         probeAllSavedDevicesNow()
+        presenceTickCounter = 0
         discoveryTimer?.invalidate()
         discoveryTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.discoveredPeers = self.probeBridge.listPeers()
+                guard self.hasOpenUserWindows || MenuBarAndDockCoordinator.hasOpenUserWindows() else {
+                    self.discoveryTimer?.invalidate()
+                    self.discoveryTimer = nil
+                    self.probeBridge.setBackgroundIdle(true)
+                    return
+                }
+                let nextPeers = self.probeBridge.listPeers()
+                if self.discoveredPeers != nextPeers {
+                    self.discoveredPeers = nextPeers
+                }
                 if self.isHostRunning {
                     self.refreshIdentitySnapshot(syncWanFields: false)
                 }
@@ -2085,10 +2166,7 @@ final class AppState: ObservableObject {
                 // Poll WAN online status every 120s (60 * 2s) and only when a window is visible,
                 // using a single batched `/v1/resolve-batch` request to preserve public quota.
                 if self.presenceTickCounter % 60 == 0 {
-                    let hasVisibleWindow = NSApp.isActive || MenuBarAndDockCoordinator.hasOpenUserWindows()
-                    if hasVisibleWindow {
-                        self.probeAllSavedDevicesNow()
-                    }
+                    self.probeAllSavedDevicesNow()
                 }
             }
         }

@@ -109,9 +109,10 @@ impl RelayBindKey {
     }
 }
 
-const STUN_REFRESH_INTERVAL: Duration = Duration::from_secs(180);
+const STUN_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 const IDLE_CLIENT_STUN_MAX_AGE: Duration = Duration::from_secs(60);
 const RELAY_REPROBE_MIN_INTERVAL: Duration = Duration::from_secs(15);
+const BACKGROUND_IDLE_IROH_GRACE: Duration = Duration::from_secs(60);
 
 fn host_refresh_allowed(cfg: &WanConfig, pinned: bool) -> bool {
     (!pinned || cfg.allow_direct_interface)
@@ -230,6 +231,8 @@ struct SharedIrohState {
     host_leases: AtomicUsize,
     client_leases: AtomicUsize,
     runtime_refs: AtomicUsize,
+    background_idle: AtomicBool,
+    idle_sleep_abort: Mutex<Option<tokio::task::AbortHandle>>,
     #[cfg(feature = "embedded-tsnet")]
     tsnet_warm: Mutex<Option<tokio::task::JoinHandle<std::io::Result<quinn::Endpoint>>>>,
     network_change: watch::Sender<Option<Instant>>,
@@ -243,9 +246,19 @@ impl SharedIrohState {
             host_leases: AtomicUsize::new(0),
             client_leases: AtomicUsize::new(0),
             runtime_refs: AtomicUsize::new(0),
+            background_idle: AtomicBool::new(false),
+            idle_sleep_abort: Mutex::new(None),
             #[cfg(feature = "embedded-tsnet")]
             tsnet_warm: Mutex::new(None),
             network_change: watch::channel(None).0,
+        }
+    }
+
+    fn cancel_idle_sleep_timer(&self) {
+        if let Ok(mut guard) = self.idle_sleep_abort.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
         }
     }
 
@@ -342,7 +355,19 @@ impl SharedIrohClientLease {
 
 impl Drop for SharedIrohClientLease {
     fn drop(&mut self) {
-        self.shared.client_leases.fetch_sub(1, Ordering::SeqCst);
+        let prev = self.shared.client_leases.fetch_sub(1, Ordering::SeqCst);
+        if prev == 1
+            && self.shared.host_leases.load(Ordering::SeqCst) == 0
+            && self.shared.background_idle.load(Ordering::SeqCst)
+        {
+            if let Some(tokio_rt) = shared_tokio_runtime() {
+                schedule_shared_iroh_idle_sleep(
+                    tokio_rt,
+                    &self.shared,
+                    BACKGROUND_IDLE_IROH_GRACE,
+                );
+            }
+        }
     }
 }
 
@@ -736,16 +761,75 @@ async fn refresh_or_reset_shared_iroh(shared: &Arc<SharedIrohState>, changed: Op
     }
 }
 
+fn schedule_shared_iroh_idle_sleep(
+    tokio_rt: &Runtime,
+    shared: &Arc<SharedIrohState>,
+    grace: Duration,
+) {
+    shared.cancel_idle_sleep_timer();
+    if shared.is_in_use() || !shared.has_live_endpoint() {
+        return;
+    }
+    let shared_clone = Arc::clone(shared);
+    let join = tokio_rt.spawn(async move {
+        if !grace.is_zero() {
+            tokio::time::sleep(grace).await;
+        }
+        if shared_clone.background_idle.load(Ordering::SeqCst) && !shared_clone.is_in_use() {
+            close_shared_iroh_if_idle(&shared_clone).await;
+        }
+    });
+    if let Ok(mut guard) = shared.idle_sleep_abort.lock() {
+        if let Some(prev) = guard.replace(join.abort_handle()) {
+            prev.abort();
+        }
+    }
+}
+
+fn apply_background_idle_with_grace(rt: &OpenUURuntime, is_idle: bool, grace: Duration) {
+    if is_idle {
+        rt.shared_iroh.background_idle.store(true, Ordering::SeqCst);
+        if let Ok(mut guard) = rt.discovery.lock() {
+            let should_drop = if let Some(d) = guard.as_ref() {
+                d.stop_browsing();
+                !d.is_advertising()
+                    && !rt.host_running.load(Ordering::SeqCst)
+                    && rt.shared_iroh.host_leases.load(Ordering::SeqCst) == 0
+            } else {
+                false
+            };
+            if should_drop {
+                *guard = None;
+            }
+        }
+        schedule_shared_iroh_idle_sleep(rt.tokio_rt, &rt.shared_iroh, grace);
+    } else {
+        rt.shared_iroh
+            .background_idle
+            .store(false, Ordering::SeqCst);
+        rt.shared_iroh.cancel_idle_sleep_timer();
+    }
+}
+
 fn spawn_shared_iroh_prewarm(rt: &OpenUURuntime) {
-    if rt.shared_iroh.has_live_endpoint() || rt.shared_iroh.host_leases.load(Ordering::SeqCst) > 0 {
+    if rt.shared_iroh.background_idle.load(Ordering::SeqCst)
+        || rt.shared_iroh.has_live_endpoint()
+        || rt.shared_iroh.host_leases.load(Ordering::SeqCst) > 0
+    {
         return;
     }
     let id_arc = Arc::clone(&rt.identity);
     let shared = Arc::clone(&rt.shared_iroh);
     rt.tokio_rt.spawn(async move {
+        if shared.background_idle.load(Ordering::SeqCst) {
+            return;
+        }
         if let Ok(ep) = prewarm_shared_iroh_endpoint(&shared, &id_arc).await {
             // Warm up Home Relay WebSocket + QAD/UPnP in background so first Connect has zero cold-start lag
             let _ = tokio::time::timeout(Duration::from_millis(2500), ep.online()).await;
+            if shared.background_idle.load(Ordering::SeqCst) && !shared.is_in_use() {
+                close_shared_iroh_if_idle(&shared).await;
+            }
         }
     });
 }
@@ -2679,6 +2763,10 @@ pub unsafe extern "C" fn openuu_start_discovery(rt: *mut OpenUURuntime) -> i32 {
             return -1;
         }
         let rt = &*rt;
+        rt.shared_iroh
+            .background_idle
+            .store(false, Ordering::SeqCst);
+        rt.shared_iroh.cancel_idle_sleep_timer();
         spawn_shared_iroh_prewarm(rt);
         let self_id = rt.snapshot_identity().device_id;
         let Ok(mut guard) = rt.discovery.lock() else {
@@ -2696,6 +2784,22 @@ pub unsafe extern "C" fn openuu_start_discovery(rt: *mut OpenUURuntime) -> i32 {
             }
         }
         -3
+    }))
+    .unwrap_or(-99)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn openuu_set_background_idle(
+    rt: *mut OpenUURuntime,
+    is_idle: bool,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if rt.is_null() {
+            return -1;
+        }
+        let rt = &*rt;
+        apply_background_idle_with_grace(rt, is_idle, BACKGROUND_IDLE_IROH_GRACE);
+        0
     }))
     .unwrap_or(-99)
 }
@@ -8689,6 +8793,74 @@ mod tests {
             openuu_runtime_destroy(host_rt);
             let _ = std::fs::remove_dir_all(&tmp_h);
             let _ = std::fs::remove_dir_all(&tmp_c);
+        }
+    }
+
+    #[test]
+    fn ffi_background_idle_suspends_unused_discovery_and_prewarm_while_preserving_active_host() {
+        let _guard = FFI_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let suffix = now_epoch_ms();
+        let tmp_dir = std::env::temp_dir().join(format!("openuu-bg-idle-{suffix}"));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        unsafe {
+            let dir_c = CString::new(tmp_dir.to_string_lossy().as_ref()).unwrap();
+            let h_name = CString::new("Mac-Host-Idle").unwrap();
+            let p_name = CString::new("Mac-Probe-Idle").unwrap();
+            let host_rt = openuu_runtime_create_with_dir(h_name.as_ptr(), dir_c.as_ptr());
+            let probe_rt = openuu_runtime_create_with_dir(p_name.as_ptr(), dir_c.as_ptr());
+            assert!(!host_rt.is_null() && !probe_rt.is_null());
+
+            let offline_wan = CString::new(
+                r#"{"coord_url":"","relay_url":"https://127.0.0.1:1","relay_auth_token":"test","enable_public_fallback":false,"allow_insecure_tls":false}"#,
+            )
+            .unwrap();
+            assert_eq!(openuu_set_wan_config_json(host_rt, offline_wan.as_ptr()), 0);
+
+            // 1. Prewarmed idle endpoint + non-advertising mDNS discovery shut down when background idle
+            let ep = (*probe_rt)
+                .tokio_rt
+                .block_on(prewarm_shared_iroh_endpoint(
+                    &(*probe_rt).shared_iroh,
+                    &(*probe_rt).identity,
+                ))
+                .expect("prewarm should succeed");
+            assert!(!ep.is_closed());
+            let _ = openuu_start_discovery(probe_rt);
+
+            apply_background_idle_with_grace(&*probe_rt, true, Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(90));
+            assert!(
+                ep.is_closed(),
+                "unused prewarmed iroh endpoint must close after background idle grace"
+            );
+            assert!(
+                (*probe_rt).discovery.lock().unwrap().is_none(),
+                "non-advertising discovery daemon must shut down when background idle"
+            );
+
+            // 2. When Host is running, background idle must NEVER close the live Host endpoint
+            assert_eq!(openuu_set_background_idle(probe_rt, false), 0);
+            let _host_lease = SharedIrohHostLease::new(Arc::clone(&(*host_rt).shared_iroh));
+            let (host_ep, _, _) = (*host_rt)
+                .tokio_rt
+                .block_on(acquire_shared_iroh_for_host(
+                    &(*host_rt).shared_iroh,
+                    &(*host_rt).identity,
+                    0,
+                ))
+                .expect("host endpoint should bind");
+            apply_background_idle_with_grace(&*probe_rt, true, Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(90));
+            assert!(
+                !host_ep.is_closed(),
+                "active host endpoint must remain open while background idle"
+            );
+
+            drop(_host_lease);
+            openuu_runtime_destroy(probe_rt);
+            openuu_runtime_destroy(host_rt);
+            let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }
 }

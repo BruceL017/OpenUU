@@ -1029,16 +1029,29 @@ public sealed class AppState : ObservableBase, IDisposable
                 }
                 case "clipboard_sync":
                 {
-                    System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+                    var disp = System.Windows.Application.Current?.Dispatcher;
+                    if (disp != null)
                     {
-                        ClipboardSync.ApplyRemoteClipboard(
-                            evt.ContentHash ?? "",
-                            evt.ClipKind ?? 0,
-                            evt.Text,
-                            evt.MimeType,
-                            evt.ImageB64
-                        );
-                    });
+                        var commitToken = InputInjector.BeginPendingClipboardCommit();
+                        disp.BeginInvoke(() =>
+                        {
+                            try
+                            {
+                                ClipboardSync.ApplyRemoteClipboard(
+                                    evt.ContentHash ?? "",
+                                    evt.ClipKind ?? 0,
+                                    evt.Text,
+                                    evt.MimeType,
+                                    evt.ImageB64,
+                                    sourceBridge: HostBridge
+                                );
+                            }
+                            finally
+                            {
+                                commitToken.Complete();
+                            }
+                        });
+                    }
                     break;
                 }
                 case "file_drop":
@@ -1363,6 +1376,7 @@ public sealed class AppState : ObservableBase, IDisposable
         sess.OnConnected = (connectedSess, remoteName, remoteDevId) =>
         {
             ClipboardSync.Start();
+            ClipboardSync.ResetPeerState(connectedSess.Bridge);
             if (Tailscale.Mode != TailMode.Off)
             {
                 var active = connectedSess.Bridge.GetIdentitySnapshot();
@@ -1385,10 +1399,14 @@ public sealed class AppState : ObservableBase, IDisposable
         };
         sess.OnRemoteClipboard = (hash, kind, text, mime, imgB64) =>
         {
-            ClipboardSync.ApplyRemoteClipboard(hash, kind, text, mime, imgB64);
+            ClipboardSync.ApplyRemoteClipboard(hash, kind, text, mime, imgB64, sourceBridge: sess.Bridge);
         };
         sess.OnRemoteClipboardFile = EnqueueClipboardFile;
-        sess.OnBeforePasteShortcut = () => ClipboardSync.SyncNowIfChanged();
+        sess.OnBeforePasteShortcut = () =>
+        {
+            if (sess.IsConnected)
+                ClipboardSync.SyncNowIfChanged(sess.Bridge);
+        };
         sess.OnPresentNotification = (srcSess, bid, appTitle, title, sub, body, icon) =>
         {
             ClientNotificationManager.PresentRemoteNotification(

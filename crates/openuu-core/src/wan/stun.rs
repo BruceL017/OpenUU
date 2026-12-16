@@ -140,12 +140,38 @@ async fn select_destination(
     None
 }
 
+const CF_STUN_DOH_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+
 async fn cloudflare_stun_address() -> Option<SocketAddr> {
-    let reply = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_millis(450))
-        .build()
-        .ok()?
+    static DOH_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    static DOH_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(SocketAddr, std::time::Instant)>>> =
+        std::sync::OnceLock::new();
+
+    let cache = DOH_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((addr, fetched_at)) = *guard {
+            if fetched_at.elapsed() < CF_STUN_DOH_CACHE_TTL {
+                return Some(addr);
+            }
+        }
+    }
+
+    let client = match DOH_CLIENT.get() {
+        Some(c) => c.clone(),
+        None => {
+            let built = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_millis(450))
+                .pool_idle_timeout(Duration::from_secs(90))
+                .pool_max_idle_per_host(1)
+                .build()
+                .ok()?;
+            let _ = DOH_CLIENT.set(built.clone());
+            built
+        }
+    };
+
+    let reply = client
         .get("https://cloudflare-dns.com/dns-query?name=stun.cloudflare.com&type=A")
         .header(reqwest::header::ACCEPT, "application/dns-json")
         .send()
@@ -156,7 +182,11 @@ async fn cloudflare_stun_address() -> Option<SocketAddr> {
         .json::<serde_json::Value>()
         .await
         .ok()?;
-    cloudflare_a_record(&reply)
+    let resolved = cloudflare_a_record(&reply)?;
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((resolved, std::time::Instant::now()));
+    }
+    Some(resolved)
 }
 
 fn cloudflare_a_record(reply: &serde_json::Value) -> Option<SocketAddr> {

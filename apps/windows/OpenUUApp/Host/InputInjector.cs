@@ -26,6 +26,9 @@ public sealed class InputInjector : IDisposable
     private double _scrollRemX;
     private double _scrollRemY;
     private uint _lastScrollWinId;
+    private readonly object _clipCommitLock = new();
+    private int _pendingClipCommits;
+    private long _lastClipCommittedTickMs;
 
     public bool IsCurrentProcessAdmin { get; set; }
     public bool IsRunningAsSystem { get; set; }
@@ -48,6 +51,70 @@ public sealed class InputInjector : IDisposable
             Name = "OpenUU-InputWorker"
         };
         _workerThread.Start();
+    }
+
+    public sealed class ClipboardCommitToken
+    {
+        private Action? _onComplete;
+
+        internal ClipboardCommitToken(Action onComplete)
+        {
+            _onComplete = onComplete;
+        }
+
+        public void Complete()
+        {
+            Interlocked.Exchange(ref _onComplete, null)?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Registers an incoming <c>clipboard_sync</c> write before it hops onto the STA UI Dispatcher so any
+    /// immediately following <c>Ctrl+V</c> keystroke on the input worker waits for clipboard commit.
+    /// </summary>
+    public ClipboardCommitToken BeginPendingClipboardCommit()
+    {
+        lock (_clipCommitLock)
+        {
+            _pendingClipCommits++;
+        }
+        return new ClipboardCommitToken(() =>
+        {
+            lock (_clipCommitLock)
+            {
+                if (_pendingClipCommits > 0)
+                    _pendingClipCommits--;
+                _lastClipCommittedTickMs = Environment.TickCount64;
+                if (_pendingClipCommits == 0)
+                    Monitor.PulseAll(_clipCommitLock);
+            }
+        });
+    }
+
+    private void AwaitPendingClipboardCommits(int timeoutMs = 250)
+    {
+        long committedTick;
+        lock (_clipCommitLock)
+        {
+            if (_pendingClipCommits > 0)
+            {
+                long deadline = Environment.TickCount64 + timeoutMs;
+                while (_pendingClipCommits > 0)
+                {
+                    int remain = (int)(deadline - Environment.TickCount64);
+                    if (remain <= 0 || !Monitor.Wait(_clipCommitLock, remain))
+                        break;
+                }
+            }
+            committedTick = _lastClipCommittedTickMs;
+        }
+
+        if (committedTick > 0)
+        {
+            long elapsed = Environment.TickCount64 - committedTick;
+            if (elapsed >= 0 && elapsed < 8)
+                Thread.Sleep((int)(8 - elapsed));
+        }
     }
 
     public void HandleControlEvent(ControlEventMessage msg)
@@ -611,7 +678,7 @@ public sealed class InputInjector : IDisposable
         }
     }
 
-    private static void HandleKeyEvent(IntPtr hwnd, uint cgKeyCode, bool isDown, uint modifiers)
+    private void HandleKeyEvent(IntPtr hwnd, uint cgKeyCode, bool isDown, uint modifiers)
     {
         // Close remote window request from macOS / iOS / Android client (Cmd+W: keyCode=13, modifiers=8 or bit 256)
         if (hwnd != IntPtr.Zero && cgKeyCode == 13 /* W */ && ((modifiers & KeyCodeMapper.ModCmd) != 0 || (modifiers & 256u) != 0))
@@ -635,7 +702,7 @@ public sealed class InputInjector : IDisposable
 
         if (isDown && vk == 0x56 /* V */ && wantCtrl)
         {
-            Thread.Sleep(15); // Allow pre-paste ClipboardSync to settle on STA clipboard
+            AwaitPendingClipboardCommits();
         }
 
         var inputs = new List<Win32Interop.INPUT>(8);

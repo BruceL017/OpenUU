@@ -1288,11 +1288,7 @@ async fn probe_reachable_relay_configs(
     if relays.is_empty() {
         return Vec::new();
     }
-    let Ok(client) = wan_http_builder(allow_insecure_tls)
-        .timeout(Duration::from_millis(3500))
-        .connect_timeout(Duration::from_millis(2500))
-        .build()
-    else {
+    let Ok(client) = build_http_client(allow_insecure_tls) else {
         return relays
             .iter()
             .cloned()
@@ -1309,7 +1305,12 @@ async fn probe_reachable_relay_configs(
         handles.push(tokio::spawn(async move {
             let base = relay_url.to_string();
             let ping_url = format!("{}/ping", base.trim_end_matches('/'));
-            match client.get(&ping_url).send().await {
+            match client
+                .get(&ping_url)
+                .timeout(Duration::from_millis(3500))
+                .send()
+                .await
+            {
                 Ok(resp) if resp.status().is_success() => {
                     Some(build_relay_config(relay_url, Some(resp.headers()), &tok))
                 }
@@ -1500,9 +1501,18 @@ pub async fn bind_iroh_endpoint_with_port(
             )));
         }
 
+        let mut net_report_cfg = iroh::endpoint::NetReportConfig::default();
+        // Cloudflare-fronted HTTPS relays redirect plain `http://<relay>/generate_204` -> 301/308
+        // instead of 204, which otherwise tricks iroh 1.5 into setting `captive_portal = Some(true)`
+        // and forcing 3x full TLS `/probe` handshakes every 20-26s (#55). Keep `https_probes = true`
+        // for non-QAD relay selection while letting `FULL_REPORT_INTERVAL` (5m) and OS `netmon`
+        // link-change events drive re-probes.
+        net_report_cfg.captive_portal_check = false;
+
         builder
             .secret_key(identity.iroh_secret.clone())
             .alpns(vec![ALPN_OPENUU.to_vec()])
+            .net_report_config(net_report_cfg)
             .transport_config(quic_cfg)
     };
 
@@ -1830,12 +1840,31 @@ fn wan_http_builder(allow_insecure_tls: bool) -> reqwest::ClientBuilder {
     }
 }
 
-fn build_http_client(allow_insecure_tls: bool) -> Result<reqwest::Client> {
+fn build_pooled_http_client(allow_insecure_tls: bool) -> Result<reqwest::Client> {
     wan_http_builder(allow_insecure_tls)
         .timeout(Duration::from_secs(6))
         .connect_timeout(Duration::from_secs(4))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(2)
         .build()
         .map_err(|e| OpenUUError::Wan(format!("http client init failed: {e}")))
+}
+
+fn build_http_client(allow_insecure_tls: bool) -> Result<reqwest::Client> {
+    static STRICT_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    static INSECURE_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+
+    let slot = if allow_insecure_tls {
+        &INSECURE_CLIENT
+    } else {
+        &STRICT_CLIENT
+    };
+    if let Some(client) = slot.get() {
+        return Ok(client.clone());
+    }
+    let created = build_pooled_http_client(allow_insecure_tls)?;
+    let _ = slot.set(created.clone());
+    Ok(created)
 }
 
 pub async fn coord_register_heartbeat(
