@@ -460,9 +460,13 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         bool hasValidBgraForActiveSize = false;
         var sw = Stopwatch.StartNew();
         long lastSentTickMs = 0;
+        long lastMotionTickMs = 0;
         long lastSecureDeskWarnMs = -60_000;
         bool wasCaptureBlocked = false;
-        bool needsIdleRefine = false;
+        int idleRefineRemaining = 0;
+        const int MaxIdleRefinePasses = 6;
+        const int IdleRefineStartMs = 160;
+        const int IdleRefineDoneBytes = 512;
 
         try
         {
@@ -661,6 +665,8 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     _forceKeyframe = true;
                     lastHash = 0;
                     sentFramesAfterStart = 0;
+                    idleRefineRemaining = 0;
+                    lastMotionTickMs = frameStartMs;
                 }
 
                 bool wantForceIdr = _forceKeyframe || recoveryDue;
@@ -726,21 +732,23 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     lastHash = 0;
                 }
 
-                // Always emit an initial burst of 14 frames on stream start / keyframe request so any H.264/HEVC
-                // decoder DPB flushes immediately even on static windows, followed by a fast 140ms post-scroll
-                // quality refinement P-frame and lightweight 250ms keep-fresh (~30B).
+                // Emit an initial burst of 14 frames on stream start / keyframe request so hardware H.264/HEVC
+                // decoder DPBs flush immediately on static windows, then run up to 6 post-motion residual
+                // refinement passes (starting 160 ms after motion stops, terminating early once residual < 512 B)
+                // and drop to zero idle re-encodes once converged.
+                int intervalMs = Math.Max(15, 1000 / Math.Max(1, effFps));
                 bool isSameContent = (capRc == 0 || (capRc == 1 && curHash != 0 && curHash == lastHash));
                 bool isInitialWarmup = sentFramesAfterStart < 14;
-                int idleHoldMs = needsIdleRefine ? 140 : 250;
-                bool isUnchanged = !wantForceIdr &&
-                                   !isInitialWarmup &&
-                                   isSameContent &&
-                                   (frameStartMs - lastSentTickMs < idleHoldMs);
+                bool refineReady = isSameContent &&
+                                   idleRefineRemaining > 0 &&
+                                   (frameStartMs - lastMotionTickMs >= IdleRefineStartMs) &&
+                                   (frameStartMs - lastSentTickMs >= Math.Max(40, intervalMs));
+                bool shouldEncode = wantForceIdr || isInitialWarmup || !isSameContent || refineReady;
 
                 // Note: If DXGI AcquireNextFrame returned 0 (desktop unchanged) during initial warmup, keyframe request,
-                // or keep-fresh, bgraBuf already holds the latest valid desktop frame at activeEncW x activeEncH, so encode it!
+                // or residual refinement, bgraBuf already holds the latest valid desktop frame at activeEncW x activeEncH.
                 bool hasValidPixels = capRc == 1 || (capRc == 0 && hasValidBgraForActiveSize);
-                if (hasValidPixels && !isUnchanged)
+                if (hasValidPixels && shouldEncode)
                 {
                     if (wantForceIdr)
                     {
@@ -771,15 +779,18 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     {
                         if (isKey != 0 && Interlocked.Exchange(ref _relayRecoveryPending, 0) != 0 && relay)
                             nextRelayRecoveryMs = frameStartMs + RelayRecoveryCooldownMs;
-                        if (isSameContent)
+                        if (!isSameContent || isKey != 0 || isInitialWarmup)
                         {
-                            needsIdleRefine = false;
+                            idleRefineRemaining = MaxIdleRefinePasses;
+                            lastMotionTickMs = frameStartMs;
+                            if (capRc == 1 && curHash != 0)
+                                lastHash = curHash;
                         }
                         else
                         {
-                            needsIdleRefine = true;
-                            if (capRc == 1)
-                                lastHash = curHash;
+                            idleRefineRemaining = encodedBytes < IdleRefineDoneBytes
+                                ? 0
+                                : Math.Max(0, idleRefineRemaining - 1);
                         }
                         sentFramesAfterStart++;
                         if (sentFramesAfterStart == 1)
@@ -800,7 +811,6 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     }
                 }
 
-                int intervalMs = Math.Max(15, 1000 / Math.Max(1, effFps));
                 int elapsedMs = (int)(sw.ElapsedMilliseconds - frameStartMs);
                 int sleepMs = intervalMs - elapsedMs;
                 if (sleepMs > 1)

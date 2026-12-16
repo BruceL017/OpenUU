@@ -259,6 +259,40 @@ enum RelayStreamPolicyTests {
         precondition(policy.apply(low, previous: low) == low && policy.finish() == nil)
         _ = policy.apply(high, previous: mid)
         precondition(policy.apply(nil, previous: mid) == nil && policy.finish() == nil)
+
+        // Multi-pass post-motion residual refinement state machine
+        var refine = IdleRefinementState()
+        precondition(refine.passesRemaining == 0)
+        let seq1 = refine.armForFreshFrame()
+        precondition(refine.passesRemaining == IdleRefinementState.maxPasses)
+        precondition(IdleRefinementState.followUpDelay(frameInterval: 1.0 / 60.0) == 0.040)
+        precondition(IdleRefinementState.followUpDelay(frameInterval: 1.0 / 8.0) == 0.125)
+
+        // First two passes emit > 512 B residual deltas -> continue scheduling
+        precondition(refine.takePass(for: seq1) && refine.passesRemaining == 5)
+        precondition(refine.shouldScheduleNextPass(for: seq1, encodedBytes: 6400))
+        precondition(refine.takePass(for: seq1) && refine.passesRemaining == 4)
+        precondition(refine.shouldScheduleNextPass(for: seq1, encodedBytes: 1800))
+
+        // Third pass drops below 512 B -> converged early, stop scheduling remaining passes
+        precondition(refine.takePass(for: seq1) && refine.passesRemaining == 3)
+        precondition(!refine.shouldScheduleNextPass(for: seq1, encodedBytes: 320))
+        precondition(refine.passesRemaining == 0 && !refine.takePass(for: seq1))
+
+        // Fresh live frame invalidates any in-flight VT callback from an older refinement sequence
+        let seq2 = refine.armForFreshFrame()
+        precondition(seq2 != seq1)
+        precondition(refine.takePass(for: seq2))
+        let seq3 = refine.armForFreshFrame()
+        precondition(!refine.takePass(for: seq2))
+        precondition(!refine.shouldScheduleNextPass(for: seq2, encodedBytes: 4096))
+        // Exhausting all 6 passes stops cleanly even if residuals stay >= 512 B
+        for remaining in (0..<IdleRefinementState.maxPasses).reversed() {
+            precondition(refine.takePass(for: seq3))
+            let hasMore = refine.shouldScheduleNextPass(for: seq3, encodedBytes: 2048)
+            precondition(hasMore == (remaining > 0))
+        }
+        precondition(!refine.takePass(for: seq3))
     }
 
     static func checkDirectPath() {
@@ -382,6 +416,10 @@ enum RelayStreamPolicyTests {
                 engine.applyDynamicBitrateProperties(session: encoder, width: 480, height: 270, fps: budget.maxFPS)
                 precondition(get(kVTCompressionPropertyKey_ExpectedFrameRate) as? Int == budget.maxFPS)
                 precondition(get(kVTCompressionPropertyKey_AverageBitRate) as? Int == budget.maxBitrateKbps * 1000)
+                let maxGOP = get(kVTCompressionPropertyKey_MaxKeyFrameInterval) as? Int ?? 0
+                precondition(maxGOP >= 100_000, "expected ultra-long GOP, got \(maxGOP)")
+                let maxGOPDur = get(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration) as? Double ?? 0
+                precondition(maxGOPDur == 0.0, "expected unlimited GOP duration, got \(maxGOPDur)")
                 let limits = get(kVTCompressionPropertyKey_DataRateLimits) as? [Int]
                 precondition(limits == [budget.maxBitrateKbps * 125, 1])
             }

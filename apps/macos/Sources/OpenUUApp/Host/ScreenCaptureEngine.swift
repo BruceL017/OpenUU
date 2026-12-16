@@ -135,6 +135,49 @@ struct RelayResizePolicy {
     }
 }
 
+/// Multi-pass post-motion residual refinement state machine.
+/// After rapid motion or scrolling stops for `idleRefinementDelay` (180–250 ms), re-encodes the final static frame
+/// up to `maxPasses` times so VideoToolbox spends delta-frame budgets purely on high-frequency text residuals,
+/// terminating early as soon as an encoded refinement delta drops below `doneBytes` (512 B).
+struct IdleRefinementState: Sendable {
+    static let maxPasses = 6
+    static let doneBytes = 512
+
+    private(set) var passesRemaining = 0
+    private(set) var liveSequence: UInt64 = 0
+
+    @discardableResult
+    mutating func armForFreshFrame() -> UInt64 {
+        liveSequence &+= 1
+        passesRemaining = Self.maxPasses
+        return liveSequence
+    }
+
+    mutating func reset() {
+        liveSequence &+= 1
+        passesRemaining = 0
+    }
+
+    mutating func takePass(for sequence: UInt64) -> Bool {
+        guard sequence == liveSequence, passesRemaining > 0 else { return false }
+        passesRemaining -= 1
+        return true
+    }
+
+    mutating func shouldScheduleNextPass(for sequence: UInt64, encodedBytes: Int) -> Bool {
+        guard sequence == liveSequence else { return false }
+        if encodedBytes < Self.doneBytes {
+            passesRemaining = 0
+            return false
+        }
+        return passesRemaining > 0
+    }
+
+    static func followUpDelay(frameInterval: TimeInterval) -> TimeInterval {
+        max(0.040, frameInterval)
+    }
+}
+
 /// Bound recovery by a round trip plus decoder time. The transport already
 /// throttles loss reports. Coalesce duplicate surface requests in this interval.
 struct WANKeyframePolicy {
@@ -314,6 +357,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var expectedCaptureWidth: Int = 0
     private var expectedCaptureHeight: Int = 0
     private var idleRefineWorkItem: DispatchWorkItem?
+    private var idleRefinement = IdleRefinementState()
 
     var onEncodedFrame: ((_ codec: UInt8, _ flags: UInt8, _ windowID: UInt32, _ ptsUS: UInt64, _ width: UInt16, _ height: UInt16, _ data: Data) -> Void)?
     var onContentInsetDetected: ((_ windowID: UInt32, _ insetOrigin: CGPoint, _ croppedLogicalSize: CGSize) -> Void)?
@@ -811,6 +855,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             lastEncodedPixelBuffer = nil
             idleRefineWorkItem?.cancel()
             idleRefineWorkItem = nil
+            idleRefinement.reset()
             resizeDropBudget = networkTier == .wanRelay || activeTransportBudget != nil ? max(1, fps / 6) : 6
         }
         if isFloatingPopover {
@@ -1133,7 +1178,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         )
         let dataRateLimits = [peakBytesPerSec as CFNumber, 1 as CFNumber] as CFArray
         let fpsStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: (fps * 60) as CFNumber)
+        // Ultra-long GOP: never inject periodic 60s IDR spikes that cause text breathing or waste WAN budget;
+        // keyframes are emitted strictly on stream start, encoder resize/codec switch, or explicit client recovery.
+        if VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: Int32.max as CFNumber) != noErr {
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 100_000 as CFNumber)
+        }
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 0.0 as CFNumber)
         let rateStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: targetBitrate as CFNumber)
         let peakStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits)
         if fpsStatus != noErr || rateStatus != noErr || peakStatus != noErr {
@@ -1250,7 +1300,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         session: VTCompressionSession,
         imageBuffer: CVPixelBuffer,
         presentationTimeStamp: CMTime,
-        frameProperties: CFDictionary?
+        frameProperties: CFDictionary?,
+        refinementSequence: UInt64? = nil
     ) -> OSStatus {
         let generation = encoderGeneration
         let status = VTCompressionSessionEncodeFrame(
@@ -1267,7 +1318,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.captureQueue.async { [weak self] in
                 guard let self, self.encoderGeneration == generation,
                       self.stream != nil, !self.streamPaused else { return }
-                self.handleEncodedSampleBuffer(wrapped.value)
+                self.handleEncodedSampleBuffer(wrapped.value, refinementSequence: refinementSequence)
             }
         }
         if status == noErr, frameProperties != nil, coalesceKeyframes {
@@ -1283,7 +1334,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             guard let self else { return }
             let wasPaused = self.streamPaused
             self.streamPaused = paused
-            if wasPaused && !paused {
+            if paused {
+                self.idleRefineWorkItem?.cancel()
+                self.idleRefineWorkItem = nil
+                self.idleRefinement.reset()
+            } else if wasPaused {
                 self.requestKeyframeOnQueue()
             }
         }
@@ -1331,6 +1386,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 presentationTimeStamp: nextPTS,
                 frameProperties: props
             )
+            // Follow up static forced IDRs with multi-pass residual refinement so constrained WAN streams
+            // sharpen dense static text without waiting for further window damage.
+            self.scheduleIdleRefinement()
         } else if let activeStream = self.stream,
                   let filter = self.currentFilter,
                   let cfg = self.currentConfig {
@@ -1368,6 +1426,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.directRTT = nil
             self.idleRefineWorkItem?.cancel()
             self.idleRefineWorkItem = nil
+            self.idleRefinement.reset()
             self.lastEncodedPixelBuffer = nil
             self.croppedPixelBuffer = nil
             self.invalidateAllEncoders()
@@ -1446,7 +1505,6 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         } else {
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
         }
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 60.0 as CFNumber)
         applyDynamicBitrateProperties(session: session, width: width, height: height, fps: effFPS)
         VTCompressionSessionPrepareToEncodeFrames(session)
         let actualKey = "\(usingHEVC ? "hevc" : "h264")-\(width)x\(height)"
@@ -1560,34 +1618,49 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
         }
 
-        // Give text one refinement frame after scrolling stops.
+        // Converge high-frequency text residuals across up to 6 delta passes after motion/scrolling stops.
         scheduleIdleRefinement()
     }
 
     private func scheduleIdleRefinement() {
         idleRefineWorkItem?.cancel()
-        if let delay = idleRefinementDelay(frameInterval: currentConfig?.minimumFrameInterval.seconds ?? 0) {
-            let generation = encoderGeneration
-            let item = DispatchWorkItem { [weak self] in
-                guard let self, !self.streamPaused, self.encoderGeneration == generation,
-                      self.idleRefinementDelay(frameInterval: self.currentConfig?.minimumFrameInterval.seconds ?? 0) != nil,
-                      let session = self.compressionSession,
-                      let buf = self.lastEncodedPixelBuffer else { return }
-                let baseSec = (self.lastEncodedPTS.isValid && self.lastEncodedPTS.timescale > 0)
-                    ? self.lastEncodedPTS.seconds
-                    : CFAbsoluteTimeGetCurrent()
-                let nextPTS = CMTime(seconds: baseSec + 0.016, preferredTimescale: 1_000_000)
-                self.lastEncodedPTS = nextPTS
-                self.encodeFrame(
-                    session: session,
-                    imageBuffer: buf,
-                    presentationTimeStamp: nextPTS,
-                    frameProperties: nil
-                )
-            }
-            idleRefineWorkItem = item
-            captureQueue.asyncAfter(deadline: .now() + delay, execute: item)
+        idleRefineWorkItem = nil
+        let frameInterval = currentConfig?.minimumFrameInterval.seconds ?? 0
+        guard let delay = idleRefinementDelay(frameInterval: frameInterval) else {
+            idleRefinement.reset()
+            return
         }
+        let seq = idleRefinement.armForFreshFrame()
+        scheduleIdleRefinementPass(sequence: seq, delay: delay)
+    }
+
+    private func scheduleIdleRefinementPass(sequence: UInt64, delay: TimeInterval) {
+        let generation = encoderGeneration
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, !self.streamPaused, self.encoderGeneration == generation else { return }
+            let frameInterval = self.currentConfig?.minimumFrameInterval.seconds ?? 0
+            guard self.idleRefinementDelay(frameInterval: frameInterval) != nil,
+                  let session = self.compressionSession,
+                  let buf = self.lastEncodedPixelBuffer,
+                  self.idleRefinement.takePass(for: sequence) else {
+                return
+            }
+            let baseSec = (self.lastEncodedPTS.isValid && self.lastEncodedPTS.timescale > 0)
+                ? self.lastEncodedPTS.seconds
+                : CFAbsoluteTimeGetCurrent()
+            let stepSec = max(0.016, frameInterval > 0 ? frameInterval : 0.033)
+            let nextPTS = CMTime(seconds: baseSec + stepSec, preferredTimescale: 1_000_000)
+            self.lastEncodedPTS = nextPTS
+            self.encodeFrame(
+                session: session,
+                imageBuffer: buf,
+                presentationTimeStamp: nextPTS,
+                frameProperties: nil,
+                refinementSequence: sequence
+            )
+        }
+        idleRefineWorkItem = item
+        captureQueue.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     private static func hasVisibleBGRAPixels(_ pixelBuffer: CVPixelBuffer) -> Bool {
@@ -1776,7 +1849,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
     }
 
-    private func handleEncodedSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
+    private func handleEncodedSampleBuffer(_ sampleBuffer: CMSampleBuffer, refinementSequence: UInt64? = nil) {
         guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
 
         var isKeyframe = false
@@ -1903,5 +1976,16 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
         }
         onEncodedFrame?(wireCodec, flags, targetWindowID, ptsUS, encodedWidth, encodedHeight, annexB)
+
+        if let seq = refinementSequence, !isKeyframe {
+            let frameInterval = currentConfig?.minimumFrameInterval.seconds ?? 0
+            if idleRefinementDelay(frameInterval: frameInterval) != nil,
+               idleRefinement.shouldScheduleNextPass(for: seq, encodedBytes: annexB.count) {
+                scheduleIdleRefinementPass(
+                    sequence: seq,
+                    delay: IdleRefinementState.followUpDelay(frameInterval: frameInterval)
+                )
+            }
+        }
     }
 }

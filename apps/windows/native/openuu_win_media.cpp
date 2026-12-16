@@ -1038,7 +1038,10 @@ bool try_init_encoder_mft(
             set_variant_bool_or_u32(codecApi.Get(), CODECAPI_AVLowLatencyMode, true);
             set_variant_u32(codecApi.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
             set_variant_u32(codecApi.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 72);
-            set_variant_u32(codecApi.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<uint32_t>(std::max(24, enc->fps) * 60));
+            // Ultra-long GOP: avoid periodic 60s IDR spikes that waste WAN budget and cause text breathing.
+            if (!set_variant_u32(codecApi.Get(), CODECAPI_AVEncMPVGOPSize, 0x7FFFFFFFu)) {
+                set_variant_u32(codecApi.Get(), CODECAPI_AVEncMPVGOPSize, 100000u);
+            }
         }
 
         // 1. Configure Output MediaType first
@@ -1157,6 +1160,9 @@ bool try_init_encoder_mft(
             set_variant_bool_or_u32(codecApi.Get(), CODECAPI_AVLowLatencyMode, true);
             set_variant_u32(codecApi.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
             set_variant_u32(codecApi.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 72);
+            if (!set_variant_u32(codecApi.Get(), CODECAPI_AVEncMPVGOPSize, 0x7FFFFFFFu)) {
+                set_variant_u32(codecApi.Get(), CODECAPI_AVEncMPVGOPSize, 100000u);
+            }
         }
 
         MFT_OUTPUT_STREAM_INFO outStreamInfo = {};

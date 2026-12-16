@@ -4,6 +4,36 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.12.3-exp.3] - 2026-12-16
+
+### English
+
+OpenUU v0.12.3-exp.3 is an opt-in Beta. The stable channel remains on v0.12.1.
+
+- **Multi-pass post-motion text refinement and ultra-long GOP across macOS, Windows, and Linux Hosts.**
+  - After rapid scrolling or window switching stops (`160–250 ms`), Hosts now re-encode the final static frame across up to **6 residual delta passes** (terminating early as soon as a pass drops below `512 B` and dropping to `0 fps` once converged), sharpening quantized UI text without wasting idle bandwidth or CPU.
+  - Replaced periodic forced keyframe intervals (`60 s` on macOS VideoToolbox and Windows Media Foundation; `2 s` on Linux GStreamer) with ultra-long GOP settings so streams no longer suffer periodic IDR bitrate spikes or text quality pulsing; keyframes are emitted on stream start, resize/codec changes, or explicit decoder recovery.
+- **QUIC BBR congestion control for LAN, Tailscale, and direct WAN sessions.** Switched `openuu-core` QUIC transport profiles from Cubic to **BBR**, preventing sporadic Wi-Fi channel-scan or cross-ISP packet loss from multiplicatively halving the congestion window.
+- **Web Client WebGL2 anti-ringing Catmull-Rom upscaling and luma-only CAS sharpening.**
+  - Added a zero-bandwidth GPU post-processing pipeline (`enhance.js`) across the main workbench, Document PiP, and pop-out OS windows: `4×4` Catmull-Rom bicubic upscaling clamped to the local `2×2` texel range (eliminating white/black ringing halos) followed by `BT.709` luma-only Contrast-Adaptive Sharpening (`Sharpen: Standard` by default, live-switchable in the top bar without 4:2:0 chroma fringing).
+  - Fixed `fitStageCanvas` to size CSS layout from remote logical window dimensions rather than encoded stream resolution so adaptive WAN resolution shifts no longer resize the on-screen canvas.
+- Includes all v0.12.3-exp.1 and v0.12.3-exp.2 changes ([#25](https://github.com/onekb/OpenUU/issues/25), [#42](https://github.com/onekb/OpenUU/issues/42), [#54](https://github.com/onekb/OpenUU/issues/54), [#55](https://github.com/onekb/OpenUU/issues/55), [#56](https://github.com/onekb/OpenUU/issues/56), [#57](https://github.com/onekb/OpenUU/issues/57)).
+- **Installation.** End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages and plugins are unsigned. Android uses build 1203. iOS and HarmonyOS packages require signing. Verify downloads with `SHA256SUMS.txt`.
+
+### 简体中文
+
+OpenUU v0.12.3-exp.3 为自愿试用的 Beta 版，稳定通道仍为 v0.12.1。
+
+- **macOS、Windows 与 Linux 被控端静止后多轮残差补画质与超长 GOP 升级。**
+  - 快速滚动或切窗停止 `160–250 ms` 后，被控端按当前帧率节拍对最终静止帧连续修补最多 **6 轮高频残差**（单帧残差 `< 512 B` 即提前收敛并降为 `0 fps` 静默，同时去掉了 Windows 静止桌面原先每 `250 ms` 的空转重编），在不增加待机带宽与 CPU 占用的前提下显著提升静止后的文字锐度。
+  - 取消原先周期性强制插入大体积 IDR 关键帧的限制（macOS VideoToolbox 与 Windows Media Foundation 原为 `60 秒`，Linux GStreamer 原为 `2 秒`），统一升级为超长 GOP（仅在开流、尺寸/编码格式切换或解码恢复请求时发关键帧），消除周期性码率尖峰与文字「呼吸闪烁」。
+- **QUIC 传输拥塞控制升级为 BBR。** `openuu-core` 的局域网 / Tailscale 与公网直连 QUIC 配置由 Cubic 切换为 **BBR**，避免 Wi-Fi 信道扫描或跨网偶发丢包时拥塞窗口直接减半。
+- **网页控制端新增 WebGL2 防振铃 Catmull-Rom 放大与仅亮度 CAS 自适应锐化。**
+  - 在网页主工作台、置顶小窗（PiP）与拆出独立窗口中加入纯本机 GPU 画面增强管线（`enhance.js`）：放大显示时先做限制在邻近 `2×2` 像素极值内的 `4×4` Catmull-Rom 三次插值（消除文字边缘黑白振铃），再仅对 `BT.709` 亮度通道做对比度自适应锐化（默认开启「锐化：标准」，顶部栏可实时切换并重绘静态画面，不放大 `4:2:0` 色度彩边）。
+  - 修正主画布按远端逻辑窗口尺寸而非实时编码分辨率计算 CSS 布局尺寸，避免弱网自适应降分辨率时画布在屏幕上忽大忽小。
+- 包含 v0.12.3-exp.1 与 v0.12.3-exp.2 的全部改动（[#25](https://github.com/onekb/OpenUU/issues/25)、[#42](https://github.com/onekb/OpenUU/issues/42)、[#54](https://github.com/onekb/OpenUU/issues/54)、[#55](https://github.com/onekb/OpenUU/issues/55)、[#56](https://github.com/onekb/OpenUU/issues/56)、[#57](https://github.com/onekb/OpenUU/issues/57)）。
+- **安装提示。** 更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 安装包和插件未签名。Android 构建号为 1203。iOS 和鸿蒙包需自行签名。请用 `SHA256SUMS.txt` 校验下载文件。
+
 ## [v0.12.3-exp.2] - 2026-12-16
 
 ### English

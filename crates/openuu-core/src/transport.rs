@@ -109,7 +109,8 @@ impl ServerCertVerifier for PinnedOrTofuVerifier {
     }
 }
 
-/// Low-latency LAN QUIC profile (safe 1200-byte initial MTU for WireGuard/Tailscale/IPv6 compatibility).
+/// Low-latency LAN / Tailscale QUIC profile (safe 1200-byte initial MTU for WireGuard/Tailscale/IPv6 compatibility).
+/// Uses BBR so sporadic Wi-Fi / AWDL packet loss does not multiplicatively halve the congestion window like Cubic.
 fn lan_transport_config() -> Arc<TransportConfig> {
     let mut cfg = TransportConfig::default();
     cfg.keep_alive_interval(Some(Duration::from_secs(2)));
@@ -121,13 +122,14 @@ fn lan_transport_config() -> Arc<TransportConfig> {
     cfg.initial_mtu(1200);
     cfg.min_mtu(1200);
     cfg.mtu_discovery_config(None);
-    let mut cubic = quinn::congestion::CubicConfig::default();
-    cubic.initial_window(2 * 1024 * 1024);
-    cfg.congestion_controller_factory(Arc::new(cubic));
+    let mut bbr = quinn::congestion::BbrConfig::default();
+    bbr.initial_window(512 * 1024);
+    cfg.congestion_controller_factory(Arc::new(bbr));
     Arc::new(cfg)
 }
 
-/// WAN / Public IPv6 / DDNS QUIC profile: avoids 2 MiB initial burst that causes ISP router Bufferbloat.
+/// WAN / Public IPv6 / DDNS QUIC profile: uses BBR without an oversized initial burst so cross-ISP links
+/// sustain throughput under random loss without triggering home-router bufferbloat.
 pub(crate) fn wan_transport_config() -> Arc<TransportConfig> {
     let mut cfg = TransportConfig::default();
     cfg.keep_alive_interval(Some(Duration::from_secs(3)));
@@ -139,6 +141,7 @@ pub(crate) fn wan_transport_config() -> Arc<TransportConfig> {
     cfg.initial_mtu(1200);
     cfg.min_mtu(1200);
     cfg.mtu_discovery_config(None);
+    cfg.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
     Arc::new(cfg)
 }
 
