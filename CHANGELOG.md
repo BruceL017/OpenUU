@@ -8,24 +8,53 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 ### English
 
-#### 1. Video sharpness, GPU decode & QUIC BBR transport
+**Upgrading from v0.12.1?** Update the **host** for multi-pass post-motion text refinement, ultra-long GOP (no periodic keyframe pulses), deterministic clipboard paste barriers, and Linux KDE Wayland startup fixes. Update the **controller** for Windows D3D11VA hardware decode, pre-connection clipboard catch-up on Paste, mobile pinch-zoom cursor alignment, and HarmonyOS NEXT system Tailscale. Update **both ends** for QUIC BBR congestion control and cross-subnet private IP direct probing. WebGL2 upscaling and sharpening are live [online](https://openuu.1kb.ren/web/) and in `OpenUU-v0.12.3-Web-Client.zip`.
 
-- **Multi-pass post-motion text refinement and ultra-long GOP across macOS, Windows, and Linux Hosts.**
-  - After rapid scrolling or window switching stops (`160–250 ms`), Hosts re-encode the final static frame across up to **6 residual delta passes** (terminating early once a pass drops below `512 B` and dropping to `0 fps` once converged), sharpening quantized UI text without wasting idle bandwidth or CPU.
-  - Replaced periodic forced keyframe intervals (`60 s` on macOS VideoToolbox and Windows Media Foundation; `2 s` on Linux GStreamer) with ultra-long GOP settings so streams no longer suffer periodic IDR bitrate spikes or text quality pulsing; keyframes are emitted on stream start, resize/codec changes, or explicit decoder recovery.
-- **QUIC BBR congestion control.** Switched `openuu-core` LAN, Tailscale, and direct WAN QUIC profiles from Cubic to **BBR**, preventing sporadic Wi-Fi channel-scan or cross-ISP packet loss from multiplicatively halving the congestion window.
-- **Web Client WebGL2 anti-ringing Catmull-Rom upscaling and luma-only CAS sharpening.** Added a zero-bandwidth GPU post-processing pipeline (`enhance.js`) across the main workbench, Document PiP, and pop-out OS windows (`4×4` Catmull-Rom bicubic upscaling clamped to the local `2×2` texel range + `BT.709` luma-only Contrast-Adaptive Sharpening, `Sharpen: Standard` by default), and fixed `fitStageCanvas` to size CSS layout from remote logical window dimensions rather than live encoded stream resolution.
-- **Windows D3D11VA hardware decode, AVX2 color conversion, and display-matched stream sizing ([#56](https://github.com/onekb/OpenUU/issues/56)).** `openuu_win_media.dll` adds D3D11VA hardware H.264/HEVC decoding (with automatic software fallback) and AVX2 SIMD `NV12 → BGRA` conversion; `VideoDisplayRenderer` switches to non-blocking buffered `WriteableBitmap` presentation with render-tier-aware scaling, and Auto/preset quality modes negotiate `maxLongEdge` from the physical pixel dimensions of open proxy windows.
+#### 1. Multi-pass post-motion text refinement, ultra-long GOP & QUIC BBR
 
-#### 2. Cross-OS input, mobile zoom precision & networking
+- **6-pass post-motion residual text refinement (macOS, Windows, and Linux Hosts).** After fast scrolling, window dragging, or app switching stops (`160–250 ms`), Hosts re-encode the final static frame across up to **6 progressive P-frame residual passes** at the active frame cadence. Refinement terminates early as soon as an encoded pass drops below `512 B` and then drops to **`0 fps` complete silence** (also removing the Windows Host's previous unconditional `250 ms` idle re-encode loop on static desktops), restoring crisp UI text after motion without wasting idle bandwidth or CPU.
+- **Ultra-long GOP without periodic IDR pulses.** Replaced periodic forced keyframe timers (`60 s` on macOS VideoToolbox and Windows Media Foundation; `2 s` on Linux GStreamer `x264enc` / `vah264enc` / `nvh264enc`) with ultra-long GOP intervals (`86,400 s` / `2,147,483,647` frames) and `AllowFrameReordering = false` low-latency P-frames. Full IDR keyframes are now emitted strictly on stream start, resolution/codec changes, or explicit `request_keyframe` decoder recovery—eliminating periodic bitrate spikes and text sharpness pulsing.
+- **QUIC BBR congestion control.** Switched `openuu-core` LAN, Tailscale, and direct WAN QUIC transport profiles from Cubic to **BBR**, preventing sporadic Wi-Fi channel-scan jitter or cross-ISP packet loss from multiplicatively halving the congestion window during high-resolution streaming.
 
-- **Windows → macOS clipboard catch-up, modifier alignment, and titlebar double-click ([#57](https://github.com/onekb/OpenUU/issues/57)).**
-  - Text or images copied before opening a remote session are pushed on demand solely to the active session when pressing Paste (preserving password-manager concealed markers, local invite-code exclusions, pre-existing `FileDrop` exclusions, and in-flight remote copy protection), paired with a deterministic Host-side clipboard commit barrier on macOS and Windows so `⌘V` / `Ctrl+V` waits for clipboard commits without artificial client-side keystroke delays.
-  - Aligned `Ctrl ↔ Command` wire `CGKeyCode` values with modifier bitmasks and fixed modifier `KeyUp` / window-deactivation release ordering so tapping `Ctrl` or switching windows no longer asserts `⌃⌘` together or leaves modifiers stuck.
-  - Preserved per-button `MouseDown` click counts across paired `MouseUp` events in WPF `ProxyWindow` (restoring macOS titlebar double-click zoom/fill) and accumulated sub-notch smooth wheel deltas.
-- **Mobile zoomed pointer & touch alignment ([#25](https://github.com/onekb/OpenUU/issues/25)).** Fixed cursor and click hit-point drift after pinch-zooming (`1.0x`–`5.0x`) on iOS/iPadOS (screen-space vector `MacCursorOverlayView` anchored strictly at hotspot), Android (unified GPU `TextureView` inside the shared Compose `graphicsLayer` matrix + zoom-calibrated trackpad sensitivity and popover drag locking), and HarmonyOS.
-- **Opt-in cross-subnet private IP direct probing ([#42](https://github.com/onekb/OpenUU/issues/42)).** Added **Allow cross-subnet private IP direct probing (multi-VLAN / Site-to-Site VPN)** under **Network & Logs / WAN Settings** across macOS, Windows, Linux, iOS, Android, and HarmonyOS (off by default) for SHA-256 certificate-pinned direct QUIC connections across enterprise multi-VLANs and router-level ZeroTier / EasyTier / WireGuard Site-to-Site networks.
-- **macOS background idle power savings & Linux KDE Wayland fix ([#55](https://github.com/onekb/OpenUU/issues/55), [#54](https://github.com/onekb/OpenUU/issues/54)).** Closing all OpenUU windows on macOS enters background idle (`openuu_set_background_idle`), stopping active mDNS polling and suspending unused prewarmed relay endpoints after 60 s while keeping active Host listeners and sessions intact, excluding virtual/tunnel mDNS interfaces, disabling false-positive `iroh` `captive_portal_check` probes behind HTTPS relays, pooling HTTP clients, and caching Cloudflare STUN DoH lookups for 30 minutes. Fixed KDE Wayland `RemoteDesktop` Host startup by omitting `persist_mode`/`restore_token` on `ScreenCast.SelectSources`.
+#### 2. Web Client WebGL2 anti-ringing upscaling & luma-only CAS sharpening
+
+- **Zero-bandwidth GPU post-processing (`enhance.js`).** Added a client-side WebGL2 rendering pipeline across the main workbench, Document Picture-in-Picture (PiP), and pop-out OS windows combining **`4×4` Catmull-Rom bicubic upscaling** (clamped strictly to the local `2×2` texel min/max neighborhood to eliminate text halo/ringing) with **`BT.709` luma-only Contrast-Adaptive Sharpening (CAS)** so `YUV 4:2:0` chroma subsampling edges do not color-fringe.
+- **Live Sharpen controls & logical stage sizing.** Added a **Sharpen (`Off` / `Standard` / `Strong`)** selector in the workbench toolbar and pop-out window header (`Standard` enabled by default whenever display pixels exceed stream pixels or `devicePixelRatio > 1`, with automatic zero-overhead 2D canvas fallback if WebGL2 is unavailable or loses context). Fixed `fitStageCanvas` to size CSS stage dimensions from remote logical window geometry rather than fluctuating live encoded resolutions.
+
+#### 3. Windows D3D11VA hardware decode, AVX2 SIMD & display-matched sizing ([#56](https://github.com/onekb/OpenUU/issues/56))
+
+- **D3D11VA GPU hardware decode & AVX2 `NV12 → BGRA`.** `openuu_win_media.dll` adds **D3D11VA hardware-accelerated H.264 and HEVC decoding** via `IMFDXGIDeviceManager` (falling back automatically to multi-threaded software decode if GPU decode is unavailable or resets) alongside **AVX2 SIMD `NV12 → BGRA`** color conversion with reusable aligned buffers.
+- **Non-blocking `WriteableBitmap` presentation & render-tier scaling.** `VideoDisplayRenderer` presents decoded frames through non-blocking double/triple-buffered UI marshaling (dropping superseded frames instead of stalling the decode queue) and adapts WPF `BitmapScalingMode` to the system GPU render tier (`Fant` / `HighQuality` on hardware Tier 2, `Linear` on software/low-tier adapters).
+- **Physical-pixel window resolution negotiation.** In `Auto` and preset quality modes (`Balanced`, `HD`, `Smooth`), Windows controllers dynamically compute and renegotiate `maxLongEdge` from the **physical pixel dimensions (`logical × DPI`)** of open proxy windows as windows open, close, resize, or move between monitors (`Original` and `Locked Original` remain uncapped).
+
+#### 4. Cross-OS clipboard catch-up, modifier alignment & mouse precision ([#57](https://github.com/onekb/OpenUU/issues/57))
+
+- **On-demand pre-connection clipboard catch-up on Paste.** Text or images copied locally *before* opening a remote session are now pushed unicast to the active session when pressing Paste (`Ctrl+V` / `⌘V` / `Shift+Insert`), while preserving password-manager concealed/transient markers (`org.nspasteboard.ConcealedType`, `ExcludeClipboardContentFromMonitorProcessing`), local 9-digit device code and `openuu://` invite exclusions, pre-connection `FileDrop` exclusions (never auto-uploading files copied before connecting), and in-flight remote copy protection.
+- **Deterministic Host clipboard commit barrier.** Both macOS (`InputInjector.swift`) and Windows (`InputInjector.cs` and `ServiceHostWorker` unattended service sessions) enforce a main-thread clipboard commit barrier (`500 ms` safety bound) so injected `⌘V` / `Ctrl+V` keystrokes execute only after remote clipboard writes finish committing—without artificial client-side delays.
+- **`Ctrl ↔ Command` keycode & release ordering.** Aligned wire `CGKeyCode` values (`59/62` Control ↔ `55/54` Command) with `OpenUUModifiers` bitmasks, ordered modifier `KeyUp` events after cleared modifier flags, and released tracked pressed keys cleanly on window deactivation (`Alt+Tab`) so tapping `Ctrl` never asserts `⌃⌘` together or leaves modifiers stuck.
+- **Titlebar double-click & smooth wheel accumulation.** Preserved per-button `MouseDown` click counts across paired `MouseUp` events in WPF `ProxyWindow` (restoring macOS titlebar double-click zoom/fill) and accumulated sub-notch (`< 120`) precision touchpad/wheel deltas instead of truncating or rounding small steps to full notches.
+
+#### 5. Mobile pinch-zoom pointer & touch hotspot alignment ([#25](https://github.com/onekb/OpenUU/issues/25))
+
+- **iOS & iPadOS.** Replaced scaled bitmap cursor rendering inside the zoomed video layer with a screen-space vector `MacCursorOverlayView` anchored strictly at its tip/hotspot (`1.0x`–`5.0x` pinch-zoom without cursor magnification, blur, or click offset).
+- **Android.** Unified the main remote video onto a GPU `TextureView` sharing the exact Compose `graphicsLayer` RenderNode transform matrix with floating popovers and the cursor overlay (eliminating `SurfaceView` hardware punch-through drift during pinch-zoom and pan), scaled trackpad relative movement inversely by `zoom × fillScale`, and locked active popover drag targets from `MOUSE_DOWN` through `MOUSE_UP`.
+- **HarmonyOS NEXT.** Aligned `RemoteSurfaceCanvas` pinch-zoom, pan clamping, cursor hotspot coordinates, and floating popover hit-testing across single-window and full-desktop modes.
+
+#### 6. Opt-in cross-subnet private IP direct probing ([#42](https://github.com/onekb/OpenUU/issues/42))
+
+- Added **Allow cross-subnet private IP direct probing (multi-VLAN / Site-to-Site VPN)** under **Network & Logs / WAN Settings** across **macOS, Windows, Linux, iOS, Android, and HarmonyOS NEXT** (off by default so standard home NATs never probe unreachable neighbor `192.168.x.x` subnets).
+- When enabled, 9-digit device-code sessions and Link Check concurrently race **SHA-256 certificate-pinned QUIC probes** against cross-subnet RFC1918 private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) on `lan_quic_port`, enabling direct low-latency `P2P Direct` connections across enterprise multi-VLANs, campus `/16`–`/23` networks, and router-level ZeroTier / EasyTier / WireGuard Site-to-Site meshes while applying the safe WAN `1,200 B` MTU profile to avoid tunnel fragmentation blackholes.
+
+#### 7. macOS background idle power savings & Linux Wayland Portal fixes ([#55](https://github.com/onekb/OpenUU/issues/55), [#54](https://github.com/onekb/OpenUU/issues/54))
+
+- **macOS menu-bar background idle mode ([#55](https://github.com/onekb/OpenUU/issues/55)).** Closing all OpenUU windows on macOS signals `openuu_set_background_idle(true)`: active `mdns-sd` `_openuu._udp` query polling pauses immediately, background community-feed timer refreshes pause while no user window is open, and unused prewarmed Iroh relay endpoints suspend after a `60 s` grace period—while keeping the Host listener, coordination heartbeats, and active remote sessions intact.
+- **Reduced socket & TLS wakeups in `openuu-core`.** Excluded virtual, VPN tunnel, container, and Apple P2P interfaces (`utun*`, `awdl*`, `llw*`, `anpi*`, `lo*`, `tun*`, `tap*`, `wg*`, `tailscale*`, `zt*`, `docker*`, `veth*`) from redundant `:5353` mDNS listeners whenever physical LAN adapters are present; disabled false-positive `iroh` HTTP `captive_portal_check` probe loops behind HTTPS relays; pooled `reqwest` HTTP clients; and cached Cloudflare STUN DoH lookups for 30 minutes.
+- **Linux / KDE Wayland Host startup & D-Bus prompt concurrency ([#54](https://github.com/onekb/OpenUU/issues/54)).** Omitted `persist_mode` and `restore_token` from `ScreenCast.SelectSources` when bound to a `RemoteDesktop` portal session (preventing `xdg-desktop-portal-kde` rejection while keeping permission persistence on `RemoteDesktop.SelectDevices`), and released the Host session mutex while waiting on interactive Wayland Portal D-Bus approval dialogs.
+
+#### 8. HarmonyOS NEXT system Tailscale & official Store build profiles
+
+- **HarmonyOS NEXT optional system Tailscale.** Added **Settings → Tailscale → Use system Tailscale** on HarmonyOS NEXT (`openuu-core` `target_env = "ohos"`), completing system Tailscale parity across all mobile controllers alongside Android and iOS. Connect the system Tailscale app on HarmonyOS with MagicDNS enabled to dial hosts using the **9-digit OpenUU code and access password** (or direct Tailscale IP) in automatic mode or **Tailscale only** mode, with localized route labels and diagnostics, plus an **About OpenUU** card and updated [privacy policy](https://openuu.1kb.ren/privacy.html) for AppGallery compliance.
+- **Google Play, App Store & Mac Catalyst build targets.** Added `./scripts/build-android.sh --play` (signed controller-only Google Play AAB/APK profile targeting Android 16 across `arm64-v8a` and `x86_64`) and `./scripts/build-ios.sh --store-archives` (signed Xcode Organizer controller archives for iOS, iPadOS, and sandboxed Mac Catalyst `arm64` + `x86_64` on macOS 14+, including `PrivacyInfo.xcprivacy`).
 
 **Installation.** End active sessions before updating. macOS apps and plugins are development-signed and unnotarized. Windows packages and plugins are unsigned. Android uses build 1203. iOS and HarmonyOS packages require signing. Verify downloads with [SHA256SUMS.txt](https://github.com/onekb/OpenUU/releases/download/v0.12.3/SHA256SUMS.txt).
 
@@ -33,24 +62,53 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 ### 简体中文
 
-#### 1. 画面清晰度、GPU 硬解加速与 QUIC BBR 传输
+**从 v0.12.1 升级？** 想获得静止后多轮文字补画质、超长 GOP（消除周期性关键帧闪烁）、剪贴板落盘粘贴栅栏以及 Linux KDE Wayland 启动修复，请更新**被控端**；想使用 Windows D3D11VA 硬件解码、连接前剪贴板按需补发、移动端双指放大精准落点以及鸿蒙 NEXT 系统级 Tailscale，请更新**控制端**；QUIC BBR 拥塞控制与跨子网私网直连探测建议**两端同步更新**。网页端 WebGL2 放大锐化已在[在线工作台](https://openuu.1kb.ren/web/)与 `OpenUU-v0.12.3-Web-Client.zip` 中同步生效。
 
-- **macOS、Windows 与 Linux 被控端静止后多轮残差补画质与超长 GOP 升级。**
-  - 快速滚动或切窗停止 `160–250 ms` 后，被控端按当前帧率节拍对最终静止帧连续修补最多 **6 轮高频残差**（单帧残差 `< 512 B` 即提前收敛并降为 `0 fps` 静默，同时去掉了 Windows 静止桌面原先每 `250 ms` 的空转重编），在不增加待机带宽与 CPU 占用的前提下显著提升静止后的文字锐度。
-  - 取消原先周期性强制插入大体积 IDR 关键帧的限制（macOS VideoToolbox 与 Windows Media Foundation 原为 `60 秒`，Linux GStreamer 原为 `2 秒`），统一升级为超长 GOP（仅在开流、尺寸/编码格式切换或解码恢复请求时发关键帧），消除周期性码率尖峰与文字「呼吸闪烁」。
-- **QUIC 传输拥塞控制升级为 BBR。** `openuu-core` 的局域网、Tailscale 与公网直连 QUIC 配置由 Cubic 切换为 **BBR**，避免 Wi-Fi 信道扫描或跨网偶发丢包时拥塞窗口直接减半。
-- **网页控制端新增 WebGL2 防振铃 Catmull-Rom 放大与仅亮度 CAS 自适应锐化。** 在网页主工作台、置顶小窗（PiP）与拆出独立窗口中加入纯本机 GPU 画面增强管线（`enhance.js`：限制在邻近 `2×2` 像素极值内的 `4×4` Catmull-Rom 三次插值 + `BT.709` 仅亮度对比度自适应锐化，默认开启「锐化：标准」且不放大 `4:2:0` 色度彩边），并修正主画布按远端逻辑窗口尺寸计算 CSS 布局尺寸。
-- **Windows D3D11VA 硬件解码、AVX2 色彩转换与按窗口尺寸协商分辨率（[#56](https://github.com/onekb/OpenUU/issues/56)）。** `openuu_win_media.dll` 新增 D3D11VA 硬件解码（自动软解兜底）与 AVX2 SIMD `NV12 → BGRA` 转换；`VideoDisplayRenderer` 改为非阻塞多缓冲 `WriteableBitmap` 呈现并按渲染层级动态选择缩放算法，自动与预设画质模式下按客户端代理窗口实际物理像素长边协商编码上限。
+#### 1. 静止后多轮残差补画质、超长 GOP 与 QUIC BBR 传输
 
-#### 2. 跨系统键鼠粘贴、移动端放大落点与组网增强
+- **运动停止后 6 轮渐进残差补画质（macOS、Windows 与 Linux 被控端）。** 快速滚动、拖拽窗口或切换应用停止 `160–250 ms` 后，被控端按当前帧率节拍对最终静止帧连续修补最多 **6 轮 P 帧高频残差**；一旦单轮编码体积 `< 512 B` 即判定细节收敛并提前停止，随后彻底降为 **`0 fps` 零发包静默**（同时移除 Windows 被控端原先在静止桌面上每 `250 ms` 空转重编一帧的定时器），在不增加待机带宽与 CPU 占用的前提下显著提升滚动停止后的文字与代码锐度。
+- **超长 GOP 消除周期性 IDR 闪烁。** 取消原先周期性强制插入大体积 IDR 关键帧的限制（macOS VideoToolbox 与 Windows Media Foundation 原为 `60 秒`，Linux GStreamer `x264enc` / `vah264enc` / `nvh264enc` 原为 `2 秒`），统一升级为超长 GOP（`86,400 秒` / `2,147,483,647 帧`）与无 B 帧低延迟 P 帧；仅在开流、分辨率/编码格式切换或收到明确解码恢复请求（`request_keyframe`）时发送完整关键帧，消除周期性码率尖峰与文字「呼吸闪烁」。
+- **QUIC 拥塞控制全面升级为 BBR。** `openuu-core` 的局域网、Tailscale 与公网直连 QUIC 传输配置由 Cubic 切换为 **BBR**，避免 Wi-Fi 周期性信道扫描或跨运营商偶发丢包时拥塞窗口直接折半导致高分流掉帧。
 
-- **跨系统连接前剪贴板补发、修饰键对齐与双击标题栏修复（[#57](https://github.com/onekb/OpenUU/issues/57)）。**
-  - 连接建立前已在本地复制的文字或图片，现会在按下粘贴快捷键时按需向当前活动会话单播补发（保留密码管理器隐私剪贴板过滤、本机邀请码/设备码排除、连接前 `FileDrop` 不误触发文件传输，以及远端刚复制时的防覆盖保护），并在 macOS 与 Windows 被控端加入主线程剪贴板落盘栅栏，无需客户端延迟发键即可确保落盘后再注入 `⌘V` / `Ctrl+V`。
-  - 对齐 `Ctrl ↔ Command` 映射下的线上 `CGKeyCode` 与修饰位掩码，修正修饰键松开与窗口失焦时的释放顺序，避免单按 `Ctrl` 误触发 `⌃⌘` 或切走窗口后卡修饰键。
-  - 在 Windows WPF 代理窗口中按鼠标按钮保持 `MouseDown` 与配对 `MouseUp` 的点击次数一致（恢复 macOS 窗口双击标题栏缩放/填充响应），并对高精度平滑滚轮微步做余数累加。
-- **修复移动端画面放大后的鼠标指针与点击落点偏移（[#25](https://github.com/onekb/OpenUU/issues/25)）。** 修复了手机与平板 `1.0x`–`5.0x` 双指放大远程画面后的光标与落点偏移：iOS / iPadOS 改为屏幕空间独立矢量光标严格锚定热点，Android 统一主画面至共享 Compose `graphicsLayer` 矩阵的 GPU `TextureView` 并联动校准触控板灵敏度与弹窗拖拽锁定，HarmonyOS 同步对齐缩放触控换算。
-- **新增跨子网私网直连探测开关（[#42](https://github.com/onekb/OpenUU/issues/42)）。** 在 macOS、Windows、Linux、iOS、Android 与 HarmonyOS 的网络设置中新增「允许跨子网私网直连探测（多 VLAN / Site-to-Site 组网）」（默认关闭），支持跨子网 RFC1918 私网地址的 SHA-256 证书指纹强钉扎 QUIC 直连竞速（适用于企业多 VLAN 及旁路由 ZeroTier / EasyTier / WireGuard 异地组网）。
-- **macOS 后台待机省电与 Linux KDE Wayland 启动修复（[#55](https://github.com/onekb/OpenUU/issues/55)、[#54](https://github.com/onekb/OpenUU/issues/54)）。** macOS 关闭所有窗口驻留菜单栏时自动进入后台空闲态（停止主动 mDNS 轮询并在 60 秒后休眠未使用的预热中继端点，不影响被控监听与活动会话），排除虚拟网卡 `:5353` 监听、关闭 HTTPS 中继下误触发的 `captive_portal_check` 探测、复用 HTTP 连接池并缓存 STUN DoH 解析；修复 KDE Wayland `RemoteDesktop` 会话下 `ScreenCast.SelectSources` 参数导致的被控启动报错。
+#### 2. 网页控制端 WebGL2 防振铃放大与仅亮度 CAS 自适应锐化
+
+- **纯本机零带宽 GPU 后处理管线（`enhance.js`）。** 在网页主工作台、文档置顶小窗（PiP）与拆出独立窗口中新增 WebGL2 渲染管线：采用**限制在局部 `2×2` 像素极值范围内的 `4×4` Catmull-Rom 三次插值放大**（抑制字体边缘白边与振铃伪影），配合 **`BT.709` 仅亮度通道对比度自适应锐化（CAS）**，不放大 `YUV 4:2:0` 色度半采样边缘彩边。
+- **实时锐化档位切换与逻辑尺寸布局修正。** 工作台顶栏与拆出窗口标题栏新增 **「锐化：关闭 / 标准 / 强」** 实时切换（默认开启「标准」，当显示物理像素大于视频流像素或高分屏 `DPR > 1` 时自动激活；浏览器不支持 WebGL2 或上下文丢失时自动零开销回退至 2D Canvas）。同时修正 `fitStageCanvas` 严格按远端逻辑窗口尺寸计算 CSS 画布布局，不再受实时编码流分辨率波动影响。
+
+#### 3. Windows D3D11VA 硬件解码、AVX2 色彩转换与按窗口尺寸协商分辨率（[#56](https://github.com/onekb/OpenUU/issues/56)）
+
+- **D3D11VA GPU 硬解与 AVX2 SIMD `NV12 → BGRA`。** `openuu_win_media.dll` 新增基于 `IMFDXGIDeviceManager` 的 **D3D11VA 硬件加速 H.264 / HEVC 解码**（GPU 硬解不可用或设备重置时自动无缝回退至多线程软解），并加入复用对齐缓冲区的 **AVX2 SIMD `NV12 → BGRA`** 高速色彩转换。
+- **非阻塞多缓冲呈现与渲染层级自适应缩放。** `VideoDisplayRenderer` 改为非阻塞多缓冲 `WriteableBitmap` UI 投递（主动丢弃已被新帧覆盖的中间帧，不再反压阻塞解码线程），并按显卡渲染层级动态切换 WPF 缩放算法（Tier 2 硬件加速下启用 `Fant` / `HighQuality`，软渲染或低阶显卡自动降为 `Linear`）。
+- **按代理窗口物理像素动态协商分辨率。** 在「自动」及预设画质档位（均衡、高清、流畅）下，Windows 控制端根据当前已打开代理窗口的**实际物理像素长边（逻辑尺寸 × DPI）**动态计算并在窗口缩放、开关或跨显示器移动时重新协商 `maxLongEdge`（「原画」与「锁原画」继续保持无上限）。
+
+#### 4. 跨系统连接前剪贴板补发、修饰键对齐与鼠标双击/滚轮修复（[#57](https://github.com/onekb/OpenUU/issues/57)）
+
+- **连接前本地已复制内容在粘贴时按需单播补发。** 建立远控会话前已在本地复制的文字或图片，现会在按下粘贴快捷键（`Ctrl+V` / `⌘V` / `Shift+Insert`）时按需向当前活动会话单播补发；同时严格保留密码管理器隐私/临时剪贴板过滤（`org.nspasteboard.ConcealedType`、`ExcludeClipboardContentFromMonitorProcessing`）、本机 9 位设备码与 `openuu://` 邀请文本过滤、连接前 `FileDrop` 文件剪贴板不自动上传规则，以及远端刚执行复制时的防旧内容覆盖保护。
+- **被控端剪贴板确定性落盘栅栏。** macOS（`InputInjector.swift`）与 Windows（`InputInjector.cs` 及 `ServiceHostWorker` 无人值守后台服务会话）均加入主线程剪贴板落盘栅栏（带 `500 ms` 安全超时），确保远端剪贴板写入提交完成后再注入 `⌘V` / `Ctrl+V` 按键，无需在客户端人为延迟发键。
+- **`Ctrl ↔ Command` 键码与失焦释放顺序对齐。** 对齐 `Ctrl ↔ Command` 映射下的线上 `CGKeyCode`（`59/62` Control ↔ `55/54` Command）与 `OpenUUModifiers` 修饰位掩码，确保修饰键松开事件在清除修饰位后发送，并在 `Alt+Tab` 切走窗口失焦时按序释放已按下按键，彻底解决单按 `Ctrl` 误触发 `⌃⌘` 或切窗后卡修饰键的问题。
+- **双击标题栏缩放与高精度平滑滚轮累加。** 在 Windows WPF 代理窗口中按鼠标按钮保持 `MouseDown` 与配对 `MouseUp` 的点击次数一致（恢复双击 macOS 窗口标题栏缩放/填满屏幕响应），并对触控板与高精度滚轮 `< 120` 的微步增量做余数累加，避免小幅滚动被截断丢弃或被凑整放大。
+
+#### 5. 移动端双指放大后的鼠标指针与点击落点精准对齐（[#25](https://github.com/onekb/OpenUU/issues/25)）
+
+- **iOS 与 iPadOS。** 将原先随视频层一起位图放大的光标改为屏幕空间独立矢量绘制的 `MacCursorOverlayView`，严格锚定箭头尖端热点（`1.0x`–`5.0x` 双指缩放下光标保持清晰恒定大小且落点零偏移）。
+- **Android。** 将主远控视频统一到与悬浮气泡窗口、光标图层共享同一套 Compose `graphicsLayer` 变换矩阵的 GPU `TextureView`（消除原先 `SurfaceView` 硬件挖孔层在双指缩放与平移时的坐标错位），按 `zoom × fillScale` 反向校准触控板模式下光标移动灵敏度，并在 `MOUSE_DOWN` 至 `MOUSE_UP` 期间锁定活动弹窗拖拽目标。
+- **HarmonyOS NEXT。** 同步校准 `RemoteSurfaceCanvas` 在单应用窗口与整屏桌面下的双指缩放、边界平移、光标热点绘制与悬浮菜单触控坐标映射。
+
+#### 6. 跨子网私网 IP 直连探测开关（多 VLAN / Site-to-Site 组网，[#42](https://github.com/onekb/OpenUU/issues/42)）
+
+- 在 **macOS、Windows、Linux、iOS、Android 与 HarmonyOS NEXT** 六端「网络与日志 / 公网穿透设置」中同步新增 **「允许跨子网私网直连探测（多 VLAN / Site-to-Site 组网）」**（默认关闭，避免普通家庭宽带向不可达的邻居 `192.168.x.x` 私网地址发无效探测包）。
+- 开启后，9 位设备码连接与链路检测会对跨子网 RFC1918 私网候选地址（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16` 的 `lan_quic_port`）并发发起 **SHA-256 证书指纹强钉扎 QUIC 直连竞速**，打通企业多 VLAN、高校/大内网以及路由器旁路由级 ZeroTier / EasyTier / WireGuard 异地组网下的低延迟 `P2P 直连`，并自动套用 `1,200 B` 安全 MTU 传输配置防止隧道分片黑洞。
+
+#### 7. macOS 后台驻留待机省电与 Linux KDE Wayland 启动修复（[#55](https://github.com/onekb/OpenUU/issues/55)、[#54](https://github.com/onekb/OpenUU/issues/54)）
+
+- **macOS 菜单栏常驻空闲省电模式（[#55](https://github.com/onekb/OpenUU/issues/55)）。** 关闭所有 OpenUU 用户窗口退居菜单栏时自动通知核心层进入后台空闲态（`openuu_set_background_idle(true)`）：立即暂停主动 `mdns-sd` 局域网轮询与无窗口时的社区动态定时刷新，并在 `60 秒` 宽限期后休眠未使用的预热 Iroh 中继端点；被控端入站监听、寻址心跳与正在进行的远控会话不受影响，重新打开面板或发起连接时毫秒级恢复。
+- **核心层套接字与后台 TLS 唤醒收敛。** 存在物理局域网网卡时自动排除 `utun*`、`awdl*`、`llw*`、`anpi*`、`lo*`、`tun*`、`tap*`、`wg*`、`tailscale*`、`zt*`、`docker*`、`veth*` 等虚拟/隧道接口上的多余 `:5353` mDNS 套接字；关闭 HTTPS 中继下误判导致的 `iroh` `captive_portal_check` 高频 HTTP/TLS 探测循环；全局复用 `reqwest` HTTP 连接池，并将 Cloudflare STUN DoH 解析结果缓存 30 分钟。
+- **Linux / KDE Wayland 被控启动与弹窗并发修复（[#54](https://github.com/onekb/OpenUU/issues/54)）。** 在 `RemoteDesktop` 会话中调用 `ScreenCast.SelectSources` 时不再传入 `persist_mode` 与 `restore_token`（修复 `xdg-desktop-portal-kde` 参数拒绝导致的被控启动失败，授权持久化继续由 `RemoteDesktop.SelectDevices` 承担），并在等待 Wayland Portal D-Bus 交互授权弹窗期间释放会话互斥锁，避免阻塞控制信令。
+
+#### 8. 鸿蒙 NEXT 系统级 Tailscale 接入与官方应用商店构建目标
+
+- **HarmonyOS NEXT 新增系统级 Tailscale 支持。** 鸿蒙控制端在「设置 → Tailscale」中新增「启用系统 Tailscale」（`openuu-core` 原生适配 `target_env = "ohos"`），补齐 Android、iOS、鸿蒙三大移动控制端的系统级 Tailscale 能力。在系统 Tailscale 应用连入同一 tailnet 并开启 MagicDNS 后，即可直接用 **9 位设备码与访问密码**（或 Tailscale IP）发起直连，支持自动并行或「仅通过 Tailscale 连接」模式及多语言诊断提示；同时新增「关于 OpenUU」卡片并同步更新[隐私政策](https://openuu.1kb.ren/privacy.html)以适配华为应用市场规范。
+- **Google Play、App Store 与 Mac Catalyst 官方商店构建配置。** 新增 `./scripts/build-android.sh --play`（面向 Android 16 的 Google Play 纯控制端签名 AAB/APK 构建，覆盖 `arm64-v8a` 与 `x86_64`）与 `./scripts/build-ios.sh --store-archives`（一次性生成供 Xcode Organizer 分发的 iOS、iPadOS 与 macOS 14+ 沙盒化 Mac Catalyst `arm64` + `x86_64` 签名归档包及 `PrivacyInfo.xcprivacy` 隐私清单）。
 
 **安装提示**　更新前请结束活动会话。macOS 应用和插件使用开发证书签名，未经公证。Windows 安装包和插件未签名。Android 构建号为 1203。iOS 和鸿蒙包需自行签名。可用 [SHA256SUMS.txt](https://github.com/onekb/OpenUU/releases/download/v0.12.3/SHA256SUMS.txt) 校验下载文件。
 
