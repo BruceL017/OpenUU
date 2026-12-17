@@ -35,7 +35,7 @@
   <meta property="og:image" content="https://openuu.1kb.ren/assets/single-window-mode.webp" />
   <meta name="twitter:card" content="summary_large_image" />
 
-  <link rel="stylesheet" href="/styles.css?v=20261216-1" />
+  <link rel="stylesheet" href="/styles.css?v=20261217-1" />
   <style>
     .hm-verify{margin-top:18px;padding:11px 15px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.78);display:flex;align-items:center;gap:9px;font-size:.79rem;line-height:1.58;color:var(--ink-secondary)}
     .hm-verify svg{flex-shrink:0;color:var(--accent-ink)}
@@ -1172,6 +1172,7 @@
                 Intel 芯片版 (.dmg) ›
               </a>
               <a href="#tailscale" class="dl-alt-link"><span data-i18n="tail.link">Tailscale 接入与下载</span> ›</a>
+              <a href="#openuu-nano" class="dl-alt-link"><span data-i18n="nano.link">OpenUU Nano 轻量实验版</span> ›</a>
             </div>
           </div>
 
@@ -1342,6 +1343,73 @@
           </div>
         </section>
 
+        <!-- OpenUU Nano: experimental macOS-only streamer on its own release tag -->
+        <section class="nano-panel" id="openuu-nano" aria-labelledby="nano-title" data-reveal>
+          <div>
+            <div class="nano-head">
+              <svg class="nano-badge" width="60" height="60" viewBox="0 0 100 100" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <defs>
+                  <linearGradient id="nano-bg" x1="12" y1="10" x2="88" y2="90" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1F252E"/><stop offset="1" stop-color="#333D4B"/></linearGradient>
+                  <linearGradient id="nano-body" x1="18" y1="78" x2="86" y2="24" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#F8FAFC"/><stop offset=".52" stop-color="#BAE6FD"/><stop offset="1" stop-color="#38BDF8"/></linearGradient>
+                  <linearGradient id="nano-accent" x1="24" y1="56" x2="52" y2="30" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#E2E8F0" stop-opacity=".76"/><stop offset="1" stop-color="#7DD3FC" stop-opacity=".92"/></linearGradient>
+                </defs>
+                <rect x="9.5" y="9.5" width="81" height="81" rx="18.2" fill="url(#nano-bg)" stroke="#6E7F94" stroke-opacity=".55" stroke-width="1.2"/>
+                <g transform="translate(17.5 17.5) scale(.65)">
+                  <path stroke="url(#nano-body)" stroke-width="4.6" d="M61.8 12C78.8 14.4 90.4 25.6 92.4 38.8H70.6C64.8 38.8 61.8 35.6 61.8 29.8Z"/>
+                  <circle cx="75.5" cy="28.8" r="4.8" stroke="url(#nano-body)" stroke-width="3.6"/>
+                  <path stroke="url(#nano-body)" stroke-width="4.6" d="M55.2 38.2C54 35.8 53.5 33 53.5 29.8V19.2C27.6 17.4 9.2 34.4 9.2 56.8C9.2 77.6 22.4 91.2 39.2 91.2C52.5 91.2 60.4 82.6 60.4 72.2C60.4 62.4 52.6 56.6 42.8 56.6C33.8 56.6 27.6 62.5 27.6 70.5C27.6 77.4 33 82 39.9 82C45.4 82 49.1 78.3 49.1 73.5C49.1 69.3 45.7 66.6 41.6 66.6C38.3 66.6 36.2 68.7 36.2 71.4C36.2 73.5 37.9 74.8 40 74.8"/>
+                  <path stroke="url(#nano-body)" stroke-width="4.6" d="M90.2 46.8C86.2 48.2 81 48.6 73.5 48.6H42.6C30.4 48.6 21.4 55 19.2 65.4"/>
+                  <path stroke="url(#nano-accent)" stroke-width="3.2" d="M18.2 51.2C20.6 36.6 32 27.4 45.8 27.4"/>
+                </g>
+              </svg>
+              <div>
+                <span class="nano-eyebrow"><span data-i18n="nano.eyebrow">实验版 Beta</span> · <code>v0.1.0-nano.1</code></span>
+                <h3 id="nano-title">OpenUU Nano</h3>
+              </div>
+            </div>
+            <p data-i18n="nano.lead">写给已经在用 Tailscale 或同一局域网的 Mac 用户。约 210 KB 的安装包同时包含被控端和控制端，纯 C11 网络层配合硬件 HEVC 编码，把另一台 Mac 上的单个窗口无边框地串到你的桌面，弹出菜单、浮层和子窗口也会一起跟过来。</p>
+            <ul class="nano-facts">
+              <li><span data-i18n="nano.f_size">211 KB .dmg</span></li>
+              <li><span data-i18n="nano.f_net">Tailscale / 局域网直连</span></li>
+              <li><span data-i18n="nano.f_codec">60 FPS 硬件 HEVC</span></li>
+              <li><span data-i18n="nano.f_follow">浮动窗口跟随</span></li>
+            </ul>
+            <p class="nano-note" data-i18n="nano.note">需要 macOS 14 及以上。Nano 使用独立的包名和端口，可以和标准版 OpenUU 装在同一台 Mac 上互不影响；它不带设备码、P2P 穿透和中继，跨网络远控或其他系统请继续使用标准版。</p>
+          </div>
+          <div class="nano-downloads">
+            <a
+              class="btn btn-secondary"
+              data-dl-link="nano-arm64"
+              href="https://openuu.1kb.ren/v1/r2/v0.1.0-nano.1/OpenUU-Nano-v0.1.0-nano.1-macOS-arm64.dmg"
+            >
+              <span data-i18n="nano.dl_arm">macOS Apple Silicon</span>
+              <span class="nano-dl-meta">arm64 · 211 KB</span>
+            </a>
+            <a
+              class="btn btn-secondary"
+              data-dl-link="nano-x86_64"
+              href="https://openuu.1kb.ren/v1/r2/v0.1.0-nano.1/OpenUU-Nano-v0.1.0-nano.1-macOS-x86_64.dmg"
+            >
+              <span data-i18n="nano.dl_intel">macOS Intel</span>
+              <span class="nano-dl-meta">x86_64 · 232 KB</span>
+            </a>
+            <div class="dl-alt-row">
+              <a
+                href="https://github.com/onekb/OpenUU/releases/tag/v0.1.0-nano.1"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="dl-alt-link"
+              ><span data-i18n="nano.release">发布说明</span> ›</a>
+              <a
+                href="https://github.com/onekb/OpenUU/tree/beta/openuu-nano"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="dl-alt-link"
+              ><span data-i18n="nano.source">源码分支</span> ›</a>
+            </div>
+          </div>
+        </section>
+
         <!-- HarmonyOS NEXT: three live install paths -->
         <section class="hm-panel" id="harmonyos" aria-labelledby="hm-title" data-reveal>
           <div class="hm-head">
@@ -1409,7 +1477,7 @@
                 title="已在手机上浏览？点二维码直接打开公测页"
               >
                 <img
-                  src="/assets/harmonyos-beta-qr.png?v=20261216-1"
+                  src="/assets/harmonyos-beta-qr.png?v=20261217-1"
                   width="600"
                   height="600"
                   alt="OpenUU 鸿蒙版华为应用市场公测二维码"
@@ -1794,8 +1862,8 @@
     </div>
   </div>
 
-  <script src="/i18n.js?v=20261216-1" defer></script>
-  <script src="/app.js?v=20261216-1" defer></script>
-  <script src="/sphere.js?v=20261216-1" defer></script>
+  <script src="/i18n.js?v=20261217-1" defer></script>
+  <script src="/app.js?v=20261217-1" defer></script>
+  <script src="/sphere.js?v=20261217-1" defer></script>
 </body>
 </html>

@@ -775,9 +775,23 @@
     return asset.browser_download_url || (mirrors[0] && mirrors[0].url) || null;
   }
 
+  // OpenUU Nano ships on its own tag, so its links follow the chosen mirror but are
+  // never resolved from the main latest-release payload.
+  const NANO_TAG = "v0.1.0-nano.1";
+  function nanoAsset(arch) {
+    const name = `OpenUU-Nano-${NANO_TAG}-macOS-${arch}.dmg`;
+    const mirrors = [
+      { id: "r2", url: `https://openuu.1kb.ren/v1/r2/${NANO_TAG}/${name}` },
+      { id: "cf_proxy", url: `https://openuu.1kb.ren/v1/download/${NANO_TAG}/${name}` },
+      { id: "github", url: `https://github.com/onekb/OpenUU/releases/download/${NANO_TAG}/${name}` },
+    ];
+    return { name, browser_download_url: mirrors[0].url, download_urls: mirrors };
+  }
+  const NANO_ASSETS = { "nano-arm64": nanoAsset("arm64"), "nano-x86_64": nanoAsset("x86_64") };
+
   function applyDownloadLinks(map, preferredMirrorId) {
     const heroBtn = document.getElementById("hero-dl-btn");
-    Object.entries(map).forEach(([k, asset]) => {
+    Object.entries({ ...map, ...NANO_ASSETS }).forEach(([k, asset]) => {
       const url = pickMirrorUrl(asset, preferredMirrorId);
       if (!url) return;
       document.querySelectorAll(`a[data-dl-link="${k}"]`).forEach((a) => {
